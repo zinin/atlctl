@@ -50,3 +50,29 @@ jobs:
         env:
           CGO_ENABLED: "0"
         run: go build ./cmd/atlctl
+
+  install-scripts:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+
+      - name: Build GoReleaser snapshot artifacts
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: v2.20.3
+          args: release --snapshot --clean --skip=publish
+
+      - name: Test install scripts against snapshot artifacts
+        env:
+          ATLCTL_INSTALL_TEST_DIST: ${{ github.workspace }}/dist
+        run: go test ./scripts/... -run TestInstallScriptLinuxMacOSAndWindows -count=1

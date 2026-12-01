@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -79,9 +80,75 @@ func buildTestArchive(t *testing.T, ver, goos, goarch string) (archiveName strin
 	return archiveName, archiveBytes, checksumLine
 }
 
+func loadGoReleaserArtifacts(t *testing.T, distDir, goos, goarch string) (ver, archiveName string, archiveBytes []byte, checksums string) {
+	t.Helper()
+
+	metaPath := filepath.Join(distDir, "metadata.json")
+	metaRaw, err := os.ReadFile(metaPath)
+	if err != nil {
+		t.Fatalf("read GoReleaser metadata %s: %v", metaPath, err)
+	}
+	var meta struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(metaRaw, &meta); err != nil {
+		t.Fatalf("parse GoReleaser metadata %s: %v", metaPath, err)
+	}
+	ver = strings.TrimPrefix(strings.TrimSpace(meta.Version), "v")
+	if ver == "" {
+		t.Fatalf("GoReleaser metadata %s has empty version", metaPath)
+	}
+
+	if artRaw, err := os.ReadFile(filepath.Join(distDir, "artifacts.json")); err == nil {
+		var artifacts []struct {
+			Name   string `json:"name"`
+			GOOS   string `json:"goos"`
+			GOARCH string `json:"goarch"`
+			Type   string `json:"type"`
+		}
+		if err := json.Unmarshal(artRaw, &artifacts); err == nil {
+			for _, a := range artifacts {
+				if strings.EqualFold(a.Type, "Archive") && a.GOOS == goos && a.GOARCH == goarch && a.Name != "" {
+					archiveName = a.Name
+					break
+				}
+			}
+		}
+	}
+	if archiveName == "" {
+		ext := ".tar.gz"
+		if goos == "windows" {
+			ext = ".zip"
+		}
+		archiveName = fmt.Sprintf("atlctl_%s_%s_%s%s", ver, goos, goarch, ext)
+	}
+
+	archivePath := filepath.Join(distDir, archiveName)
+	archiveBytes, err = os.ReadFile(archivePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			t.Skipf("ATLCTL_INSTALL_TEST_DIST=%s does not contain an archive for %s/%s (%s)", distDir, goos, goarch, archiveName)
+		}
+		t.Fatalf("read GoReleaser archive %s: %v", archivePath, err)
+	}
+
+	checksumsPath := filepath.Join(distDir, "checksums.txt")
+	checksumsBytes, err := os.ReadFile(checksumsPath)
+	if err != nil {
+		t.Fatalf("read GoReleaser checksums %s: %v", checksumsPath, err)
+	}
+	return ver, archiveName, archiveBytes, string(checksumsBytes)
+}
+
 func TestInstallScriptLinuxMacOSAndWindows(t *testing.T) {
-	ver := "0.1.0"
-	archiveName, archiveBytes, goodChecksum := buildTestArchive(t, ver, runtime.GOOS, runtime.GOARCH)
+	var ver, archiveName, goodChecksum string
+	var archiveBytes []byte
+	if distDir := strings.TrimSpace(os.Getenv("ATLCTL_INSTALL_TEST_DIST")); distDir != "" {
+		ver, archiveName, archiveBytes, goodChecksum = loadGoReleaserArtifacts(t, distDir, runtime.GOOS, runtime.GOARCH)
+	} else {
+		ver = "0.1.0"
+		archiveName, archiveBytes, goodChecksum = buildTestArchive(t, ver, runtime.GOOS, runtime.GOARCH)
+	}
 	badChecksum := strings.Repeat("0", 64) + "  " + archiveName + "\n"
 	missingChecksum := strings.Repeat("a", 64) + "  atlctl_" + ver + "_other_arch.tar.gz\n"
 
