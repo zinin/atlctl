@@ -61,6 +61,8 @@ func TestParseConfluenceTargets(t *testing.T) {
 		{"https://wiki.example.com/spaces/SPACE/pages/99/some-slug", "99", "", "", "", "", false},
 		{"https://wiki.example.com/x/AbCd12", "", "", "", "AbCd12", "", false},
 		{"https://wiki.example.com/download/attachments/99/screen%201.png?version=1", "99", "", "", "", "screen 1.png", false},
+		{"https://wiki.example.com/download/attachments/99/report%2520v2.pdf", "99", "", "", "", "report%20v2.pdf", false},
+		{"https://wiki.example.com/download/attachments/99/foo%2Fbar.png", "99", "", "", "", "foo/bar.png", false},
 		{"https:/wiki.example.com/pages/123", "", "", "", "", "", true},
 		{"https://wiki.example.com/unknown/path", "", "", "", "", "", true},
 		{"", "", "", "", "", "", true},

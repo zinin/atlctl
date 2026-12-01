@@ -125,3 +125,30 @@ func TestDefaultWikiDirReusesRenamedPageDir(t *testing.T) {
 		t.Fatalf("fresh wiki dir = %q", fresh)
 	}
 }
+
+func TestUniquePathSanitizesMaliciousID(t *testing.T) {
+	dir := t.TempDir()
+	taken := map[string]struct{}{}
+	_ = UniquePath(dir, "report.txt", "1", taken, true, false)
+
+	for _, badID := range []string{"../../../../evil", "/../../etc/x", `a\b`, "../..", strings.Repeat("a", 100)} {
+		got := UniquePath(dir, "report.txt", badID, taken, true, false)
+		if filepath.Dir(got) != dir {
+			t.Fatalf("UniquePath with id %q escaped dir: got %q, want dir %q", badID, got, dir)
+		}
+		if strings.Contains(filepath.Base(got), "..") || strings.ContainsAny(filepath.Base(got), `/\`) {
+			t.Fatalf("UniquePath base contains traversal chars for id %q: %q", badID, filepath.Base(got))
+		}
+	}
+}
+
+func TestDefaultWikiDirSanitizesMaliciousPageID(t *testing.T) {
+	base := t.TempDir()
+	parent := filepath.Join(base, "docs", "wiki-attachments")
+	for _, badID := range []string{"../../../../evil", "/../../etc/x", `a\b`, "../.."} {
+		got := DefaultWikiDir(base, badID, "Some Title")
+		if filepath.Dir(got) != parent {
+			t.Fatalf("DefaultWikiDir with pageID %q escaped parent: got %q, want parent %q", badID, got, parent)
+		}
+	}
+}

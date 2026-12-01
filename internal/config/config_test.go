@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -136,15 +137,9 @@ func TestLoadRejectsLoosePermissionsOnUnix(t *testing.T) {
 	if output.ExitCodeOf(err) != output.ExitConfig {
 		t.Fatalf("expected ExitConfig (3), got %v (code %d)", err, output.ExitCodeOf(err))
 	}
-	if !strings.Contains(err.Error(), "600") {
-		var ce *output.CLIError
-		if ok := strings.Contains(fmt.Sprintf("%v", err), "600"); !ok {
-			_ = ce
-			// check hint too
-			if ce2, ok2 := err.(*output.CLIError); !ok2 || !strings.Contains(ce2.Hint, "chmod 600") {
-				t.Fatalf("expected chmod 600 hint, got err=%v", err)
-			}
-		}
+	var ce *output.CLIError
+	if !errors.As(err, &ce) || !strings.Contains(ce.Hint, "chmod 600") {
+		t.Fatalf("expected chmod 600 hint, got err=%v", err)
 	}
 }
 
@@ -159,6 +154,9 @@ func TestSchemaValidationErrors(t *testing.T) {
 		{"profile_no_products", "version: 1\nprofiles:\n  p:\n    description: empty\n"},
 		{"missing_default", "version: 1\ndefault_profile: nope\nprofiles:\n  p:\n    jira: https://j.example.com\n"},
 		{"duplicate_paths", "version: 1\nprofiles:\n  a:\n    jira: https://a.example.com\n    paths: [/tmp/same]\n  b:\n    jira: https://b.example.com\n    paths: [/tmp/same]\n"},
+		{"relative_path", "version: 1\nprofiles:\n  a:\n    jira: https://a.example.com\n    paths: [.]\n"},
+		{"empty_path", "version: 1\nprofiles:\n  a:\n    jira: https://a.example.com\n    paths: [\"\"]\n"},
+		{"http_https_twin_instances", "version: 1\nprofiles:\n  a:\n    jira: https://a.example.com\ninstances:\n  https://a.example.com: {}\n  http://a.example.com: {}\n"},
 		{"duplicate_aliases", "version: 1\nprofiles:\n  a:\n    jira: https://a.example.com\n  b:\n    jira: https://b.example.com\ninstances:\n  https://a.example.com:\n    aliases: [https://shared.example.com]\n  https://b.example.com:\n    aliases: [http://shared.example.com]\n"},
 	}
 	for _, tc := range cases {
@@ -208,5 +206,47 @@ func TestLoadFromEnvAndRedactedYAML(t *testing.T) {
 	_, err = Load(filepath.Join(t.TempDir(), "does-not-exist.yaml"))
 	if output.ExitCodeOf(err) != output.ExitConfig {
 		t.Fatalf("missing config exit code = %d, want 3", output.ExitCodeOf(err))
+	}
+
+	// Empty env vars are treated as unset, not as an invalid env profile.
+	emptyEnv := map[string]string{
+		"ATLCTL_URL":     "",
+		"ATLCTL_TOKEN":   "   ",
+		"ATLCTL_PRODUCT": "",
+	}
+	cfgEmpty, okEmpty, errEmpty := LoadFromEnv(func(k string) (string, bool) {
+		v, ok := emptyEnv[k]
+		return v, ok
+	})
+	if errEmpty != nil || okEmpty || cfgEmpty != nil {
+		t.Fatalf("empty ATLCTL_* should be treated as unset, got cfg=%v ok=%v err=%v", cfgEmpty, okEmpty, errEmpty)
+	}
+}
+
+func TestValidateRejectsSymlinkedDuplicatePaths(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink test requires Unix")
+	}
+	base := t.TempDir()
+	realDir := filepath.Join(base, "real")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	linkDir := filepath.Join(base, "link")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	cfg := &Config{
+		Version: 1,
+		Profiles: map[string]Profile{
+			"a": {Jira: "https://a.example.com", Paths: []string{realDir}},
+			"b": {Jira: "https://b.example.com", Paths: []string{linkDir}},
+		},
+		Instances: map[string]Instance{},
+	}
+	err := cfg.Validate()
+	if output.ExitCodeOf(err) != output.ExitConfig {
+		t.Fatalf("expected ExitConfig (3) for symlinked duplicate paths, got err=%v", err)
 	}
 }

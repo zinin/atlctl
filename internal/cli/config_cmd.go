@@ -14,6 +14,7 @@ func newConfigCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "config",
 		Short: "Inspect configuration path, redacted config, and instance aliases",
+		Long:  "Inspect the active config.yaml location, view a token-redacted copy of the configuration, and manage alternative host aliases for instances.",
 	}
 	cmd.AddCommand(
 		newConfigShowCmd(a),
@@ -27,6 +28,7 @@ func newConfigShowCmd(a *app) *cobra.Command {
 	return &cobra.Command{
 		Use:     "show",
 		Short:   "Print config.yaml with tokens replaced by <set>/<missing>",
+		Long:    "Render the active configuration (from config.yaml or the ATLCTL_URL environment profile) as YAML with every token replaced by <set> or <missing>. Safe to share in logs or agent context.",
 		Example: "  atlctl config show",
 		Args:    cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
@@ -54,6 +56,7 @@ func newConfigPathCmd(a *app) *cobra.Command {
 	return &cobra.Command{
 		Use:     "path",
 		Short:   "Print the active config.yaml path",
+		Long:    "Print the resolved config file path using precedence --config > ATLCTL_CONFIG > OS default directory.",
 		Example: "  atlctl config path",
 		Args:    cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
@@ -74,11 +77,13 @@ func newConfigAliasCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "alias",
 		Short: "Manage alternative URL aliases for an instance",
+		Long:  "Add or remove alternative URL aliases for an instance in config.yaml so pasted links on legacy or secondary hostnames resolve to the primary instance URL without sending tokens to the alias.",
 	}
 	cmd.AddCommand(
 		&cobra.Command{
 			Use:     "add INSTANCE_URL ALIAS_URL",
 			Short:   "Add an alias URL that maps links to INSTANCE_URL (tokens are never sent to aliases)",
+			Long:    "Register ALIAS_URL as an alias of INSTANCE_URL in config.yaml. Rejects aliases matching INSTANCE_URL itself (exit 2) or conflicting with another instance (exit 3).",
 			Example: "  atlctl config alias add https://wiki.work.example.com https://confluence.work.example.com",
 			Args:    cobra.ExactArgs(2),
 			RunE: func(_ *cobra.Command, args []string) error {
@@ -90,7 +95,12 @@ func newConfigAliasCmd(a *app) *cobra.Command {
 				if err != nil {
 					return output.WrapError(output.ExitUsage, "invalid_url", err.Error(), "", err)
 				}
-				cfg, err := a.loadConfig()
+				if config.SameHostIgnoreScheme(instURL, aliasURL) {
+					return output.NewError(output.ExitUsage, "invalid_alias",
+						fmt.Sprintf("alias %s matches instance URL %s itself", aliasURL, instURL),
+						"specify a different host or path as an alias")
+				}
+				cfg, err := a.loadConfigFile()
 				if err != nil {
 					return err
 				}
@@ -115,6 +125,7 @@ func newConfigAliasCmd(a *app) *cobra.Command {
 		&cobra.Command{
 			Use:     "remove INSTANCE_URL ALIAS_URL",
 			Short:   "Remove an alias URL from INSTANCE_URL",
+			Long:    "Remove ALIAS_URL (matched ignoring http/https scheme) from INSTANCE_URL in config.yaml. Exits 4 if the instance or alias is not found.",
 			Example: "  atlctl config alias remove https://wiki.work.example.com https://confluence.work.example.com",
 			Args:    cobra.ExactArgs(2),
 			RunE: func(_ *cobra.Command, args []string) error {
@@ -126,7 +137,7 @@ func newConfigAliasCmd(a *app) *cobra.Command {
 				if err != nil {
 					return output.WrapError(output.ExitUsage, "invalid_url", err.Error(), "", err)
 				}
-				cfg, err := a.loadConfig()
+				cfg, err := a.loadConfigFile()
 				if err != nil {
 					return err
 				}

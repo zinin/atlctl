@@ -3,15 +3,18 @@ package jira
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/zinin/atlctl/internal/config"
 	"github.com/zinin/atlctl/internal/httpx"
+	"github.com/zinin/atlctl/internal/output"
 )
 
 func readFixture(t *testing.T, name string) []byte {
@@ -170,5 +173,123 @@ func TestServerInfoMyselfProjectsAndAttachments(t *testing.T) {
 	atts, err := c.GetAttachments(ctx, "PROJ-123")
 	if err != nil || len(atts) != 2 || !strings.HasPrefix(atts[0].ContentURL, srv.URL+"/secure/attachment/10500/") {
 		t.Fatalf("GetAttachments = %+v err=%v", atts, err)
+	}
+}
+
+func TestMyselfEmptyJSONReturnsExitPermission(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	c := New(hc)
+	u, err := c.Myself(context.Background())
+	if u != nil || output.ExitCodeOf(err) != output.ExitPermission {
+		t.Fatalf("Myself({}) = u=%v err=%v (exit %d), want nil and ExitPermission", u, err, output.ExitCodeOf(err))
+	}
+}
+
+func TestGetCommentsJumpsToLastWindow(t *testing.T) {
+	const total = 350
+	var requestedStarts []int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		startAt, _ := strconv.Atoi(r.URL.Query().Get("startAt"))
+		maxResults, _ := strconv.Atoi(r.URL.Query().Get("maxResults"))
+		requestedStarts = append(requestedStarts, startAt)
+		end := startAt + maxResults
+		if end > total {
+			end = total
+		}
+		var comments []map[string]any
+		for i := startAt; i < end; i++ {
+			comments = append(comments, map[string]any{
+				"id":      strconv.Itoa(i),
+				"body":    fmt.Sprintf("comment-%d", i),
+				"created": "2026-11-28T10:00:00.000+0300",
+				"updated": "2026-11-28T10:00:00.000+0300",
+			})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"startAt":    startAt,
+			"maxResults": maxResults,
+			"total":      total,
+			"comments":   comments,
+		})
+	}))
+	defer srv.Close()
+
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	c := New(hc)
+	page, err := c.GetComments(context.Background(), "PROJ-1", 100, false)
+	if err != nil {
+		t.Fatalf("GetComments: %v", err)
+	}
+	if len(requestedStarts) != 2 || requestedStarts[0] != 0 || requestedStarts[1] != 250 {
+		t.Fatalf("requestedStarts = %v, want [0 250]", requestedStarts)
+	}
+	if page.Total != 350 || page.Shown != 100 || len(page.Items) != 100 {
+		t.Fatalf("page counts = total:%d shown:%d len:%d", page.Total, page.Shown, len(page.Items))
+	}
+	for i := 0; i < 100; i++ {
+		wantID := strconv.Itoa(250 + i)
+		if page.Items[i].ID != wantID {
+			t.Fatalf("item[%d].ID = %q, want %q", i, page.Items[i].ID, wantID)
+		}
+	}
+}
+
+func TestJSONSchemaPreservesEmptySpecFields(t *testing.T) {
+	issue := Issue{
+		Key:          "PROJ-1",
+		Assignee:     &User{Username: "jdoe", DisplayName: "John Doe"},
+		Parent:       &IssueRef{Key: "PROJ-0"},
+		Subtasks:     []IssueRef{{Key: "PROJ-2"}},
+		Links:        []IssueLink{{ID: "1", Issue: IssueRef{Key: "PROJ-3"}}},
+		RemoteLinks:  []RemoteLink{{ID: "10", Title: "Doc", URL: "https://example.com"}},
+		Attachments:  []Attachment{},
+		CustomFields: map[string]string{},
+		Comments:     CommentsPage{Items: []Comment{}},
+	}
+	b, err := json.Marshal(issue)
+	if err != nil {
+		t.Fatalf("marshal issue: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("unmarshal issue: %v", err)
+	}
+	for _, k := range []string{"status_category", "priority"} {
+		if _, ok := m[k]; !ok {
+			t.Errorf("Issue JSON missing key %q: %s", k, string(b))
+		}
+	}
+	assignee := m["assignee"].(map[string]any)
+	if _, ok := assignee["key"]; !ok {
+		t.Errorf("User JSON missing key 'key': %s", string(b))
+	}
+	parent := m["parent"].(map[string]any)
+	for _, k := range []string{"summary", "status"} {
+		if _, ok := parent[k]; !ok {
+			t.Errorf("IssueRef JSON missing key %q: %s", k, string(b))
+		}
+	}
+	rl := m["remote_links"].([]any)[0].(map[string]any)
+	for _, k := range []string{"relationship", "application"} {
+		if _, ok := rl[k]; !ok {
+			t.Errorf("RemoteLink JSON missing key %q: %s", k, string(b))
+		}
+	}
+
+	sb, err := json.Marshal(SearchItem{Key: "PROJ-1"})
+	if err != nil {
+		t.Fatalf("marshal search item: %v", err)
+	}
+	var sm map[string]any
+	_ = json.Unmarshal(sb, &sm)
+	if _, ok := sm["priority"]; !ok {
+		t.Errorf("SearchItem JSON missing key 'priority': %s", string(sb))
 	}
 }

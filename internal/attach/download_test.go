@@ -165,3 +165,95 @@ func TestFilterSelectorsAndOnly(t *testing.T) {
 		t.Fatalf("Filter selectors = %+v err=%v", got, err)
 	}
 }
+
+func TestDownloadNameScopePreservesCollisionNames(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		switch r.URL.Path {
+		case "/10":
+			_, _ = w.Write([]byte("file10"))
+		case "/11":
+			_, _ = w.Write([]byte("file11"))
+		}
+	}))
+	defer srv.Close()
+
+	client, err := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	if err != nil {
+		t.Fatalf("httpx.New: %v", err)
+	}
+	dir := t.TempDir()
+	allItems := []Item{
+		{ID: "11", Filename: "x.txt", MIMEType: "text/plain", Size: 6, URL: srv.URL + "/11"},
+		{ID: "10", Filename: "x.txt", MIMEType: "text/plain", Size: 6, URL: srv.URL + "/10"},
+	}
+
+	res, err := DownloadAll(context.Background(), client, allItems, DownloadOptions{
+		Dir:       dir,
+		BaseDir:   dir,
+		NameScope: allItems,
+	})
+	if err != nil {
+		t.Fatalf("full download failed: %v", err)
+	}
+	if len(res.Files) != 2 {
+		t.Fatalf("expected 2 files, got %+v", res.Files)
+	}
+	data10, err := os.ReadFile(filepath.Join(dir, "x.txt"))
+	if err != nil || string(data10) != "file10" {
+		t.Fatalf("x.txt = %q (err=%v), want file10", string(data10), err)
+	}
+	data11, err := os.ReadFile(filepath.Join(dir, "x (11).txt"))
+	if err != nil || string(data11) != "file11" {
+		t.Fatalf("x (11).txt = %q (err=%v), want file11", string(data11), err)
+	}
+
+	// Remove x (11).txt and download only id 11: must target x (11).txt and never touch x.txt.
+	if err := os.Remove(filepath.Join(dir, "x (11).txt")); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	resSingle, err := DownloadAll(context.Background(), client, allItems[:1], DownloadOptions{
+		Dir:       dir,
+		BaseDir:   dir,
+		NameScope: allItems,
+	})
+	if err != nil {
+		t.Fatalf("single download failed: %v", err)
+	}
+	if len(resSingle.Files) != 1 || filepath.Base(resSingle.Files[0].Path) != "x (11).txt" || resSingle.Files[0].Status != "downloaded" {
+		t.Fatalf("unexpected single download result: %+v", resSingle.Files)
+	}
+	data10After, _ := os.ReadFile(filepath.Join(dir, "x.txt"))
+	if string(data10After) != "file10" {
+		t.Fatalf("x.txt was modified: %q", string(data10After))
+	}
+	data11After, _ := os.ReadFile(filepath.Join(dir, "x (11).txt"))
+	if string(data11After) != "file11" {
+		t.Fatalf("x (11).txt = %q, want file11", string(data11After))
+	}
+}
+
+func TestDownloadRejectsXHTMLForNonHTMLAttachment(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xhtml+xml; charset=utf-8")
+		_, _ = w.Write([]byte("<html>Login</html>"))
+	}))
+	defer srv.Close()
+
+	client, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	dir := t.TempDir()
+	items := []Item{
+		{ID: "1", Filename: "screen.png", MIMEType: "image/png", Size: 18, URL: srv.URL + "/screen.png"},
+		{ID: "2", Filename: "page.xhtml", MIMEType: "application/xhtml+xml", Size: 18, URL: srv.URL + "/page.xhtml"},
+	}
+	res, err := DownloadAll(context.Background(), client, items, DownloadOptions{Dir: dir, BaseDir: dir})
+	if output.ExitCodeOf(err) != output.ExitPartial {
+		t.Fatalf("expected ExitPartial (8), got %d (err=%v)", output.ExitCodeOf(err), err)
+	}
+	if res.Files[0].Status != "failed" || !strings.Contains(strings.ToLower(res.Files[0].Error), "html") {
+		t.Fatalf("expected XHTML login rejection for image, got %+v", res.Files[0])
+	}
+	if res.Files[1].Status != "downloaded" {
+		t.Fatalf("expected XHTML attachment itself to succeed, got %+v", res.Files[1])
+	}
+}

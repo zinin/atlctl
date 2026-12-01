@@ -1,6 +1,7 @@
 package output
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,7 +58,25 @@ func normalizeLF(s string) string {
 	return strings.ReplaceAll(s, "\r\n", "\n")
 }
 
-// WriteJSON encodes data wrapped in Envelope to Out.
+// MarshalEnvelopeIndented marshals data wrapped in Envelope as indented JSON without HTML escaping.
+func MarshalEnvelopeIndented(profile, instance string, data any) ([]byte, error) {
+	env := Envelope{
+		SchemaVersion: SchemaVersion,
+		Profile:       profile,
+		Instance:      instance,
+		Data:          data,
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(env); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// WriteJSON encodes data wrapped in Envelope to Out and emits a hint to Err if >100 KiB.
 func (w *Writer) WriteJSON(profile, instance string, data any) error {
 	env := Envelope{
 		SchemaVersion: SchemaVersion,
@@ -65,9 +84,17 @@ func (w *Writer) WriteJSON(profile, instance string, data any) error {
 		Instance:      instance,
 		Data:          data,
 	}
-	enc := json.NewEncoder(w.Out)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	return enc.Encode(env)
+	if err := enc.Encode(env); err != nil {
+		return err
+	}
+	if buf.Len() > LargeOutputThreshold && w.Err != nil {
+		_, _ = fmt.Fprintln(w.Err, "hint: output is >100 KB; consider -o FILE")
+	}
+	_, err := w.Out.Write(buf.Bytes())
+	return err
 }
 
 // WriteText writes normalized UTF-8 LF text to Out and emits a hint to Err if >100 KiB.
@@ -121,13 +148,13 @@ func WriteAtomicFile(path, content string, mode os.FileMode) (int, error) {
 }
 
 // WriteToFile writes content atomically to path and reports the summary to Out.
-func (w *Writer) WriteToFile(path, content string) error {
+func (w *Writer) WriteToFile(path, content, profile, instance string) error {
 	n, err := WriteAtomicFile(path, content, 0o644)
 	if err != nil {
 		return err
 	}
 	if w.JSON {
-		return w.WriteJSON("", "", map[string]any{"written": path, "bytes": n})
+		return w.WriteJSON(profile, instance, map[string]any{"written": path, "bytes": n})
 	}
 	_, err = fmt.Fprintf(w.Out, "written: %s (%d bytes)\n", path, n)
 	return err

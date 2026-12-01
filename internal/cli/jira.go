@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -22,16 +21,19 @@ func newJiraCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "jira",
 		Short: "Read and manage Jira Data Center issues, searches, comments, and attachments",
+		Long:  "Interact with Jira Data Center REST API v2: inspect issues, run JQL searches, and list or download attachments. Target issues by key (PROJ-123) or full Jira URL.",
 	}
 	issueCmd := &cobra.Command{
 		Use:   "issue",
 		Short: "Work with Jira issues",
+		Long:  "Read Jira Data Center issues including metadata, custom fields, links, attachments, and comments.",
 	}
 	issueCmd.AddCommand(newJiraIssueGetCmd(a))
 
 	attachCmd := &cobra.Command{
 		Use:   "attachment",
 		Short: "List and download Jira issue attachments",
+		Long:  "Inspect attachment metadata or stream attachments directly to disk without printing binary contents to stdout.",
 	}
 	attachCmd.AddCommand(
 		newJiraAttachmentListCmd(a),
@@ -91,6 +93,7 @@ func newJiraIssueGetCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "get TARGET",
 		Short:   "Fetch a Jira issue with fields, links, attachments, and comments",
+		Long:    "Fetch a Jira issue by key (PROJ-123) or URL, including standard fields, subtasks, issue/remote links, attachments, description, and latest comments (default last 100; use --comments 0 or --comments all). Supports --fields/--all-fields, --json, and -o FILE.",
 		Example: "  atlctl jira issue get PROJ-123\n  atlctl jira issue get https://jira.example.com/browse/PROJ-123 --comments all\n  atlctl jira issue get PROJ-123 --fields \"Epic Link,customfield_10100\" --json",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -116,20 +119,15 @@ func newJiraIssueGetCmd(a *app) *cobra.Command {
 			if a.flags.Output != "" {
 				var content string
 				if w.JSON {
-					b, merr := json.MarshalIndent(output.Envelope{
-						SchemaVersion: output.SchemaVersion,
-						Profile:       res.ProfileName,
-						Instance:      res.InstanceURL,
-						Data:          issue,
-					}, "", "  ")
+					b, merr := output.MarshalEnvelopeIndented(res.ProfileName, res.InstanceURL, issue)
 					if merr != nil {
 						return merr
 					}
-					content = string(b) + "\n"
+					content = string(b)
 				} else {
 					content = formatIssueText(res, issue)
 				}
-				return w.WriteToFile(a.flags.Output, content)
+				return w.WriteToFile(a.flags.Output, content, res.ProfileName, res.InstanceURL)
 			}
 			if w.JSON {
 				return w.WriteJSON(res.ProfileName, res.InstanceURL, issue)
@@ -298,6 +296,7 @@ func newJiraSearchCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "search JQL",
 		Short:   "Search Jira issues using JQL (POST /rest/api/2/search)",
+		Long:    "Execute a validated JQL query via POST /rest/api/2/search, paginating up to --limit (default 50, max 1000) from --start. Supports extra columns via --fields, structured output via --json, and saving results with -o FILE.",
 		Example: "  atlctl jira search 'project = PROJ AND status != Done'\n  atlctl jira search 'assignee = currentUser()' --limit 20 --json",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -319,20 +318,15 @@ func newJiraSearchCmd(a *app) *cobra.Command {
 			if a.flags.Output != "" {
 				var content string
 				if w.JSON {
-					b, merr := json.MarshalIndent(output.Envelope{
-						SchemaVersion: output.SchemaVersion,
-						Profile:       res.ProfileName,
-						Instance:      res.InstanceURL,
-						Data:          sr,
-					}, "", "  ")
+					b, merr := output.MarshalEnvelopeIndented(res.ProfileName, res.InstanceURL, sr)
 					if merr != nil {
 						return merr
 					}
-					content = string(b) + "\n"
+					content = string(b)
 				} else {
 					content = formatJiraSearchText(res, sr, extra)
 				}
-				return w.WriteToFile(a.flags.Output, content)
+				return w.WriteToFile(a.flags.Output, content, res.ProfileName, res.InstanceURL)
 			}
 			if w.JSON {
 				return w.WriteJSON(res.ProfileName, res.InstanceURL, sr)
@@ -392,6 +386,7 @@ func newJiraAttachmentListCmd(a *app) *cobra.Command {
 	return &cobra.Command{
 		Use:     "list TARGET",
 		Short:   "List attachments on a Jira issue",
+		Long:    "List attachment IDs, sizes, MIME types, timestamps, authors, and filenames on a Jira issue without downloading file contents.",
 		Example: "  atlctl jira attachment list PROJ-123",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -444,6 +439,7 @@ func newJiraAttachmentDownloadCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "download TARGET [ID|NAME...]",
 		Short:   "Download Jira issue attachments straight to disk (never prints file contents)",
+		Long:    "Stream Jira issue attachments to disk (default <git-root>/docs/jira-attachments/<KEY>, or --dir). Filter by attachment ID/filename arguments or --only MIME/extension prefixes. Skips unchanged files unless --force is set; exits 8 if some downloads fail.",
 		Example: "  atlctl jira attachment download PROJ-123\n  atlctl jira attachment download PROJ-123 --only image/,.log\n  atlctl jira attachment download PROJ-123 upload.log --dir ./tmp",
 		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -490,9 +486,10 @@ func newJiraAttachmentDownloadCmd(a *app) *cobra.Command {
 				return err
 			}
 			dlRes, dlErr := attach.DownloadAll(cmd.Context(), hc, filtered, attach.DownloadOptions{
-				Dir:     targetDir,
-				BaseDir: base,
-				Force:   force,
+				Dir:       targetDir,
+				BaseDir:   base,
+				Force:     force,
+				NameScope: items,
 			})
 			return a.writeDownloadResult(res, target.Key, len(atts), onlyFlag, cwd, dlRes, dlErr)
 		},

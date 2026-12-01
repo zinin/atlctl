@@ -76,7 +76,13 @@ func (c *Client) Myself(ctx context.Context) (*User, error) {
 	if _, err := c.http.GetJSON(ctx, "/rest/api/2/myself", &raw); err != nil {
 		return nil, err
 	}
-	return raw.toUser(), nil
+	u := raw.toUser()
+	if u == nil {
+		return nil, output.NewError(output.ExitPermission, "unauthorized",
+			"Jira returned no user identity (token not accepted)",
+			fmt.Sprintf("ask the user to run: atlctl auth login %s", c.http.BaseURL()))
+	}
+	return u, nil
 }
 
 // Projects returns the keys of all Jira projects visible to the current user.
@@ -253,13 +259,22 @@ func (c *Client) GetComments(ctx context.Context, key string, limit int, all boo
 			return CommentsPage{Items: []Comment{}}, err
 		}
 		total = page.Total
+		if len(page.Comments) == 0 {
+			break
+		}
+		nextStart := startAt + len(page.Comments)
+		if !all && limit > 0 && total-limit > nextStart {
+			collected = nil
+			startAt = total - limit
+			continue
+		}
 		for _, rc := range page.Comments {
 			collected = append(collected, rc.toComment())
 		}
-		if len(page.Comments) == 0 || startAt+len(page.Comments) >= total {
+		if nextStart >= total {
 			break
 		}
-		startAt += len(page.Comments)
+		startAt = nextStart
 	}
 
 	if !all && limit > 0 && len(collected) > limit {
@@ -293,7 +308,7 @@ type SearchOptions struct {
 	ExtraFields []string
 }
 
-// Search executes POST /rest/api/2/search with validateQuery="strict" and paginates up to Limit (≤1000).
+// Search executes POST /rest/api/2/search with validateQuery: true (boolean, verified on Jira DC) and paginates up to Limit (≤1000).
 func (c *Client) Search(ctx context.Context, opts SearchOptions) (*SearchResult, error) {
 	limit := opts.Limit
 	if limit <= 0 {

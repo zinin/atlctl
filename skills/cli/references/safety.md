@@ -2,7 +2,7 @@
 
 ## Write Safety Model
 
-- Every mutating command requires `--yes` (`-y`). Without `--yes`, `atlctl` reads the state needed for validation, prints a preview (never sending POST/PUT/DELETE), and exits with code `10`.
+- Every command that changes data in Jira or Confluence requires `--yes` (`-y`). Without `--yes`, `atlctl` reads the state needed for validation, prints a preview (never sending mutating POST/PUT/DELETE requests), and exits with code `10`. Local writes (config commands, `-o FILE`, attachment downloads) and read-only POST searches (`jira search`) do not require `--yes`.
 - `instances.<url>.read_only: true` rejects any write immediately with exit code `5`, even before preview.
 - Deletes are restricted to objects created/authored by the authenticated user (code `5`).
 - Every `--yes` write (success or error) is logged to `journal.jsonl` (`0600`, 10 MiB rotation) without bodies, file contents, or tokens.

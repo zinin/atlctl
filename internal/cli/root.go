@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -17,7 +18,6 @@ import (
 	"github.com/zinin/atlctl/internal/jira"
 	"github.com/zinin/atlctl/internal/output"
 	"github.com/zinin/atlctl/internal/profile"
-	"github.com/zinin/atlctl/internal/safety"
 )
 
 // Runtime encapsulates I/O and environment dependencies for CLI commands.
@@ -52,8 +52,11 @@ type GlobalFlags struct {
 }
 
 type app struct {
-	rt    *Runtime
-	flags GlobalFlags
+	rt             *Runtime
+	flags          GlobalFlags
+	debugFlagSet   bool
+	warnMu         sync.Mutex
+	insecureWarned map[string]bool
 }
 
 func (a *app) env(key string) string {
@@ -82,8 +85,8 @@ func (a *app) effectiveProfile() string {
 }
 
 func (a *app) effectiveDebug() bool {
-	if a.flags.Debug {
-		return true
+	if a.debugFlagSet {
+		return a.flags.Debug
 	}
 	v := strings.TrimSpace(a.env("ATLCTL_DEBUG"))
 	return v == "1" || strings.EqualFold(v, "true")
@@ -101,15 +104,19 @@ func (a *app) configPath() (string, error) {
 	return config.ResolveConfigPath(a.flags.Config, a.rt.LookupEnv)
 }
 
-func (a *app) loadConfig() (*config.Config, error) {
-	if cfg, ok, err := config.LoadFromEnv(a.rt.LookupEnv); ok {
-		return cfg, err
-	}
+func (a *app) loadConfigFile() (*config.Config, error) {
 	p, err := a.configPath()
 	if err != nil {
 		return nil, output.WrapError(output.ExitConfig, "config_path_error", err.Error(), "", err)
 	}
 	return config.Load(p)
+}
+
+func (a *app) loadConfig() (*config.Config, error) {
+	if cfg, ok, err := config.LoadFromEnv(a.rt.LookupEnv); ok {
+		return cfg, err
+	}
+	return a.loadConfigFile()
 }
 
 func (a *app) loadConfigOrEmpty() (*config.Config, error) {
@@ -121,7 +128,7 @@ func (a *app) loadConfigOrEmpty() (*config.Config, error) {
 }
 
 func (a *app) newHTTPClient(instanceURL string, inst config.Instance) (*httpx.Client, error) {
-	return httpx.New(httpx.Options{
+	hc, err := httpx.New(httpx.Options{
 		BaseURL:  instanceURL,
 		Token:    inst.Token,
 		CAFile:   inst.CAFile,
@@ -129,16 +136,31 @@ func (a *app) newHTTPClient(instanceURL string, inst config.Instance) (*httpx.Cl
 		Timeout:  a.flags.Timeout,
 		Debug:    a.effectiveDebug(),
 		DebugOut: a.rt.Err,
-		WarnOut:  a.rt.Err,
 	})
+	if err != nil {
+		return nil, err
+	}
+	if inst.Insecure && a.rt != nil && a.rt.Err != nil {
+		base := hc.BaseURL()
+		a.warnMu.Lock()
+		if a.insecureWarned == nil {
+			a.insecureWarned = map[string]bool{}
+		}
+		if !a.insecureWarned[base] {
+			a.insecureWarned[base] = true
+			_, _ = fmt.Fprintf(a.rt.Err, "warning: TLS certificate verification is disabled for %s\n", base)
+		}
+		a.warnMu.Unlock()
+	}
+	return hc, nil
 }
 
-func (a *app) jiraClient(hc any) *jira.Client {
-	return jira.New(hc.(*httpx.Client))
+func (a *app) jiraClient(hc *httpx.Client) *jira.Client {
+	return jira.New(hc)
 }
 
-func (a *app) confluenceClient(hc any) *confluence.Client {
-	return confluence.New(hc.(*httpx.Client))
+func (a *app) confluenceClient(hc *httpx.Client) *confluence.Client {
+	return confluence.New(hc)
 }
 
 func (a *app) newResolver(cfg *config.Config) *profile.Resolver {
@@ -165,12 +187,11 @@ func (a *app) logDebugResolved(res profile.Resolved) {
 	}
 }
 
-func (a *app) journal() *safety.Journal {
-	p, err := config.DefaultJournalPath(a.rt.LookupEnv)
-	if err != nil {
-		return nil
-	}
-	return &safety.Journal{Path: p}
+var outputFlagSupportedCommands = map[string]bool{
+	"atlctl jira issue get": true,
+	"atlctl jira search":    true,
+	"atlctl wiki search":    true,
+	"atlctl wiki page get":  true,
 }
 
 // NewRootCmd builds the root Cobra command tree with all global flags.
@@ -186,6 +207,18 @@ func NewRootCmd(rt *Runtime) *cobra.Command {
 		Long:          "atlctl is a multi-instance CLI for Jira and Confluence Data Center built for coding agents and humans.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			a.debugFlagSet = cmd.Flags().Changed("debug")
+			if a.flags.Output == "-" {
+				return output.NewError(output.ExitUsage, "invalid_output_path",
+					"output file path '-' is not allowed; omit -o to write to stdout", "")
+			}
+			if a.flags.Output != "" && !outputFlagSupportedCommands[cmd.CommandPath()] {
+				return output.NewError(output.ExitUsage, "unsupported_output_flag",
+					fmt.Sprintf("flag -o/--output is not supported by %q", cmd.CommandPath()), "")
+			}
+			return nil
+		},
 	}
 	root.SetIn(rt.In)
 	root.SetOut(rt.Out)
@@ -253,7 +286,7 @@ func isCobraUsageError(err error) bool {
 		"required flag(s)",
 		"invalid argument ",
 	} {
-		if strings.Contains(msg, prefix) {
+		if strings.HasPrefix(msg, prefix) {
 			return true
 		}
 	}

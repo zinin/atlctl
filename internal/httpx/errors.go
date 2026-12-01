@@ -7,12 +7,16 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/zinin/atlctl/internal/output"
 )
 
-var errLoginRedirect = errors.New("redirected to login page")
+var (
+	errLoginRedirect    = errors.New("redirected to login page")
+	errTooManyRedirects = errors.New("too many redirects")
+)
 
 type jiraErrorBody struct {
 	ErrorMessages []string          `json:"errorMessages"`
@@ -24,7 +28,7 @@ func isLoginPath(p string) bool {
 	low := strings.ToLower(p)
 	for _, marker := range []string{"/login.jsp", "/login.action", "/dologin.action", "/sso/", "/saml/", "/login"} {
 		if low == marker || strings.HasPrefix(low, marker) || strings.Contains(low, marker) {
-			if marker == "/login" && !(low == "/login" || strings.HasSuffix(low, "/login") || strings.Contains(low, "/login?")) {
+			if marker == "/login" && low != "/login" && !strings.HasSuffix(low, "/login") && !strings.Contains(low, "/login?") {
 				continue
 			}
 			return true
@@ -38,13 +42,29 @@ func isHTMLContentType(ct string) bool {
 	return strings.HasPrefix(ct, "text/html") || strings.Contains(ct, "application/xhtml+xml")
 }
 
-func loginError() *output.CLIError {
+func loginError(baseURL string) *output.CLIError {
+	target := strings.TrimSpace(baseURL)
+	if target == "" {
+		target = "<url>"
+	}
 	return output.NewError(
 		output.ExitPermission,
 		"auth_login_redirect",
 		"authentication failed (redirected to login page)",
-		"verify your token or ask the user to run: atlctl auth login <url>",
+		fmt.Sprintf("verify your token or ask the user to run: atlctl auth login %s", target),
 	)
+}
+
+func (c *Client) loginError() *output.CLIError {
+	return loginError(c.baseURL)
+}
+
+func (c *Client) redactToken(s string) string {
+	tok := c.token.Value()
+	if tok == "" || s == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, tok, "***")
 }
 
 func safeURL(raw string) string {
@@ -55,7 +75,7 @@ func safeURL(raw string) string {
 	return u.Scheme + "://" + u.Host + u.Path
 }
 
-func extractServerError(body []byte) string {
+func extractServerError(body []byte, redact func(string) string) string {
 	if len(body) == 0 {
 		return ""
 	}
@@ -67,30 +87,48 @@ func extractServerError(body []byte) string {
 				parts = append(parts, s)
 			}
 		}
-		for k, v := range parsed.Errors {
-			if s := strings.TrimSpace(v); s != "" {
-				parts = append(parts, fmt.Sprintf("%s: %s", k, s))
+		if len(parsed.Errors) > 0 {
+			keys := make([]string, 0, len(parsed.Errors))
+			for k := range parsed.Errors {
+				keys = append(keys, k)
+			}
+			slices.Sort(keys)
+			for _, k := range keys {
+				if s := strings.TrimSpace(parsed.Errors[k]); s != "" {
+					parts = append(parts, fmt.Sprintf("%s: %s", k, s))
+				}
 			}
 		}
 		if len(parts) == 0 && strings.TrimSpace(parsed.Message) != "" {
 			parts = append(parts, strings.TrimSpace(parsed.Message))
 		}
 		if len(parts) > 0 {
-			return strings.Join(parts, "; ")
+			joined := strings.Join(parts, "; ")
+			if redact != nil {
+				joined = redact(joined)
+			}
+			return joined
 		}
 	}
 	text := strings.TrimSpace(string(body))
-	if len(text) > 300 {
-		text = text[:300] + "…"
+	if redact != nil {
+		text = redact(text)
+	}
+	runes := []rune(text)
+	if len(runes) > 300 {
+		text = string(runes[:300]) + "…"
 	}
 	return text
 }
 
-func mapHTTPStatusError(status int, origin string, body []byte, contentType string) error {
+func (c *Client) mapHTTPStatusError(status int, body []byte, contentType string) error {
 	if isHTMLContentType(contentType) && (status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusOK) {
-		return loginError()
+		return c.loginError()
 	}
-	detail := extractServerError(body)
+	detail := ""
+	if !isHTMLContentType(contentType) {
+		detail = extractServerError(body, c.redactToken)
+	}
 	switch status {
 	case http.StatusBadRequest:
 		msg := "bad request (HTTP 400)"
@@ -102,8 +140,8 @@ func mapHTTPStatusError(status int, origin string, body []byte, contentType stri
 		return output.NewError(
 			output.ExitPermission,
 			"unauthorized",
-			fmt.Sprintf("token rejected for %s (HTTP 401)", origin),
-			fmt.Sprintf("ask the user to run: atlctl auth login %s", origin),
+			fmt.Sprintf("token rejected for %s (HTTP 401)", c.baseURL),
+			fmt.Sprintf("ask the user to run: atlctl auth login %s", c.baseURL),
 		)
 	case http.StatusForbidden:
 		msg := "permission denied (HTTP 403)"
@@ -130,25 +168,25 @@ func mapHTTPStatusError(status int, origin string, body []byte, contentType stri
 	default:
 		if status >= 500 {
 			msg := fmt.Sprintf("server error (HTTP %d)", status)
-			if detail != "" && !isHTMLContentType(contentType) {
+			if detail != "" {
 				msg = fmt.Sprintf("server error (HTTP %d): %s", status, detail)
 			}
 			return output.NewError(output.ExitNetwork, "server_error", msg, "check network/VPN or server health")
 		}
 		msg := fmt.Sprintf("unexpected HTTP %d", status)
-		if detail != "" && !isHTMLContentType(contentType) {
+		if detail != "" {
 			msg = fmt.Sprintf("HTTP %d: %s", status, detail)
 		}
 		return output.NewError(output.ExitError, "http_error", msg, "")
 	}
 }
 
-func wrapTransportError(err error, targetURL string) error {
+func (c *Client) wrapTransportError(err error, targetURL string) error {
 	if err == nil {
 		return nil
 	}
 	if errors.Is(err, errLoginRedirect) {
-		return loginError()
+		return c.loginError()
 	}
 	var ce *output.CLIError
 	if errors.As(err, &ce) {

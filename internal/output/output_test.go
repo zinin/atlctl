@@ -82,7 +82,7 @@ func TestEnvelopeAndLargeOutputHint(t *testing.T) {
 		t.Fatalf("unexpected stderr hint for <=100KiB: %q", errBuf.String())
 	}
 
-	// > 100 KiB emits hint
+	// > 100 KiB emits hint for WriteText
 	out.Reset()
 	errBuf.Reset()
 	large := strings.Repeat("b", LargeOutputThreshold+1)
@@ -92,18 +92,38 @@ func TestEnvelopeAndLargeOutputHint(t *testing.T) {
 	if !strings.Contains(errBuf.String(), "consider -o FILE") {
 		t.Fatalf("expected consider -o FILE hint, got %q", errBuf.String())
 	}
+
+	// > 100 KiB emits hint for WriteJSON too.
+	out.Reset()
+	errBuf.Reset()
+	w.JSON = true
+	if err := w.WriteJSON("personal", "https://jira.example.com", map[string]string{"big": large}); err != nil {
+		t.Fatalf("WriteJSON large: %v", err)
+	}
+	if !strings.Contains(errBuf.String(), "consider -o FILE") {
+		t.Fatalf("expected consider -o FILE hint for WriteJSON, got %q", errBuf.String())
+	}
+
+	// MarshalEnvelopeIndented must not HTML-escape <, >, &.
+	b, err := MarshalEnvelopeIndented("personal", "https://jira.example.com", map[string]string{"expr": "a < b && c > d"})
+	if err != nil {
+		t.Fatalf("MarshalEnvelopeIndented: %v", err)
+	}
+	if strings.Contains(string(b), `\u003c`) || !strings.Contains(string(b), `"a < b && c > d"`) {
+		t.Fatalf("MarshalEnvelopeIndented unexpectedly escaped HTML:\n%s", string(b))
+	}
 }
 
 func TestWriteToFileRejectsDash(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	w := &Writer{Out: &out, Err: &errBuf}
-	err := w.WriteToFile("-", "hello")
+	err := w.WriteToFile("-", "hello", "work", "https://jira.example.com")
 	if ExitCodeOf(err) != ExitUsage {
 		t.Fatalf("WriteToFile(-) exit = %d, want ExitUsage (2)", ExitCodeOf(err))
 	}
 
 	dest := filepath.Join(t.TempDir(), "out.txt")
-	if err := w.WriteToFile(dest, "line1\r\nline2\r\n"); err != nil {
+	if err := w.WriteToFile(dest, "line1\r\nline2\r\n", "work", "https://jira.example.com"); err != nil {
 		t.Fatalf("WriteToFile: %v", err)
 	}
 	raw, err := os.ReadFile(dest)
@@ -115,6 +135,21 @@ func TestWriteToFileRejectsDash(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "written: "+dest+" (12 bytes)") {
 		t.Fatalf("stdout = %q", out.String())
+	}
+
+	// JSON mode preserves profile and instance in the written envelope.
+	out.Reset()
+	w.JSON = true
+	destJSON := filepath.Join(t.TempDir(), "out2.txt")
+	if err := w.WriteToFile(destJSON, "abc", "work", "https://jira.example.com"); err != nil {
+		t.Fatalf("WriteToFile JSON: %v", err)
+	}
+	var env map[string]any
+	if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	if env["profile"] != "work" || env["instance"] != "https://jira.example.com" {
+		t.Fatalf("expected profile/instance in written envelope, got %+v", env)
 	}
 }
 
@@ -175,5 +210,26 @@ func TestFormattersAndTable(t *testing.T) {
 	}
 	if previewText != string(golden) {
 		t.Fatalf("preview =\n%q\nwant:\n%q", previewText, string(golden))
+	}
+}
+
+func TestTableRenderSanitizesControlCharacters(t *testing.T) {
+	tbl := Table{
+		Headers: []string{"ID", "SUMMARY"},
+		Rows: [][]string{
+			{"1", "line1\nforged\tcol\r\x1b[31mred\x7f\u009b"},
+		},
+	}
+	rendered := tbl.Render("")
+	lines := strings.Split(strings.TrimSuffix(rendered, "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("newline forged extra table rows:\n%q", rendered)
+	}
+	if strings.ContainsAny(lines[1], "\t\r\x1b\x7f\u009b") {
+		t.Fatalf("control characters leaked into table row: %q", lines[1])
+	}
+	wantRow := "1   line1 forged col \uFFFD[31mred\uFFFD\uFFFD"
+	if lines[1] != wantRow {
+		t.Fatalf("sanitized row = %q, want %q", lines[1], wantRow)
 	}
 }

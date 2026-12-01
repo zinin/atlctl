@@ -130,7 +130,7 @@ func parseConfluenceURL(raw string) (ConfluenceTarget, error) {
 	if m := confSpacesIDRe.FindStringSubmatch(u.Path); len(m) == 2 {
 		return ConfluenceTarget{PageID: m[1], RawURL: raw}, nil
 	}
-	if m := confDownloadRe.FindStringSubmatch(u.Path); len(m) == 3 {
+	if m := confDownloadRe.FindStringSubmatch(u.EscapedPath()); len(m) == 3 {
 		name, err := url.PathUnescape(m[2])
 		if err != nil {
 			name = m[2]

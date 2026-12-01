@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -60,6 +62,9 @@ type DownloadOptions struct {
 	Concurrency int
 	Windows     bool
 	FoldNames   bool
+	// NameScope is the unfiltered attachment list for the target used to compute
+	// stable collision names across full and selective downloads.
+	NameScope []Item
 }
 
 // Filter selects items by exact ID/filename selectors and --only MIME/extension filters (§13.1).
@@ -151,10 +156,39 @@ func DownloadAll(ctx context.Context, client *httpx.Client, items []Item, opts D
 	windows := opts.Windows || runtime.GOOS == "windows"
 	foldNames := opts.FoldNames || windows || runtime.GOOS == "darwin"
 
-	taken := make(map[string]struct{}, len(items)*2)
+	scope := opts.NameScope
+	if len(scope) == 0 {
+		scope = items
+	}
+	ordered := make([]Item, len(scope))
+	copy(ordered, scope)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		return compareItemID(ordered[i].ID, ordered[j].ID) < 0
+	})
+
+	taken := make(map[string]struct{}, len(ordered)*2)
+	reservedByID := make(map[string][]string, len(ordered))
+	reservedNoID := make(map[string][]string)
+	for _, it := range ordered {
+		p := UniquePath(opts.Dir, it.Filename, it.ID, taken, foldNames, windows)
+		if it.ID != "" {
+			reservedByID[it.ID] = append(reservedByID[it.ID], p)
+		} else {
+			reservedNoID[it.Filename] = append(reservedNoID[it.Filename], p)
+		}
+	}
+
 	dests := make([]string, len(items))
 	for i, it := range items {
-		dests[i] = UniquePath(opts.Dir, it.Filename, it.ID, taken, foldNames, windows)
+		if it.ID != "" && len(reservedByID[it.ID]) > 0 {
+			dests[i] = reservedByID[it.ID][0]
+			reservedByID[it.ID] = reservedByID[it.ID][1:]
+		} else if it.ID == "" && len(reservedNoID[it.Filename]) > 0 {
+			dests[i] = reservedNoID[it.Filename][0]
+			reservedNoID[it.Filename] = reservedNoID[it.Filename][1:]
+		} else {
+			dests[i] = UniquePath(opts.Dir, it.Filename, it.ID, taken, foldNames, windows)
+		}
 	}
 
 	workers := opts.Concurrency
@@ -297,13 +331,43 @@ func downloadOne(ctx context.Context, client *httpx.Client, item Item, dest stri
 	return fr
 }
 
+func compareItemID(a, b string) int {
+	if ai, aok := parseDecimalID(a); aok {
+		if bi, bok := parseDecimalID(b); bok {
+			if ai < bi {
+				return -1
+			}
+			if ai > bi {
+				return 1
+			}
+		}
+	}
+	return strings.Compare(a, b)
+}
+
+func parseDecimalID(s string) (uint64, bool) {
+	if s == "" {
+		return 0, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	v, err := strconv.ParseUint(s, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
 func isImageMIME(ct string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(ct)), "image/")
 }
 
 func isUnexpectedHTML(respCT, itemMIME string) bool {
 	ct := strings.ToLower(strings.TrimSpace(respCT))
-	if !strings.HasPrefix(ct, "text/html") {
+	if !strings.HasPrefix(ct, "text/html") && !strings.HasPrefix(ct, "application/xhtml+xml") {
 		return false
 	}
 	m := strings.ToLower(strings.TrimSpace(itemMIME))

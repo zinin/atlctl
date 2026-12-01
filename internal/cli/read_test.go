@@ -27,6 +27,12 @@ func setupStage1TestEnv(t *testing.T, token string) (cfgPath string, jiraURL str
 	t.Helper()
 	jiraSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/rest/api/2/serverInfo":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"baseUrl":"` + "http://" + r.Host + `","version":"10.3.2"}`))
+		case "/rest/api/2/myself":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"name":"ipetrov","key":"u1","displayName":"Ivan Petrov","active":true}`))
 		case "/rest/api/2/field":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(mustReadTestdata(t, "jira", "fields.json"))
@@ -250,5 +256,180 @@ func TestWikiSearchChildrenCommentsAndAttachments(t *testing.T) {
 	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil, "wiki", "attachment", "download", wikiURL+"/download/attachments/123456/notes.txt", "--dir", dlDir)
 	if code != 0 || !strings.Contains(out, "notes.txt") || strings.Contains(out, "SECRET_FILE") {
 		t.Fatalf("wiki attachment download failed or leaked content: code=%d out=%q err=%q", code, out, errOut)
+	}
+}
+
+func TestWikiShortLinkRelativeLocationRootAndContextPath(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		ctxPath  string
+		location string
+	}{
+		{"root_base", "", "/pages/viewpage.action?pageId=123456"},
+		{"context_path_base", "/confluence", "/confluence/pages/viewpage.action?pageId=123456"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case tc.ctxPath + "/x/ABC":
+					w.Header().Set("Location", tc.location)
+					w.WriteHeader(http.StatusFound)
+				case tc.ctxPath + "/rest/api/content/123456":
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write(mustReadTestdata(t, "confluence", "page.json"))
+				default:
+					w.WriteHeader(404)
+				}
+			}))
+			defer srv.Close()
+
+			base := srv.URL + tc.ctxPath
+			tmp := t.TempDir()
+			cfgPath := filepath.Join(tmp, "config.yaml")
+			cfg := config.Empty(cfgPath)
+			cfg.DefaultProfile = "p"
+			cfg.Profiles["p"] = config.Profile{Confluence: base}
+			cfg.ProfileOrder = []string{"p"}
+			cfg.Instances[base] = config.Instance{Token: config.NewSecret("tok")}
+			cfg.InstanceOrder = []string{base}
+			_ = cfg.Save()
+
+			code, out, errOut := runCLI(t, cfgPath, tmp, "", nil, "wiki", "page", "get", base+"/x/ABC")
+			if code != 0 || !strings.Contains(out, "Page 123456: Cameras") {
+				t.Fatalf("%s short link failed: code=%d out=%q err=%q", tc.name, code, out, errOut)
+			}
+		})
+	}
+}
+
+func TestWikiVersionCommentsMentionsAndChildrenTruncation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/rest/api/content/123456":
+			if r.URL.Query().Get("version") == "5" {
+				_, _ = w.Write([]byte(`{"id":"123456","title":"Cameras","status":"historical","space":{"key":"DEV","name":"Dev"},"version":{"number":5,"when":"2026-11-01T10:00:00+03:00"},"history":{"createdDate":"2026-10-01T10:00:00+03:00"},"body":{"storage":{"value":"<p>Old body</p>"}}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"123456","title":"Cameras","status":"current","space":{"key":"DEV","name":"Dev"},"version":{"number":12,"when":"2026-11-30T10:00:00+03:00"},"history":{"createdDate":"2026-10-01T10:00:00+03:00"},"body":{"storage":{"value":"<p>Mention <ac:link><ri:user ri:username=\"jdoe\"/></ac:link> and <ac:link><ri:user ri:username=\"ghost\"/></ac:link> and <ac:link><ri:user ri:userkey=\"uk1\" ri:username=\"fallback\"/></ac:link></p>"}}}`))
+		case "/rest/api/user":
+			if r.URL.Query().Get("username") == "jdoe" {
+				_, _ = w.Write([]byte(`{"username":"jdoe","userKey":"uk_jdoe","displayName":"John Doe"}`))
+				return
+			}
+			if r.URL.Query().Get("key") == "uk1" {
+				_, _ = w.Write([]byte(`{"username":"ipetrov","userKey":"uk1","displayName":"Ivan Petrov"}`))
+				return
+			}
+			w.WriteHeader(404)
+		case "/rest/api/content/123456/child/comment":
+			_, _ = w.Write([]byte(`{"results":[{"id":"c1","space":{"key":"ENG"},"extensions":{"location":"footer"},"body":{"storage":{"value":"<p>See <ac:link><ri:page ri:content-title=\"Runbook\"/></ac:link></p>"}}},{"id":"c2","space":{"key":"ENG"},"extensions":{"location":"footer"},"body":{"storage":{"value":"<p>broken <xml"}}}]}`))
+		case "/rest/api/content/123456/child/page":
+			_, _ = w.Write([]byte(`{"results":[{"id":"101","title":"A","version":{"when":"2026-11-01T10:00:00+03:00"}},{"id":"102","title":"B","version":{"when":"2026-11-01T10:00:00+03:00"}}],"_links":{"next":"/rest/api/content/123456/child/page?start=2&limit=2"}}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.yaml")
+	cfg := config.Empty(cfgPath)
+	cfg.DefaultProfile = "p"
+	cfg.Profiles["p"] = config.Profile{Confluence: srv.URL}
+	cfg.ProfileOrder = []string{"p"}
+	cfg.Instances[srv.URL] = config.Instance{Token: config.NewSecret("tok")}
+	cfg.InstanceOrder = []string{srv.URL}
+	_ = cfg.Save()
+
+	// #44: ri:username resolves display name via GetUserByUsername, falls back to username on failure, prefers userKey.
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", nil, "wiki", "page", "get", "123456")
+	if code != 0 {
+		t.Fatalf("wiki page get mentions failed: code=%d err=%q", code, errOut)
+	}
+	if !strings.Contains(out, "[@John Doe](user:jdoe)") || !strings.Contains(out, "[@ghost](user:ghost)") || !strings.Contains(out, "[@Ivan Petrov](user:ipetrov)") {
+		t.Fatalf("mention resolution mismatch:\n%s", out)
+	}
+
+	// #45: --version N omits Labels/Children/Attachments in text and sets them to null in JSON.
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil, "wiki", "page", "get", "123456", "--version", "5")
+	if code != 0 || strings.Contains(out, "Labels:") || strings.Contains(out, "Children:") || strings.Contains(out, "Attachments:") {
+		t.Fatalf("historic text should omit Labels/Children/Attachments: code=%d out=%q err=%q", code, out, errOut)
+	}
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil, "wiki", "page", "get", "123456", "--version", "5", "--json")
+	if code != 0 {
+		t.Fatalf("historic json failed: code=%d err=%q", code, errOut)
+	}
+	var pageEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &pageEnv); err != nil {
+		t.Fatalf("unmarshal historic json: %v", err)
+	}
+	pdata := pageEnv["data"].(map[string]any)
+	for _, k := range []string{"labels", "children_count", "attachments_count"} {
+		if v, exists := pdata[k]; !exists || v != nil {
+			t.Fatalf("historic JSON %s = %#v (exists=%v), want null", k, v, exists)
+		}
+	}
+
+	// #42 & #43: comment list uses comment's space.key for ri:page links and warns on conversion error.
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil, "wiki", "comment", "list", "123456")
+	if code != 0 {
+		t.Fatalf("wiki comment list failed: code=%d err=%q", code, errOut)
+	}
+	if !strings.Contains(out, srv.URL+"/display/ENG/Runbook") {
+		t.Fatalf("comment ri:page link missing space ENG:\n%s", out)
+	}
+	if !strings.Contains(out, "<p>broken <xml") {
+		t.Fatalf("failed comment should keep raw XHTML:\n%s", out)
+	}
+	if !strings.Contains(errOut, "warning: comment c2: cannot convert to Markdown") || !strings.Contains(errOut, "showing storage XHTML") {
+		t.Fatalf("expected stderr warning for broken comment, got %q", errOut)
+	}
+
+	// #47: wiki page children truncation note on stderr and truncated:true in JSON.
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil, "wiki", "page", "children", "123456", "--limit", "2")
+	if code != 0 || !strings.Contains(errOut, "note: showing first 2 child pages; more exist") {
+		t.Fatalf("expected children truncation note on stderr: code=%d err=%q", code, errOut)
+	}
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil, "wiki", "page", "children", "123456", "--limit", "2", "--json")
+	if code != 0 || !strings.Contains(out, `"truncated":true`) || !strings.Contains(errOut, "note: showing first 2 child pages; more exist") {
+		t.Fatalf("expected children truncation in JSON + stderr: code=%d out=%q err=%q", code, out, errOut)
+	}
+}
+
+func TestJSONOutputFileUnescapedAndEnvelopeMetadata(t *testing.T) {
+	cfgPath, jiraURL, wikiURL, cleanup := setupStage1TestEnv(t, "tok")
+	defer cleanup()
+	tmp := t.TempDir()
+
+	for _, tc := range []struct {
+		name     string
+		wantInst string
+		args     []string
+		outFile  string
+	}{
+		{"jira_issue_get", jiraURL, []string{"jira", "issue", "get", "PROJ-123", "--json"}, filepath.Join(tmp, "issue.json")},
+		{"jira_search", jiraURL, []string{"jira", "search", "project = PROJ", "--json"}, filepath.Join(tmp, "jsearch.json")},
+		{"wiki_search", wikiURL, []string{"wiki", "search", "--text", "camera", "--json"}, filepath.Join(tmp, "wsearch.json")},
+	} {
+		args := append(tc.args, "-o", tc.outFile)
+		code, out, errOut := runCLI(t, cfgPath, tmp, "", nil, args...)
+		if code != 0 {
+			t.Fatalf("%s failed: code=%d err=%q", tc.name, code, errOut)
+		}
+		var env map[string]any
+		if err := json.Unmarshal([]byte(out), &env); err != nil {
+			t.Fatalf("%s invalid stdout json: %v\n%s", tc.name, err, out)
+		}
+		if env["profile"] != "personal" || env["instance"] != tc.wantInst {
+			t.Fatalf("%s written envelope missing profile/instance: %+v", tc.name, env)
+		}
+		rawFile, err := os.ReadFile(tc.outFile)
+		if err != nil {
+			t.Fatalf("%s read file: %v", tc.name, err)
+		}
+		if strings.Contains(string(rawFile), `\u003c`) || strings.Contains(string(rawFile), `\u003e`) || strings.Contains(string(rawFile), `\u0026`) {
+			t.Fatalf("%s output file JSON escaped HTML characters:\n%s", tc.name, string(rawFile))
+		}
 	}
 }

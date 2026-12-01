@@ -164,6 +164,24 @@ func claimName(name string, taken map[string]struct{}, foldNames bool) {
 	taken[nameKey(PartialName(name), foldNames)] = struct{}{}
 }
 
+func sanitizeMarker(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			b.WriteByte(c)
+			if b.Len() == 64 {
+				break
+			}
+		}
+	}
+	if b.Len() == 0 {
+		return "dup"
+	}
+	return b.String()
+}
+
 // UniquePath returns a collision-free destination path inside dir, adding " (<id>)"
 // before the extension on conflict and reserving the ".part" neighbor (§13.1).
 func UniquePath(dir, filename, id string, taken map[string]struct{}, foldNames, windows bool) string {
@@ -172,10 +190,7 @@ func UniquePath(dir, filename, id string, taken map[string]struct{}, foldNames, 
 		claimName(safe, taken, foldNames)
 		return filepath.Join(dir, safe)
 	}
-	marker := id
-	if marker == "" {
-		marker = "dup"
-	}
+	marker := sanitizeMarker(id)
 	candidate := insertCollisionMarker(safe, marker)
 	for counter := 2; !nameFree(candidate, taken, foldNames); counter++ {
 		candidate = insertCollisionMarker(safe, fmt.Sprintf("%s-%d", marker, counter))
@@ -212,7 +227,7 @@ func DefaultJiraDir(base, key string) string {
 // non-symlink <pageId>-* directory if the page was renamed.
 func DefaultWikiDir(base, pageID, title string) string {
 	parent := filepath.Join(base, "docs", "wiki-attachments")
-	prefix := pageID + "-"
+	prefix := sanitizeMarker(pageID) + "-"
 	if entries, err := os.ReadDir(parent); err == nil {
 		names := make([]string, 0, len(entries))
 		for _, e := range entries {

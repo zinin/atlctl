@@ -12,6 +12,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/zinin/atlctl/internal/config"
+	"github.com/zinin/atlctl/internal/httpx"
 	"github.com/zinin/atlctl/internal/output"
 	"github.com/zinin/atlctl/internal/profile"
 )
@@ -20,6 +21,7 @@ func newAuthCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "auth",
 		Short: "Manage Personal Access Tokens (PAT) for instances",
+		Long:  "Store, verify, inspect, and remove Personal Access Tokens for Jira and Confluence Data Center instances. Tokens are stored per normalized instance URL in config.yaml (0600) and never printed.",
 	}
 	cmd.AddCommand(
 		newAuthLoginCmd(a),
@@ -68,9 +70,12 @@ func newAuthLoginCmd(a *app) *cobra.Command {
 
 			userDisplay, username, srvVer, err := a.verifyToken(cmd.Context(), prod, hc, detectedVer)
 			if err != nil {
-				return output.NewError(output.ExitPermission, "auth_failed",
-					fmt.Sprintf("token rejected by %s: %v", normURL, err),
-					"check that the Personal Access Token is valid and not expired")
+				if output.ExitCodeOf(err) == output.ExitPermission {
+					return output.NewError(output.ExitPermission, "auth_failed",
+						fmt.Sprintf("token rejected by %s: %v", normURL, err),
+						"check that the Personal Access Token is valid and not expired")
+				}
+				return err
 			}
 
 			store := &config.ConfigTokenStore{Cfg: cfg}
@@ -121,7 +126,7 @@ func (a *app) readTokenPrompt(instanceURL string) (string, error) {
 	return "", nil
 }
 
-func (a *app) verifyToken(ctx context.Context, prod profile.Product, hc any, fallbackVersion string) (displayName, username, srvVer string, err error) {
+func (a *app) verifyToken(ctx context.Context, prod profile.Product, hc *httpx.Client, fallbackVersion string) (displayName, username, srvVer string, err error) {
 	switch prod {
 	case profile.ProductJira:
 		jc := a.jiraClient(hc)
@@ -156,6 +161,7 @@ func newAuthLogoutCmd(a *app) *cobra.Command {
 	return &cobra.Command{
 		Use:     "logout URL",
 		Short:   "Remove stored Personal Access Token for an instance",
+		Long:    "Remove the stored Personal Access Token for the normalized instance URL in config.yaml while keeping the instance entry and profile references intact. Exits 0 even when no token was stored.",
 		Example: "  atlctl auth logout https://jira.example.com",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
@@ -163,9 +169,17 @@ func newAuthLogoutCmd(a *app) *cobra.Command {
 			if err != nil {
 				return output.WrapError(output.ExitUsage, "invalid_url", err.Error(), "", err)
 			}
-			cfg, err := a.loadConfig()
+			cfg, err := a.loadConfigFile()
 			if err != nil {
 				return err
+			}
+			existing, hasInst := cfg.Instances[normURL]
+			if !hasInst || existing.Token.IsEmpty() {
+				w := a.writer()
+				if w.JSON {
+					return w.WriteJSON("", normURL, map[string]any{"instance": normURL, "logged_out": false})
+				}
+				return w.WriteText(fmt.Sprintf("No token stored for %s.\n", normURL))
 			}
 			store := &config.ConfigTokenStore{Cfg: cfg}
 			if err := store.Delete(normURL); err != nil {
@@ -176,7 +190,7 @@ func newAuthLogoutCmd(a *app) *cobra.Command {
 			}
 			w := a.writer()
 			if w.JSON {
-				return w.WriteJSON("", normURL, map[string]any{"logged_out": normURL})
+				return w.WriteJSON("", normURL, map[string]any{"instance": normURL, "logged_out": true})
 			}
 			return w.WriteText(fmt.Sprintf("Removed token for %s.\n", normURL))
 		},
@@ -187,6 +201,7 @@ func newAuthStatusCmd(a *app) *cobra.Command {
 	return &cobra.Command{
 		Use:     "status",
 		Short:   "Check token presence and validity across all configured instances",
+		Long:    "Verify stored tokens for every instance known from profiles or instances in config.yaml (or the ATLCTL_URL environment profile) by querying Jira /rest/api/2/myself or Confluence /rest/api/user/current. Never prints token values.",
 		Example: "  atlctl auth status\n  atlctl auth status --json",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

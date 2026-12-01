@@ -90,13 +90,13 @@ func LoadFromEnv(lookupEnv func(string) (string, bool)) (*Config, bool, error) {
 	if lookupEnv == nil {
 		lookupEnv = os.LookupEnv
 	}
-	rawURL, hasURL := lookupEnv("ATLCTL_URL")
-	rawTok, hasTok := lookupEnv("ATLCTL_TOKEN")
+	rawURL, _ := lookupEnv("ATLCTL_URL")
+	rawTok, _ := lookupEnv("ATLCTL_TOKEN")
 	rawProd, _ := lookupEnv("ATLCTL_PRODUCT")
 	rawURL = strings.TrimSpace(rawURL)
 	rawTok = strings.TrimSpace(rawTok)
 	rawProd = strings.ToLower(strings.TrimSpace(rawProd))
-	if !hasURL && !hasTok && rawProd == "" {
+	if rawURL == "" && rawTok == "" && rawProd == "" {
 		return nil, false, nil
 	}
 	if rawURL == "" || rawTok == "" {
@@ -302,13 +302,19 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	// Check alias collisions across instances (scheme-agnostic per §7.2).
+	// Check instance and alias collisions across instances (scheme-agnostic per §7.2).
 	type ownerEntry struct {
 		instURL string
 		addr    string
 	}
 	var allOwners []ownerEntry
 	for _, u := range c.orderedInstances() {
+		for _, prev := range allOwners {
+			if SameHostIgnoreScheme(prev.addr, u) {
+				return output.NewError(output.ExitConfig, "config_schema_error",
+					fmt.Sprintf("instance %q conflicts with instance %s", u, prev.instURL), "")
+			}
+		}
 		allOwners = append(allOwners, ownerEntry{instURL: u, addr: u})
 	}
 	for _, u := range c.orderedInstances() {
@@ -327,15 +333,21 @@ func (c *Config) Validate() error {
 }
 
 func canonicalConfigPath(raw string) (string, error) {
-	exp, err := ExpandHome(strings.TrimSpace(raw))
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("path must not be empty")
+	}
+	exp, err := ExpandHome(trimmed)
 	if err != nil {
 		return "", err
 	}
-	abs, err := filepath.Abs(exp)
-	if err != nil {
-		return "", err
+	if !filepath.IsAbs(exp) {
+		return "", fmt.Errorf("path %q must be absolute", raw)
 	}
-	cleaned := filepath.Clean(abs)
+	cleaned := filepath.Clean(exp)
+	if realPath, err := filepath.EvalSymlinks(cleaned); err == nil {
+		cleaned = filepath.Clean(realPath)
+	}
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		cleaned = strings.ToLower(cleaned)
 	}

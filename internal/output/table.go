@@ -109,6 +109,19 @@ type Table struct {
 	Rows    [][]string
 }
 
+func sanitizeCell(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\t' || r == '\n' || r == '\r':
+			return ' '
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			return '\uFFFD'
+		default:
+			return r
+		}
+	}, s)
+}
+
 // Render returns the aligned table with indent prepended to every line.
 func (t Table) Render(indent string) string {
 	cols := len(t.Headers)
@@ -121,17 +134,23 @@ func (t Table) Render(indent string) string {
 		return ""
 	}
 	widths := make([]int, cols)
+	headers := make([]string, len(t.Headers))
 	for i, h := range t.Headers {
-		if w := utf8.RuneCountInString(h); w > widths[i] {
+		headers[i] = sanitizeCell(h)
+		if w := utf8.RuneCountInString(headers[i]); w > widths[i] {
 			widths[i] = w
 		}
 	}
-	for _, r := range t.Rows {
+	rows := make([][]string, len(t.Rows))
+	for rIdx, r := range t.Rows {
+		sr := make([]string, len(r))
 		for i, cell := range r {
-			if w := utf8.RuneCountInString(cell); w > widths[i] {
+			sr[i] = sanitizeCell(cell)
+			if w := utf8.RuneCountInString(sr[i]); w > widths[i] {
 				widths[i] = w
 			}
 		}
+		rows[rIdx] = sr
 	}
 
 	var b strings.Builder
@@ -153,10 +172,10 @@ func (t Table) Render(indent string) string {
 		b.WriteByte('\n')
 	}
 
-	if len(t.Headers) > 0 {
-		writeRow(t.Headers)
+	if len(headers) > 0 {
+		writeRow(headers)
 	}
-	for _, r := range t.Rows {
+	for _, r := range rows {
 		writeRow(r)
 	}
 	return b.String()

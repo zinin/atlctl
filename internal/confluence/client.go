@@ -86,7 +86,7 @@ func (c *Client) CurrentUser(ctx context.Context) (*User, string, error) {
 	if _, err := c.http.GetJSON(ctx, "/rest/api/user/current", &raw); err != nil {
 		return nil, "", err
 	}
-	if raw.Username == "" && raw.UserKey == "" && raw.Type == "anonymous" {
+	if raw.Type == "anonymous" || (raw.Username == "" && raw.UserKey == "") {
 		return nil, raw.Links.Base, output.NewError(output.ExitPermission, "unauthorized",
 			"Confluence returned anonymous user (token not accepted)",
 			fmt.Sprintf("ask the user to run: atlctl auth login %s", c.http.BaseURL()))
@@ -106,11 +106,25 @@ func (c *Client) GetUserByKey(ctx context.Context, userKey string) (*User, error
 	if userKey == "" {
 		return nil, fmt.Errorf("empty userKey")
 	}
+	return c.lookupUser(ctx, "key:"+userKey, "/rest/api/user?key="+url.QueryEscape(userKey), userKey)
+}
+
+// GetUserByUsername resolves a Confluence username via /rest/api/user?username=..., cached per run
+// and sharing the 50 network request cap with GetUserByKey (§12.2).
+func (c *Client) GetUserByUsername(ctx context.Context, username string) (*User, error) {
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return nil, fmt.Errorf("empty username")
+	}
+	return c.lookupUser(ctx, "user:"+username, "/rest/api/user?username="+url.QueryEscape(username), username)
+}
+
+func (c *Client) lookupUser(ctx context.Context, cacheKey, path, label string) (*User, error) {
 	c.userMu.Lock()
-	if cached, ok := c.userCache[userKey]; ok {
+	if cached, ok := c.userCache[cacheKey]; ok {
 		c.userMu.Unlock()
 		if cached == nil {
-			return nil, fmt.Errorf("user %s not found (cached)", userKey)
+			return nil, fmt.Errorf("user %s not found (cached)", label)
 		}
 		return cached, nil
 	}
@@ -122,19 +136,18 @@ func (c *Client) GetUserByKey(ctx context.Context, userKey string) (*User, error
 	c.userMu.Unlock()
 
 	var raw rawUser
-	path := "/rest/api/user?key=" + url.QueryEscape(userKey)
 	if _, err := c.http.GetJSON(ctx, path, &raw); err != nil {
 		c.userMu.Lock()
-		c.userCache[userKey] = nil
+		c.userCache[cacheKey] = nil
 		c.userMu.Unlock()
 		return nil, err
 	}
 	u := raw.toUser()
 	c.userMu.Lock()
-	c.userCache[userKey] = u
+	c.userCache[cacheKey] = u
 	c.userMu.Unlock()
 	if u == nil {
-		return nil, fmt.Errorf("empty user response for key %s", userKey)
+		return nil, fmt.Errorf("empty user response for %s", label)
 	}
 	return u, nil
 }
@@ -368,7 +381,8 @@ func stripHighlightTags(s string) string {
 }
 
 // GetChildren lists child pages via GET /rest/api/content/{id}/child/page paginating in chunks of 50 (§11.5).
-func (c *Client) GetChildren(ctx context.Context, pageID string, limit int, all bool) ([]ChildItem, error) {
+// The second return value is true when pagination stopped at limit/cap and more children exist.
+func (c *Client) GetChildren(ctx context.Context, pageID string, limit int, all bool) ([]ChildItem, bool, error) {
 	maxItems := limit
 	if all {
 		maxItems = maxAllChildren
@@ -382,6 +396,7 @@ func (c *Client) GetChildren(ctx context.Context, pageID string, limit int, all 
 
 	out := []ChildItem{}
 	start := 0
+	lastHadNext := false
 	for len(out) < maxItems {
 		want := pageSize
 		if rem := maxItems - len(out); rem < want {
@@ -401,10 +416,14 @@ func (c *Client) GetChildren(ctx context.Context, pageID string, limit int, all 
 					When string `json:"when"`
 				} `json:"version"`
 			} `json:"results"`
+			Links struct {
+				Next string `json:"next"`
+			} `json:"_links"`
 		}
 		if _, err := c.http.GetJSON(ctx, path, &page); err != nil {
-			return nil, err
+			return nil, false, err
 		}
+		lastHadNext = strings.TrimSpace(page.Links.Next) != ""
 		for _, r := range page.Results {
 			out = append(out, ChildItem{
 				ID:      r.ID,
@@ -416,19 +435,23 @@ func (c *Client) GetChildren(ctx context.Context, pageID string, limit int, all 
 			}
 		}
 		if len(page.Results) < want {
+			lastHadNext = false
 			break
 		}
 		start += len(page.Results)
 	}
-	return out, nil
+	more := len(out) >= maxItems && lastHadNext
+	return out, more, nil
 }
 
-// GetComments lists page comments (footer and inline, depth=all) (§11.5).
-func (c *Client) GetComments(ctx context.Context, pageID string, limit int) ([]Comment, error) {
+// GetComments lists page comments (footer and inline, depth=all) and returns the comments plus
+// the page's space key if reported by the server (§11.5).
+func (c *Client) GetComments(ctx context.Context, pageID string, limit int) ([]Comment, string, error) {
 	if limit <= 0 {
 		limit = 100
 	}
 	out := []Comment{}
+	spaceKey := ""
 	start := 0
 	for len(out) < limit {
 		want := 50
@@ -436,7 +459,7 @@ func (c *Client) GetComments(ctx context.Context, pageID string, limit int) ([]C
 			want = rem
 		}
 		q := url.Values{}
-		q.Set("expand", "body.storage,version,history,extensions,ancestors")
+		q.Set("expand", "body.storage,version,history,extensions,ancestors,space")
 		q.Set("depth", "all")
 		q.Set("limit", strconv.Itoa(want))
 		q.Set("start", strconv.Itoa(start))
@@ -444,7 +467,10 @@ func (c *Client) GetComments(ctx context.Context, pageID string, limit int) ([]C
 
 		var page struct {
 			Results []struct {
-				ID      string `json:"id"`
+				ID    string `json:"id"`
+				Space struct {
+					Key string `json:"key"`
+				} `json:"space"`
 				History struct {
 					CreatedDate string   `json:"createdDate"`
 					CreatedBy   *rawUser `json:"createdBy"`
@@ -468,9 +494,12 @@ func (c *Client) GetComments(ctx context.Context, pageID string, limit int) ([]C
 			} `json:"results"`
 		}
 		if _, err := c.http.GetJSON(ctx, path, &page); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		for _, r := range page.Results {
+			if spaceKey == "" && strings.TrimSpace(r.Space.Key) != "" {
+				spaceKey = strings.TrimSpace(r.Space.Key)
+			}
 			loc := strings.ToLower(strings.TrimSpace(r.Extensions.Location))
 			if loc == "" {
 				loc = "footer"
@@ -507,7 +536,7 @@ func (c *Client) GetComments(ctx context.Context, pageID string, limit int) ([]C
 		}
 		start += len(page.Results)
 	}
-	return out, nil
+	return out, spaceKey, nil
 }
 
 // GetAttachments lists all attachments on pageID, following _links.next with context-path

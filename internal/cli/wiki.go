@@ -2,8 +2,8 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -20,10 +20,12 @@ func newWikiCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "wiki",
 		Short: "Read and manage Confluence Data Center pages, searches, comments, and attachments",
+		Long:  "Interact with Confluence Data Center REST API: read pages as Markdown or XHTML storage, list child pages and comments, run CQL searches, and list or download attachments. Target pages by numeric ID, SPACE:Title, or full Confluence URL (including /x/ short links).",
 	}
 	pageCmd := &cobra.Command{
 		Use:   "page",
 		Short: "Work with Confluence pages",
+		Long:  "Read Confluence Data Center pages and inspect their direct child pages.",
 	}
 	pageCmd.AddCommand(
 		newWikiPageGetCmd(a),
@@ -33,12 +35,14 @@ func newWikiCmd(a *app) *cobra.Command {
 	commentCmd := &cobra.Command{
 		Use:   "comment",
 		Short: "Work with Confluence page comments",
+		Long:  "Read footer and inline comments on Confluence Data Center pages.",
 	}
 	commentCmd.AddCommand(newWikiCommentListCmd(a))
 
 	attachCmd := &cobra.Command{
 		Use:   "attachment",
 		Short: "List and download Confluence page attachments",
+		Long:  "Inspect attachment metadata or stream Confluence page attachments directly to disk without printing binary contents to stdout.",
 	}
 	attachCmd.AddCommand(
 		newWikiAttachmentListCmd(a),
@@ -93,6 +97,11 @@ func (a *app) fetchWikiPage(ctx context.Context, cc *confluence.Client, target p
 		if err != nil {
 			return nil, err
 		}
+		if baseU, perr := url.Parse(cc.BaseURL() + "/x/" + url.PathEscape(target.ShortCode)); perr == nil {
+			if refU, rerr := url.Parse(loc); rerr == nil {
+				loc = baseU.ResolveReference(refU).String()
+			}
+		}
 		resolvedTarget, err := profile.ParseConfluenceTarget(loc)
 		if err != nil {
 			return nil, err
@@ -136,17 +145,28 @@ func wikiConvertOpts(ctx context.Context, cfg *config.Config, res profile.Resolv
 		SpaceKey:    spaceKey,
 		PageID:      pageID,
 		ResolveUser: func(userKey, username string) (string, string, bool) {
+			if userKey != "" {
+				if u, err := cc.GetUserByKey(ctx, userKey); err == nil && u != nil {
+					uname := u.Username
+					if uname == "" {
+						uname = username
+					}
+					if uname != "" {
+						return u.DisplayName, uname, true
+					}
+				}
+			}
 			if username != "" {
+				if u, err := cc.GetUserByUsername(ctx, username); err == nil && u != nil {
+					uname := u.Username
+					if uname == "" {
+						uname = username
+					}
+					return u.DisplayName, uname, true
+				}
 				return username, username, true
 			}
-			if userKey == "" {
-				return "", "", false
-			}
-			u, err := cc.GetUserByKey(ctx, userKey)
-			if err != nil || u == nil || u.Username == "" {
-				return "", "", false
-			}
-			return u.DisplayName, u.Username, true
+			return "", "", false
 		},
 	}
 }
@@ -158,6 +178,7 @@ func newWikiPageGetCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "get TARGET",
 		Short:   "Fetch a Confluence page in clean Markdown or raw XHTML storage format",
+		Long:    "Fetch a Confluence page by numeric ID, SPACE:Title, or URL (including /x/ short links) and render its body as clean Markdown (--format md) or raw XHTML storage (--format storage). Use --version N for historical versions and -o FILE to write the body to a file while keeping metadata on stdout.",
 		Example: "  atlctl wiki page get 123456\n  atlctl wiki page get 'DEV:Architecture'\n  atlctl wiki page get 123456 --format storage -o page.xml\n  atlctl wiki page get 123456 --version 5",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -165,10 +186,6 @@ func newWikiPageGetCmd(a *app) *cobra.Command {
 			if format != "md" && format != "storage" {
 				return output.NewError(output.ExitUsage, "invalid_format",
 					fmt.Sprintf("invalid --format %q (use md or storage)", formatFlag), "")
-			}
-			if a.flags.Output == "-" {
-				return output.NewError(output.ExitUsage, "invalid_output_path",
-					"output file path '-' is not allowed; omit -o to write to stdout", "")
 			}
 			res, cfg, cc, target, err := a.resolveWiki(cmd.Context(), args[0])
 			if err != nil {
@@ -205,6 +222,14 @@ func newWikiPageGetCmd(a *app) *cobra.Command {
 			}
 
 			if w.JSON {
+				var labelsVal any = page.Labels
+				var childrenVal any = page.ChildrenCount
+				var attachmentsVal any = page.AttachmentsCount
+				if versionFlag > 0 {
+					labelsVal = nil
+					childrenVal = nil
+					attachmentsVal = nil
+				}
 				data := map[string]any{
 					"id":                page.ID,
 					"title":             page.Title,
@@ -215,9 +240,9 @@ func newWikiPageGetCmd(a *app) *cobra.Command {
 					"created":           page.Created,
 					"ancestors":         page.Ancestors,
 					"parent":            page.Parent,
-					"labels":            page.Labels,
-					"children_count":    page.ChildrenCount,
-					"attachments_count": page.AttachmentsCount,
+					"labels":            labelsVal,
+					"children_count":    childrenVal,
+					"attachments_count": attachmentsVal,
 					"body":              bodyObj,
 				}
 				return w.WriteJSON(res.ProfileName, res.InstanceURL, data)
@@ -243,12 +268,14 @@ func newWikiPageGetCmd(a *app) *cobra.Command {
 				parentID := page.Ancestors[len(page.Ancestors)-1].ID
 				fmt.Fprintf(&b, "Parent: %s %s\n", parentID, strings.Join(titles, " › "))
 			}
-			labelStr := "—"
-			if len(page.Labels) > 0 {
-				labelStr = strings.Join(page.Labels, ", ")
+			if versionFlag == 0 {
+				labelStr := "—"
+				if len(page.Labels) > 0 {
+					labelStr = strings.Join(page.Labels, ", ")
+				}
+				fmt.Fprintf(&b, "Labels: %s | Children: %d | Attachments: %d\n",
+					labelStr, page.ChildrenCount, page.AttachmentsCount)
 			}
-			fmt.Fprintf(&b, "Labels: %s | Children: %d | Attachments: %d\n",
-				labelStr, page.ChildrenCount, page.AttachmentsCount)
 			fmt.Fprintf(&b, "URL: %s\n", page.URL)
 
 			if a.flags.Output != "" {
@@ -298,6 +325,7 @@ func newWikiSearchCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "search [CQL]",
 		Short:   "Search Confluence content via CQL, --text, or --title",
+		Long:    "Search Confluence Data Center via GET /rest/api/search using a raw CQL query, --text, or --title, optionally filtered by --space and --type (page|blogpost|comment|attachment). Supports --limit (default 25, max 200), --start, --json, and -o FILE.",
 		Example: "  atlctl wiki search --text 'backup' --space '~user'\n  atlctl wiki search --title 'Runbook'\n  atlctl wiki search 'space = DEV AND label = ops'",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -333,20 +361,15 @@ func newWikiSearchCmd(a *app) *cobra.Command {
 			if a.flags.Output != "" {
 				var content string
 				if w.JSON {
-					b, merr := json.MarshalIndent(output.Envelope{
-						SchemaVersion: output.SchemaVersion,
-						Profile:       res.ProfileName,
-						Instance:      res.InstanceURL,
-						Data:          sr,
-					}, "", "  ")
+					b, merr := output.MarshalEnvelopeIndented(res.ProfileName, res.InstanceURL, sr)
 					if merr != nil {
 						return merr
 					}
-					content = string(b) + "\n"
+					content = string(b)
 				} else {
 					content = formatWikiSearchText(res, sr)
 				}
-				return w.WriteToFile(a.flags.Output, content)
+				return w.WriteToFile(a.flags.Output, content, res.ProfileName, res.InstanceURL)
 			}
 			if w.JSON {
 				return w.WriteJSON(res.ProfileName, res.InstanceURL, sr)
@@ -409,16 +432,23 @@ func newWikiPageChildrenCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			items, err := cc.GetChildren(cmd.Context(), pageID, limit, all)
+			items, more, err := cc.GetChildren(cmd.Context(), pageID, limit, all)
 			if err != nil {
 				return err
 			}
+			if more && a.rt != nil && a.rt.Err != nil {
+				_, _ = fmt.Fprintf(a.rt.Err, "note: showing first %d child pages; more exist\n", len(items))
+			}
 			w := a.writer()
 			if w.JSON {
-				return w.WriteJSON(res.ProfileName, res.InstanceURL, map[string]any{
+				data := map[string]any{
 					"page_id": pageID,
 					"items":   items,
-				})
+				}
+				if more {
+					data["truncated"] = true
+				}
+				return w.WriteJSON(res.ProfileName, res.InstanceURL, data)
 			}
 			var b strings.Builder
 			b.WriteString(output.FormatHeader(res.ProfileName, config.DisplayHost(res.InstanceURL)))
@@ -446,6 +476,7 @@ func newWikiCommentListCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "list TARGET",
 		Short:   "List footer and inline comments on a Confluence page",
+		Long:    "Fetch footer and inline comments (including threaded replies via depth=all) on TARGET and convert comment bodies from storage XHTML to Markdown. Falls back to raw storage XHTML with a stderr warning if a comment cannot be converted.",
 		Example: "  atlctl wiki comment list 123456\n  atlctl wiki comment list 123456 --limit 50 --json",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -457,17 +488,23 @@ func newWikiCommentListCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			comments, err := cc.GetComments(cmd.Context(), pageID, limit)
+			comments, spaceKey, err := cc.GetComments(cmd.Context(), pageID, limit)
 			if err != nil {
 				return err
 			}
-			convOpts := wikiConvertOpts(cmd.Context(), cfg, res, cc, target.SpaceKey, pageID)
+			if spaceKey == "" {
+				spaceKey = target.SpaceKey
+			}
+			convOpts := wikiConvertOpts(cmd.Context(), cfg, res, cc, spaceKey, pageID)
 			for i := range comments {
 				md, cerr := convert.StorageToMarkdown(comments[i].StorageBody, convOpts)
 				if cerr == nil {
 					comments[i].Body = md
 				} else {
 					comments[i].Body = comments[i].StorageBody
+					if a.rt != nil && a.rt.Err != nil {
+						_, _ = fmt.Fprintf(a.rt.Err, "warning: comment %s: cannot convert to Markdown (%v); showing storage XHTML\n", comments[i].ID, cerr)
+					}
 				}
 			}
 			w := a.writer()
@@ -507,6 +544,7 @@ func newWikiAttachmentListCmd(a *app) *cobra.Command {
 	return &cobra.Command{
 		Use:     "list TARGET",
 		Short:   "List attachments on a Confluence page",
+		Long:    "List attachment IDs, sizes, MIME types, versions, timestamps, authors, and filenames on a Confluence page without downloading file contents.",
 		Example: "  atlctl wiki attachment list 123456",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -564,6 +602,7 @@ func newWikiAttachmentDownloadCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "download TARGET [ID|NAME...]",
 		Short:   "Download Confluence page attachments straight to disk (never prints file contents)",
+		Long:    "Stream Confluence page attachments to disk (default <git-root>/docs/wiki-attachments/<pageId>-<slug>, or --dir). Filter by attachment ID/filename arguments, a /download/attachments/ URL, or --only MIME/extension prefixes. Skips unchanged files unless --force is set; exits 8 if some downloads fail.",
 		Example: "  atlctl wiki attachment download 123456\n  atlctl wiki attachment download 123456 --only image/\n  atlctl wiki attachment download https://wiki.example.com/download/attachments/123456/diagram.png",
 		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -626,9 +665,10 @@ func newWikiAttachmentDownloadCmd(a *app) *cobra.Command {
 				return err
 			}
 			dlRes, dlErr := attach.DownloadAll(cmd.Context(), hc, filtered, attach.DownloadOptions{
-				Dir:     targetDir,
-				BaseDir: base,
-				Force:   force,
+				Dir:       targetDir,
+				BaseDir:   base,
+				Force:     force,
+				NameScope: items,
 			})
 			return a.writeDownloadResult(res, "Page "+pageID, len(atts), onlyFlag, cwd, dlRes, dlErr)
 		},

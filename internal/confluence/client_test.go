@@ -2,6 +2,7 @@ package confluence
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -115,9 +116,24 @@ func TestGetChildrenPaginationAndAllCap(t *testing.T) {
 	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
 	c := New(hc)
 	c.childrenPageSize = 2
-	items, err := c.GetChildren(context.Background(), "123456", 0, true)
-	if err != nil || len(items) != 3 || items[2].ID != "103" {
-		t.Fatalf("GetChildren = %+v err=%v", items, err)
+	items, more, err := c.GetChildren(context.Background(), "123456", 0, true)
+	if err != nil || more || len(items) != 3 || items[2].ID != "103" {
+		t.Fatalf("GetChildren = %+v more=%v err=%v", items, more, err)
+	}
+}
+
+func TestGetChildrenReportsMoreWhenTruncated(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[{"id":"1","title":"A","version":{"when":"2026-11-01T10:00:00+03:00"}},{"id":"2","title":"B","version":{"when":"2026-11-01T10:00:00+03:00"}}],"_links":{"next":"/rest/api/content/123/child/page?start=2&limit=2"}}`))
+	}))
+	defer srv.Close()
+
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	c := New(hc)
+	items, more, err := c.GetChildren(context.Background(), "123", 2, false)
+	if err != nil || !more || len(items) != 2 {
+		t.Fatalf("GetChildren truncated = len:%d more=%v err=%v", len(items), more, err)
 	}
 }
 
@@ -220,8 +236,91 @@ func TestServerInfoManifestAndShortLinkRedirect(t *testing.T) {
 	if err != nil || !strings.Contains(loc, "pageId=123456") {
 		t.Fatalf("ResolveShortLink = %q err=%v", loc, err)
 	}
-	comments, err := c.GetComments(ctx, "123456", 100)
+	comments, _, err := c.GetComments(ctx, "123456", 100)
 	if err != nil || len(comments) != 2 || comments[0].Location != "footer" || comments[1].Location != "inline" || comments[1].ParentID != "501" {
 		t.Fatalf("GetComments = %+v err=%v", comments, err)
+	}
+}
+
+func TestCurrentUserEmptyJSONReturnsExitPermission(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	c := New(hc)
+	u, _, err := c.CurrentUser(context.Background())
+	if u != nil || output.ExitCodeOf(err) != output.ExitPermission {
+		t.Fatalf("CurrentUser({}) = u=%v err=%v (exit %d), want nil and ExitPermission", u, err, output.ExitCodeOf(err))
+	}
+}
+
+func TestGetUserByUsernameCacheAndSharedCap(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if u := r.URL.Query().Get("username"); u != "" {
+			_, _ = fmt.Fprintf(w, `{"username":"%s","userKey":"uk_%s","displayName":"Display %s"}`, u, u, u)
+			return
+		}
+		k := r.URL.Query().Get("key")
+		_, _ = fmt.Fprintf(w, `{"username":"u_%s","userKey":"%s","displayName":"Key %s"}`, k, k, k)
+	}))
+	defer srv.Close()
+
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	c := New(hc)
+	ctx := context.Background()
+
+	u1, err := c.GetUserByUsername(ctx, "jdoe")
+	u2, err2 := c.GetUserByUsername(ctx, "jdoe")
+	if err != nil || err2 != nil || u1.DisplayName != "Display jdoe" || u2.DisplayName != "Display jdoe" || hits.Load() != 1 {
+		t.Fatalf("GetUserByUsername cache failed: u1=%+v u2=%+v hits=%d", u1, u2, hits.Load())
+	}
+
+	// Share the 50-call cap across key and username lookups.
+	for i := 1; i <= 30; i++ {
+		_, _ = c.GetUserByKey(ctx, fmt.Sprintf("k%d", i))
+	}
+	for i := 1; i <= 30; i++ {
+		_, _ = c.GetUserByUsername(ctx, fmt.Sprintf("u%d", i))
+	}
+	if hits.Load() != 50 {
+		t.Fatalf("expected shared lookup cap of 50, got %d", hits.Load())
+	}
+}
+
+func TestGetCommentsReturnsSpaceKeyAndPreservesEmptyJSONFields(t *testing.T) {
+	var seenExpand string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenExpand = r.URL.Query().Get("expand")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[{"id":"501","space":{"key":"ENG"},"extensions":{"location":"footer"},"body":{"storage":{"value":"<p>hi</p>"}}}]}`))
+	}))
+	defer srv.Close()
+
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	c := New(hc)
+	comments, spaceKey, err := c.GetComments(context.Background(), "123", 10)
+	if err != nil || spaceKey != "ENG" || !strings.Contains(seenExpand, "space") {
+		t.Fatalf("GetComments spaceKey=%q expand=%q err=%v", spaceKey, seenExpand, err)
+	}
+	b, err := json.Marshal(comments[0])
+	if err != nil {
+		t.Fatalf("marshal comment: %v", err)
+	}
+	var m map[string]any
+	_ = json.Unmarshal(b, &m)
+	if _, ok := m["parent_id"]; !ok {
+		t.Errorf("Comment JSON missing key 'parent_id': %s", string(b))
+	}
+	ub, _ := json.Marshal(User{Username: "jdoe", DisplayName: "John"})
+	var um map[string]any
+	_ = json.Unmarshal(ub, &um)
+	if _, ok := um["user_key"]; !ok {
+		t.Errorf("User JSON missing key 'user_key': %s", string(ub))
 	}
 }

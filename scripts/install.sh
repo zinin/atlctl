@@ -62,7 +62,7 @@ if [ -z "$VERSION" ] && [ -f "$MANIFEST" ]; then
 fi
 
 if [ -z "$VERSION" ]; then
-  VERSION="$(fetch_stdout "https://api.github.com/repos/zinin/atlctl/releases/latest" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\?\([^"]*\)".*/\1/p' | head -n 1)"
+  VERSION="$(fetch_stdout "https://api.github.com/repos/zinin/atlctl/releases/latest" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
 fi
 
 VERSION="${VERSION#v}"
@@ -97,22 +97,25 @@ ARCHIVE="atlctl_${VERSION}_${OS}_${ARCH}.tar.gz"
 ARCHIVE_URL="${BASE_URL}/v${VERSION}/${ARCHIVE}"
 CHECKSUMS_URL="${BASE_URL}/v${VERSION}/checksums.txt"
 
-TMPDIR="$(mktemp -d)"
-trap 'rm -rf "$TMPDIR"' EXIT INT TERM
+WORK_DIR="$(mktemp -d)"
+TMP_BIN=""
+trap 'rm -rf "$WORK_DIR"; if [ -n "$TMP_BIN" ]; then rm -f "$TMP_BIN"; fi' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-download_file "$ARCHIVE_URL" "$TMPDIR/$ARCHIVE"
-download_file "$CHECKSUMS_URL" "$TMPDIR/checksums.txt"
+download_file "$ARCHIVE_URL" "$WORK_DIR/$ARCHIVE"
+download_file "$CHECKSUMS_URL" "$WORK_DIR/checksums.txt"
 
-EXPECTED="$(awk -v f="$ARCHIVE" '$2 == f || $2 == ("*" f) { print $1; exit }' "$TMPDIR/checksums.txt")"
+EXPECTED="$(awk -v f="$ARCHIVE" '$2 == f || $2 == ("*" f) { print $1; exit }' "$WORK_DIR/checksums.txt")"
 if [ -z "$EXPECTED" ]; then
   echo "error: checksum entry for $ARCHIVE not found in checksums.txt" >&2
   exit 1
 fi
 
 if command -v sha256sum >/dev/null 2>&1; then
-  ACTUAL="$(sha256sum "$TMPDIR/$ARCHIVE" | awk '{print $1}')"
+  ACTUAL="$(sha256sum "$WORK_DIR/$ARCHIVE" | awk '{print $1}')"
 elif command -v shasum >/dev/null 2>&1; then
-  ACTUAL="$(shasum -a 256 "$TMPDIR/$ARCHIVE" | awk '{print $1}')"
+  ACTUAL="$(shasum -a 256 "$WORK_DIR/$ARCHIVE" | awk '{print $1}')"
 else
   echo "error: neither sha256sum nor shasum is installed" >&2
   exit 1
@@ -123,17 +126,19 @@ if [ "$ACTUAL" != "$EXPECTED" ]; then
   exit 1
 fi
 
-tar -xzf "$TMPDIR/$ARCHIVE" -C "$TMPDIR"
-if [ ! -f "$TMPDIR/atlctl" ]; then
+tar -xzf "$WORK_DIR/$ARCHIVE" -C "$WORK_DIR"
+if [ ! -f "$WORK_DIR/atlctl" ]; then
   echo "error: atlctl binary not found in archive $ARCHIVE" >&2
   exit 1
 fi
 
 INSTALL_DIR="$HOME/.local/bin"
 mkdir -p "$INSTALL_DIR"
-cp "$TMPDIR/atlctl" "$INSTALL_DIR/.atlctl.tmp.$$"
-chmod 0755 "$INSTALL_DIR/.atlctl.tmp.$$"
-mv -f "$INSTALL_DIR/.atlctl.tmp.$$" "$INSTALL_DIR/atlctl"
+TMP_BIN="$INSTALL_DIR/.atlctl.tmp.$$"
+cp "$WORK_DIR/atlctl" "$TMP_BIN"
+chmod 0755 "$TMP_BIN"
+mv -f "$TMP_BIN" "$INSTALL_DIR/atlctl"
+TMP_BIN=""
 
 echo "installed atlctl ${VERSION} to ${INSTALL_DIR}/atlctl"
 
@@ -144,6 +149,8 @@ case ":${PATH:-}:" in
     SHELL_NAME="$(basename "${SHELL:-sh}")"
     if [ "$SHELL_NAME" = "zsh" ]; then
       RC_FILE="$HOME/.zshrc"
+    elif [ "$OS" = "darwin" ] && [ "$SHELL_NAME" = "bash" ]; then
+      RC_FILE="$HOME/.bash_profile"
     else
       RC_FILE="$HOME/.bashrc"
     fi

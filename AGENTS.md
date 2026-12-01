@@ -9,7 +9,7 @@ Developer guidelines for coding agents working on `atlctl`.
 - Lint: `golangci-lint run`
 - Unit & race tests: `go test -race ./...`
 - Static binary build: `CGO_ENABLED=0 go build ./cmd/atlctl`
-- Plugin manifest check (when `agy` is installed): `agy plugin validate --strict .`
+- Plugin manifest check (when `agy` is installed): `agy plugin validate .` (note: `--strict` reports one expected warning because the root `AGENTS.md` is deliberately not a plugin rule; do not move or rename `AGENTS.md`)
 
 ## Architecture and Layer Boundaries
 

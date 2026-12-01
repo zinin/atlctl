@@ -42,7 +42,6 @@ type Options struct {
 	Timeout  time.Duration
 	Debug    bool
 	DebugOut io.Writer
-	WarnOut  io.Writer
 }
 
 // Client is the sole HTTP transport used by atlctl domain clients (§8).
@@ -56,15 +55,19 @@ type Client struct {
 	timeout    time.Duration
 	debug      bool
 	debugOut   io.Writer
-	warnOut    io.Writer
 
 	transport *http.Transport
 	apiClient *http.Client
-	rawClient *http.Client // no redirect following, no total timeout
+	rawClient *http.Client // no redirect following, uses api timeout
 
 	maxJSONBytes      int64
 	streamIdleTimeout time.Duration
 	sleep             func(context.Context, time.Duration) error
+}
+
+type responseMeta struct {
+	StatusCode int
+	Header     http.Header
 }
 
 // New constructs a hardened HTTP client locked to opts.BaseURL's origin.
@@ -85,9 +88,6 @@ func New(opts Options) (*Client, error) {
 	tlsCfg, err := buildTLSConfig(opts.CAFile, opts.Insecure)
 	if err != nil {
 		return nil, err
-	}
-	if opts.Insecure && opts.WarnOut != nil {
-		_, _ = fmt.Fprintf(opts.WarnOut, "warning: TLS certificate verification is disabled for %s\n", norm)
 	}
 
 	timeout := opts.Timeout
@@ -116,7 +116,6 @@ func New(opts Options) (*Client, error) {
 		timeout:           timeout,
 		debug:             opts.Debug,
 		debugOut:          opts.DebugOut,
-		warnOut:           opts.WarnOut,
 		transport:         tr,
 		maxJSONBytes:      defaultMaxJSONBytes,
 		streamIdleTimeout: defaultIdleTimeout,
@@ -130,6 +129,7 @@ func New(opts Options) (*Client, error) {
 	}
 	c.rawClient = &http.Client{
 		Transport: tr,
+		Timeout:   timeout,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -173,13 +173,14 @@ func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
 		return errLoginRedirect
 	}
 	if len(via) >= maxRedirects {
-		return fmt.Errorf("stopped after %d redirects", maxRedirects)
+		return fmt.Errorf("stopped after %d redirects: %w", maxRedirects, errTooManyRedirects)
 	}
 	if len(via) > 0 && via[0].Method != http.MethodGet && via[0].Method != http.MethodHead {
 		return http.ErrUseLastResponse
 	}
 	if !config.SameOrigin(req.URL.String(), c.origin) {
 		req.Header.Del("Authorization")
+		req.Header.Del("Referer")
 	}
 	return nil
 }
@@ -203,21 +204,36 @@ func (c *Client) RewriteToBase(rawURL string) (string, error) {
 		}
 	}
 	p := u.Path
+	rawP := ""
+	if u.RawPath != "" {
+		rawP = u.EscapedPath()
+	}
 	if p == "" {
 		p = "/"
+		if rawP != "" {
+			rawP = "/"
+		}
 	}
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
+		if rawP != "" && !strings.HasPrefix(rawP, "/") {
+			rawP = "/" + rawP
+		}
 	}
 	if c.basePath != "" {
 		if p != c.basePath && !strings.HasPrefix(p, c.basePath+"/") {
 			p = c.basePath + p
+			if rawP != "" {
+				baseEsc := (&url.URL{Path: c.basePath}).EscapedPath()
+				rawP = baseEsc + rawP
+			}
 		}
 	}
 	rebuilt := url.URL{
 		Scheme:   c.baseScheme,
 		Host:     c.baseHost,
 		Path:     p,
+		RawPath:  rawP,
 		RawQuery: u.RawQuery,
 	}
 	return rebuilt.String(), nil
@@ -299,10 +315,85 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func (c *Client) doWithRetries(ctx context.Context, method, relOrAbsURL string, bodyBytes []byte, withAuth bool, headers map[string]string) (*http.Response, []byte, error) {
+func isNonRetryableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errLoginRedirect) || errors.Is(err, errTooManyRedirects) {
+		return true
+	}
+	var unknownAuth x509.UnknownAuthorityError
+	if errors.As(err, &unknownAuth) {
+		return true
+	}
+	var certInvalid x509.CertificateInvalidError
+	if errors.As(err, &certInvalid) {
+		return true
+	}
+	var hostErr x509.HostnameError
+	if errors.As(err, &hostErr) {
+		return true
+	}
+	var tlsCertErr *tls.CertificateVerificationError
+	return errors.As(err, &tlsCertErr)
+}
+
+func (c *Client) retryBackoff(ctx context.Context, attempt int, retryAfter, fullURL string) error {
+	if serr := c.sleep(ctx, retryDelay(attempt, retryAfter)); serr != nil {
+		return c.wrapTransportError(serr, fullURL)
+	}
+	return nil
+}
+
+// doGetRequestWithRetries retries only the request phase of an idempotent GET
+// (before any response body byte is consumed by the caller).
+func (c *Client) doGetRequestWithRetries(ctx context.Context, httpClient *http.Client, fullURL string, withAuth bool, headers map[string]string) (*http.Response, time.Duration, error) {
+	attempts := 1 + maxGetRetries
+	var lastErr error
+	for attempt := 0; attempt < attempts; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
+		if err != nil {
+			return nil, 0, c.wrapTransportError(err, fullURL)
+		}
+		c.applyHeaders(req, withAuth, headers)
+
+		start := time.Now()
+		resp, err := httpClient.Do(req)
+		dur := time.Since(start)
+		if err != nil {
+			c.logDebug(http.MethodGet, fullURL, 0, dur, 0)
+			if errors.Is(err, errLoginRedirect) {
+				return nil, dur, c.loginError()
+			}
+			lastErr = c.wrapTransportError(err, fullURL)
+			if isNonRetryableError(err) || attempt == attempts-1 || ctx.Err() != nil {
+				return nil, dur, lastErr
+			}
+			if serr := c.retryBackoff(ctx, attempt, "", fullURL); serr != nil {
+				return nil, dur, serr
+			}
+			continue
+		}
+
+		if isRetryableStatus(resp.StatusCode) && attempt < attempts-1 {
+			drain := newIdleTimeoutReader(resp.Body, c.streamIdleTimeout, fullURL)
+			_, _ = io.Copy(io.Discard, io.LimitReader(drain, 4096))
+			_ = drain.Close()
+			c.logDebug(http.MethodGet, fullURL, resp.StatusCode, dur, 0)
+			if serr := c.retryBackoff(ctx, attempt, resp.Header.Get("Retry-After"), fullURL); serr != nil {
+				return nil, dur, serr
+			}
+			continue
+		}
+		return resp, dur, nil
+	}
+	return nil, 0, lastErr
+}
+
+func (c *Client) doWithRetries(ctx context.Context, method, relOrAbsURL string, bodyBytes []byte, withAuth bool, headers map[string]string) (responseMeta, []byte, error) {
 	fullURL, err := c.RewriteToBase(relOrAbsURL)
 	if err != nil {
-		return nil, nil, err
+		return responseMeta{}, nil, err
 	}
 	canRetry := method == http.MethodGet || method == http.MethodHead
 	attempts := 1
@@ -310,7 +401,7 @@ func (c *Client) doWithRetries(ctx context.Context, method, relOrAbsURL string, 
 		attempts = 1 + maxGetRetries
 	}
 
-	var lastResp *http.Response
+	var lastMeta responseMeta
 	var lastBody []byte
 	var lastErr error
 
@@ -321,7 +412,7 @@ func (c *Client) doWithRetries(ctx context.Context, method, relOrAbsURL string, 
 		}
 		req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
 		if err != nil {
-			return nil, nil, wrapTransportError(err, fullURL)
+			return responseMeta{}, nil, c.wrapTransportError(err, fullURL)
 		}
 		c.applyHeaders(req, withAuth, headers)
 
@@ -331,14 +422,14 @@ func (c *Client) doWithRetries(ctx context.Context, method, relOrAbsURL string, 
 		if err != nil {
 			c.logDebug(method, fullURL, 0, dur, 0)
 			if errors.Is(err, errLoginRedirect) {
-				return nil, nil, loginError()
+				return responseMeta{}, nil, c.loginError()
 			}
-			lastErr = wrapTransportError(err, fullURL)
-			if !canRetry || attempt == attempts-1 || ctx.Err() != nil {
-				return nil, nil, lastErr
+			lastErr = c.wrapTransportError(err, fullURL)
+			if !canRetry || isNonRetryableError(err) || attempt == attempts-1 || ctx.Err() != nil {
+				return responseMeta{}, nil, lastErr
 			}
-			if serr := c.sleep(ctx, retryDelay(attempt, "")); serr != nil {
-				return nil, nil, wrapTransportError(serr, fullURL)
+			if serr := c.retryBackoff(ctx, attempt, "", fullURL); serr != nil {
+				return responseMeta{}, nil, serr
 			}
 			continue
 		}
@@ -348,7 +439,7 @@ func (c *Client) doWithRetries(ctx context.Context, method, relOrAbsURL string, 
 			if loc := resp.Header.Get("Location"); isLoginPath(loc) {
 				_ = resp.Body.Close()
 				c.logDebug(method, fullURL, resp.StatusCode, dur, 0)
-				return nil, nil, loginError()
+				return responseMeta{}, nil, c.loginError()
 			}
 		}
 
@@ -357,32 +448,32 @@ func (c *Client) doWithRetries(ctx context.Context, method, relOrAbsURL string, 
 		_ = resp.Body.Close()
 		c.logDebug(method, fullURL, resp.StatusCode, dur, int64(len(data)))
 		if rerr != nil {
-			lastErr = wrapTransportError(rerr, fullURL)
+			lastErr = c.wrapTransportError(rerr, fullURL)
 			if !canRetry || attempt == attempts-1 || ctx.Err() != nil {
-				return nil, nil, lastErr
+				return responseMeta{}, nil, lastErr
 			}
-			if serr := c.sleep(ctx, retryDelay(attempt, "")); serr != nil {
-				return nil, nil, wrapTransportError(serr, fullURL)
+			if serr := c.retryBackoff(ctx, attempt, "", fullURL); serr != nil {
+				return responseMeta{}, nil, serr
 			}
 			continue
 		}
 		if int64(len(data)) > c.maxJSONBytes {
-			return nil, nil, output.NewError(output.ExitError, "response_too_large",
+			return responseMeta{}, nil, output.NewError(output.ExitError, "response_too_large",
 				fmt.Sprintf("response from %s exceeded %d byte limit", safeURL(fullURL), c.maxJSONBytes), "")
 		}
 
 		if canRetry && isRetryableStatus(resp.StatusCode) && attempt < attempts-1 {
-			if serr := c.sleep(ctx, retryDelay(attempt, resp.Header.Get("Retry-After"))); serr != nil {
-				return nil, nil, wrapTransportError(serr, fullURL)
+			if serr := c.retryBackoff(ctx, attempt, resp.Header.Get("Retry-After"), fullURL); serr != nil {
+				return responseMeta{}, nil, serr
 			}
 			continue
 		}
 
-		lastResp = resp
+		lastMeta = responseMeta{StatusCode: resp.StatusCode, Header: resp.Header}
 		lastBody = data
-		return lastResp, lastBody, nil
+		return lastMeta, lastBody, nil
 	}
-	return lastResp, lastBody, lastErr
+	return lastMeta, lastBody, lastErr
 }
 
 // GetJSON performs an authenticated GET expecting JSON (up to 64 MiB).
@@ -394,10 +485,10 @@ func (c *Client) GetJSON(ctx context.Context, relPath string, dst any) (http.Hea
 	}
 	ct := resp.Header.Get("Content-Type")
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return resp.Header, mapHTTPStatusError(resp.StatusCode, c.origin, data, ct)
+		return resp.Header, c.mapHTTPStatusError(resp.StatusCode, data, ct)
 	}
 	if isHTMLContentType(ct) {
-		return resp.Header, loginError()
+		return resp.Header, c.loginError()
 	}
 	if dst != nil && len(bytes.TrimSpace(data)) > 0 {
 		if err := json.Unmarshal(data, dst); err != nil {
@@ -417,10 +508,10 @@ func (c *Client) GetJSONNoAuth(ctx context.Context, relPath string, dst any) err
 	}
 	ct := resp.Header.Get("Content-Type")
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return mapHTTPStatusError(resp.StatusCode, c.origin, data, ct)
+		return c.mapHTTPStatusError(resp.StatusCode, data, ct)
 	}
 	if isHTMLContentType(ct) {
-		return loginError()
+		return c.loginError()
 	}
 	if dst != nil && len(bytes.TrimSpace(data)) > 0 {
 		if err := json.Unmarshal(data, dst); err != nil {
@@ -437,8 +528,12 @@ func (c *Client) GetBytesNoAuth(ctx context.Context, relPath string) ([]byte, in
 	if err != nil {
 		return nil, 0, err
 	}
+	ct := resp.Header.Get("Content-Type")
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return data, resp.StatusCode, mapHTTPStatusError(resp.StatusCode, c.origin, data, resp.Header.Get("Content-Type"))
+		return data, resp.StatusCode, c.mapHTTPStatusError(resp.StatusCode, data, ct)
+	}
+	if isHTMLContentType(ct) {
+		return data, resp.StatusCode, c.loginError()
 	}
 	return data, resp.StatusCode, nil
 }
@@ -472,12 +567,12 @@ func (c *Client) mutateJSON(ctx context.Context, method, relPath string, body an
 	}
 	ct := resp.Header.Get("Content-Type")
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return resp.StatusCode, mapHTTPStatusError(resp.StatusCode, c.origin, data, ct)
+		return resp.StatusCode, c.mapHTTPStatusError(resp.StatusCode, data, ct)
+	}
+	if isHTMLContentType(ct) {
+		return resp.StatusCode, c.loginError()
 	}
 	if dst != nil && len(bytes.TrimSpace(data)) > 0 {
-		if isHTMLContentType(ct) {
-			return resp.StatusCode, loginError()
-		}
 		if err := json.Unmarshal(data, dst); err != nil {
 			return resp.StatusCode, output.WrapError(output.ExitError, "invalid_json",
 				fmt.Sprintf("invalid JSON response: %v", err), "", err)
@@ -493,8 +588,12 @@ func (c *Client) Delete(ctx context.Context, relPath string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	ct := resp.Header.Get("Content-Type")
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return resp.StatusCode, mapHTTPStatusError(resp.StatusCode, c.origin, data, resp.Header.Get("Content-Type"))
+		return resp.StatusCode, c.mapHTTPStatusError(resp.StatusCode, data, ct)
+	}
+	if isHTMLContentType(ct) {
+		return resp.StatusCode, c.loginError()
 	}
 	return resp.StatusCode, nil
 }
@@ -514,7 +613,7 @@ func (c *Client) PostForm(ctx context.Context, relPath string, values url.Values
 		return 0, nil, nil, err
 	}
 	if resp.StatusCode >= 400 {
-		return resp.StatusCode, resp.Header, data, mapHTTPStatusError(resp.StatusCode, c.origin, data, resp.Header.Get("Content-Type"))
+		return resp.StatusCode, resp.Header, data, c.mapHTTPStatusError(resp.StatusCode, data, resp.Header.Get("Content-Type"))
 	}
 	return resp.StatusCode, resp.Header, data, nil
 }
@@ -526,20 +625,9 @@ func (c *Client) HeadOrGetNoRedirect(ctx context.Context, rawURL string) (int, s
 	if err != nil {
 		return 0, "", err
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, fullURL, nil)
+	resp, dur, err := c.doGetRequestWithRetries(ctx, c.rawClient, fullURL, true, nil)
 	if err != nil {
-		return 0, "", wrapTransportError(err, fullURL)
-	}
-	c.applyHeaders(req, true, nil)
-
-	start := time.Now()
-	resp, err := c.rawClient.Do(req)
-	dur := time.Since(start)
-	if err != nil {
-		c.logDebug(http.MethodGet, fullURL, 0, dur, 0)
-		return 0, "", wrapTransportError(err, fullURL)
+		return 0, "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -547,10 +635,10 @@ func (c *Client) HeadOrGetNoRedirect(ctx context.Context, rawURL string) (int, s
 
 	loc := resp.Header.Get("Location")
 	if loc != "" && isLoginPath(loc) {
-		return resp.StatusCode, "", loginError()
+		return resp.StatusCode, "", c.loginError()
 	}
 	if resp.StatusCode >= 400 {
-		return resp.StatusCode, "", mapHTTPStatusError(resp.StatusCode, c.origin, nil, resp.Header.Get("Content-Type"))
+		return resp.StatusCode, "", c.mapHTTPStatusError(resp.StatusCode, nil, resp.Header.Get("Content-Type"))
 	}
 	return resp.StatusCode, loc, nil
 }

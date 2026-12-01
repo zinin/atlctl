@@ -11,7 +11,7 @@ type ServerInfo struct {
 // User represents a Confluence DC user (§9.4).
 type User struct {
 	Username    string `json:"username"`
-	UserKey     string `json:"user_key,omitempty"`
+	UserKey     string `json:"user_key"`
 	DisplayName string `json:"display_name"`
 	Active      bool   `json:"active"`
 }
@@ -93,7 +93,7 @@ type Comment struct {
 	Author      *User  `json:"author"`
 	Created     string `json:"created"`
 	Location    string `json:"location"`
-	ParentID    string `json:"parent_id,omitempty"`
+	ParentID    string `json:"parent_id"`
 	StorageBody string `json:"-"`
 	Body        string `json:"body"`
 }

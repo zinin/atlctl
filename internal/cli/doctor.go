@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -24,6 +25,7 @@ func newDoctorCmd(a *app) *cobra.Command {
 	return &cobra.Command{
 		Use:     "doctor",
 		Short:   "Diagnose config, permissions, connectivity, tokens, server versions, and storage paths",
+		Long:    "Run end-to-end health checks across config.yaml (or the ATLCTL_URL environment profile), file permissions, bound profile directories, instance reachability, PAT validity, server versions, baseUrl mismatches, writable cache/journal paths, and proxy settings (with credentials redacted). Exits 0 when healthy (warnings allowed) or 1 if any check fails.",
 		Example: "  atlctl doctor\n  atlctl doctor --json",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -37,15 +39,27 @@ func newDoctorCmd(a *app) *cobra.Command {
 			}
 
 			// 1. Config check.
-			cfgPath, err := a.configPath()
-			if err != nil {
-				add("config", "fail", err.Error())
-			}
-			cfg, cfgErr := config.Load(cfgPath)
-			if cfgErr != nil {
-				add("config", "fail", cfgErr.Error())
+			var cfg *config.Config
+			if envCfg, envOK, envErr := config.LoadFromEnv(a.rt.LookupEnv); envOK {
+				if envErr != nil {
+					add("config", "fail", envErr.Error())
+				} else {
+					cfg = envCfg
+					add("config", "ok", "environment profile (ATLCTL_URL)")
+				}
 			} else {
-				add("config", "ok", fmt.Sprintf("%s (%d profile(s), %d instance(s))", cfgPath, len(cfg.Profiles), len(cfg.Instances)))
+				cfgPath, err := a.configPath()
+				if err != nil {
+					add("config", "fail", err.Error())
+				} else {
+					loaded, cfgErr := config.Load(cfgPath)
+					if cfgErr != nil {
+						add("config", "fail", cfgErr.Error())
+					} else {
+						cfg = loaded
+						add("config", "ok", fmt.Sprintf("%s (%d profile(s), %d instance(s))", cfgPath, len(cfg.Profiles), len(cfg.Instances)))
+					}
+				}
 			}
 
 			// 2. Profile paths check.
@@ -85,6 +99,7 @@ func newDoctorCmd(a *app) *cobra.Command {
 
 					reportedVer := verNoAuth
 					reportedBase := ""
+					var probeErr error
 					if prod == profile.ProductJira {
 						if si, serr := a.jiraClient(hc).ServerInfo(cmd.Context(), false); serr == nil {
 							if si.Version != "" {
@@ -93,15 +108,29 @@ func newDoctorCmd(a *app) *cobra.Command {
 							if si.BaseURL != "" {
 								reportedBase = si.BaseURL
 							}
+						} else {
+							probeErr = serr
 						}
 					} else {
-						if si, serr := a.confluenceClient(hc).ServerInfo(cmd.Context()); serr == nil && si.Version != "" {
-							reportedVer = si.Version
+						if si, serr := a.confluenceClient(hc).ServerInfo(cmd.Context()); serr == nil {
+							if si.Version != "" {
+								reportedVer = si.Version
+							}
+						} else {
+							probeErr = serr
 						}
 					}
 
 					if inst.Token.IsEmpty() {
-						add(label, "fail", fmt.Sprintf("%s %s reachable, but token missing (run: atlctl auth login %s)", prod, reportedVer, u))
+						if probeErr != nil && output.ExitCodeOf(probeErr) == output.ExitNetwork {
+							add(label, "fail", fmt.Sprintf("unreachable: %v; token missing (run: atlctl auth login %s)", probeErr, u))
+						} else {
+							verPart := ""
+							if reportedVer != "" {
+								verPart = " " + reportedVer
+							}
+							add(label, "fail", fmt.Sprintf("%s%s reachable, but token missing (run: atlctl auth login %s)", prod, verPart, u))
+						}
 						continue
 					}
 
@@ -162,11 +191,15 @@ func newDoctorCmd(a *app) *cobra.Command {
 				}
 			}
 
-			// 5. Proxy info from environment.
+			// 5. Proxy info from environment (redact credentials from proxy URLs).
 			var proxies []string
 			for _, k := range []string{"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy"} {
 				if v := a.env(k); v != "" {
-					proxies = append(proxies, k+"="+v)
+					if strings.EqualFold(k, "NO_PROXY") {
+						proxies = append(proxies, k+"="+v)
+					} else {
+						proxies = append(proxies, k+"="+sanitizeProxyValue(v))
+					}
 				}
 			}
 			if len(proxies) == 0 {
@@ -191,6 +224,22 @@ func newDoctorCmd(a *app) *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func sanitizeProxyValue(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return ""
+	}
+	toParse := v
+	if !strings.Contains(toParse, "://") {
+		toParse = "http://" + toParse
+	}
+	u, err := url.Parse(toParse)
+	if err != nil || u.Host == "" || u.Scheme == "" {
+		return "<set, unparseable>"
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 func isSupportedVersion(prod profile.Product, ver string) bool {

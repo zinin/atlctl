@@ -125,7 +125,7 @@ Global flags: `--profile`, `--config`, `--json`, `-o/--output`, `-y/--yes`, `--d
 `atlctl` runs as the same OS user as the agent, so enforce final write approval in your agent host:
 - **Claude Code:** allow read commands in `~/.claude/settings.json` and add `"ask": ["Bash(*atlctl*--yes*)", "Bash(*atlctl*-y*)"]` (lexical-matching caveat: this is an accidental-write guard, not a hard security boundary).
 - **Antigravity:** list only read command prefixes (`command(atlctl jira issue get)`, etc.) in `~/.gemini/antigravity-cli/settings.json` under `permissions.allow`.
-- **Codex CLI:** configure Starlark `prefix_rule` entries in `~/.codex/rules/default.rules` with `decision="allow"` for reads and `decision="prompt"` for writes.
+- **Codex CLI:** configure Starlark `prefix_rule` entries in `~/.codex/rules/default.rules` with `decision="allow"` for read commands only (Stage 1 has no write commands).
 
 Full copy-pasteable configs live in [skills/cli/references/safety.md](skills/cli/references/safety.md).
 

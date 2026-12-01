@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"runtime"
@@ -20,6 +21,7 @@ func newProfileCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "profile",
 		Short: "Manage atlctl profiles and directory bindings",
+		Long:  "Create, inspect, bind, and remove named profiles in config.yaml. Each profile groups a Jira and/or Confluence instance URL with optional directory bindings used for automatic profile resolution.",
 	}
 	cmd.AddCommand(
 		newProfileListCmd(a),
@@ -37,6 +39,7 @@ func newProfileListCmd(a *app) *cobra.Command {
 	return &cobra.Command{
 		Use:     "list",
 		Short:   "List configured profiles and active directory binding",
+		Long:    "Display all profiles configured in config.yaml (or the ATLCTL_URL environment profile) along with their Jira/Confluence hosts, bound paths, default marker (*), and the active profile for the current directory.",
 		Example: "  atlctl profile list\n  atlctl profile list --json",
 		Args:    cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
@@ -141,6 +144,7 @@ func newProfileResolveCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "resolve [TARGET]",
 		Short:   "Explain which profile and instance would be selected for a target",
+		Long:    "Run the 6-rule profile resolution algorithm (explicit --profile, URL/alias match, Jira project cache, directory binding, default profile, or unresolved exit 3) and print which profile, instance, and rule matched. Without TARGET or --product, resolves Jira or falls back to Confluence on Confluence-only profiles.",
 		Example: "  atlctl profile resolve\n  atlctl profile resolve PROJ-123\n  atlctl profile resolve https://wiki.example.com/pages/viewpage.action?pageId=123 --product confluence",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -158,6 +162,7 @@ func newProfileResolveCmd(a *app) *cobra.Command {
 				CWD:             a.cwd(),
 			}
 			prod := strings.ToLower(strings.TrimSpace(productFlag))
+			fallbackToConfluence := false
 			switch prod {
 			case "":
 				if target != "" {
@@ -175,6 +180,7 @@ func newProfileResolveCmd(a *app) *cobra.Command {
 					}
 				} else {
 					req.Product = profile.ProductJira
+					fallbackToConfluence = true
 				}
 			case "jira":
 				req.Product = profile.ProductJira
@@ -199,7 +205,15 @@ func newProfileResolveCmd(a *app) *cobra.Command {
 				return output.NewError(output.ExitUsage, "invalid_product", fmt.Sprintf("unknown product %q (use jira or confluence)", prod), "")
 			}
 
-			res, err := a.newResolver(cfg).Resolve(cmd.Context(), req)
+			resolver := a.newResolver(cfg)
+			res, err := resolver.Resolve(cmd.Context(), req)
+			if err != nil && fallbackToConfluence {
+				var ce *output.CLIError
+				if errors.As(err, &ce) && ce.Code == "missing_product" {
+					req.Product = profile.ProductConfluence
+					res, err = resolver.Resolve(cmd.Context(), req)
+				}
+			}
 			if err != nil {
 				return err
 			}
@@ -234,6 +248,7 @@ func newProfileAddCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "add NAME",
 		Short:   "Create or update a profile",
+		Long:    "Create or update profile NAME in config.yaml with Jira and/or Confluence base URLs, optional description, absolute directory bindings (--path), and --default flag. Never prompts for tokens; reports any instances that still need 'atlctl auth login URL'.",
 		Example: "  atlctl profile add personal --description \"Personal\" --jira https://jira.example.com --confluence https://wiki.example.com --default",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
@@ -250,7 +265,7 @@ func newProfileAddCmd(a *app) *cobra.Command {
 			if desc != "" {
 				prof.Description = desc
 			}
-			var missingTokens []string
+			missingTokens := []string{}
 			if jiraURL != "" {
 				norm, err := config.NormalizeURL(jiraURL)
 				if err != nil {
@@ -278,8 +293,16 @@ func newProfileAddCmd(a *app) *cobra.Command {
 				}
 			}
 			for _, p := range paths {
-				if p = strings.TrimSpace(p); p != "" && !slices.Contains(prof.Paths, p) {
-					prof.Paths = append(prof.Paths, p)
+				p = strings.TrimSpace(p)
+				if p == "" {
+					continue
+				}
+				absPath, err := a.resolveAbsPath(p)
+				if err != nil {
+					return err
+				}
+				if absPath != "" && !slices.Contains(prof.Paths, absPath) {
+					prof.Paths = append(prof.Paths, absPath)
 				}
 			}
 			if prof.Jira == "" && prof.Confluence == "" {
@@ -326,11 +349,12 @@ func newProfileRemoveCmd(a *app) *cobra.Command {
 	return &cobra.Command{
 		Use:     "remove NAME",
 		Short:   "Remove a profile (preserves stored instance tokens)",
+		Long:    "Delete profile NAME from config.yaml and clear default_profile if it pointed to NAME. Stored instance records and tokens remain untouched; use 'atlctl auth logout URL' to remove a token. Exits 4 if the profile does not exist.",
 		Example: "  atlctl profile remove work",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			name := args[0]
-			cfg, err := a.loadConfig()
+			cfg, err := a.loadConfigFile()
 			if err != nil {
 				return err
 			}
@@ -359,11 +383,12 @@ func newProfileUseCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "use NAME",
 		Short:   "Bind a directory (default: enclosing git root or cwd) to a profile",
+		Long:    "Bind a directory to profile NAME in config.yaml so commands run inside that tree select NAME automatically (rule 4). Moves the binding if the same path was previously bound to another profile.",
 		Example: "  atlctl profile use work\n  atlctl profile use personal --path ~/src/home-lab",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			name := args[0]
-			cfg, err := a.loadConfig()
+			cfg, err := a.loadConfigFile()
 			if err != nil {
 				return err
 			}
@@ -375,12 +400,9 @@ func newProfileUseCmd(a *app) *cobra.Command {
 			if targetDir == "" {
 				targetDir = attach.GitRootOrCWD(a.cwd())
 			} else {
-				exp, err := config.ExpandHome(targetDir)
+				targetDir, err = a.resolveAbsPath(targetDir)
 				if err != nil {
 					return err
-				}
-				if abs, err := filepath.Abs(exp); err == nil {
-					targetDir = abs
 				}
 			}
 			targetNorm := canonicalBindPath(targetDir)
@@ -430,20 +452,19 @@ func newProfileUnuseCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "unuse",
 		Short:   "Remove a directory binding from profiles",
+		Long:    "Remove the binding for --path (or the enclosing git root / current working directory) from config.yaml. Exits 4 if the directory is not bound to any profile.",
 		Example: "  atlctl profile unuse\n  atlctl profile unuse --path ~/src/home-lab",
 		Args:    cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			cfg, err := a.loadConfig()
+			cfg, err := a.loadConfigFile()
 			if err != nil {
 				return err
 			}
 			targetDir := strings.TrimSpace(dirFlag)
 			if targetDir == "" {
 				targetDir = attach.GitRootOrCWD(a.cwd())
-			} else if exp, err := config.ExpandHome(targetDir); err == nil {
-				if abs, err := filepath.Abs(exp); err == nil {
-					targetDir = abs
-				}
+			} else if abs, rerr := a.resolveAbsPath(targetDir); rerr == nil && abs != "" {
+				targetDir = abs
 			}
 			targetNorm := canonicalBindPath(targetDir)
 			removedFrom := ""
@@ -484,10 +505,11 @@ func newProfileDefaultCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "default [NAME]",
 		Short:   "Set or clear the default profile",
+		Long:    "Set default_profile in config.yaml to NAME (used as rule 5 fallback when no URL, project cache, or directory binding matches), or clear it with --unset.",
 		Example: "  atlctl profile default personal\n  atlctl profile default --unset",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
-			cfg, err := a.loadConfig()
+			cfg, err := a.loadConfigFile()
 			if err != nil {
 				return err
 			}
@@ -517,6 +539,20 @@ func newProfileDefaultCmd(a *app) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&unset, "unset", false, "Clear default_profile")
 	return cmd
+}
+
+func (a *app) resolveAbsPath(raw string) (string, error) {
+	exp, err := config.ExpandHome(strings.TrimSpace(raw))
+	if err != nil {
+		return "", err
+	}
+	if exp == "" {
+		return "", nil
+	}
+	if !filepath.IsAbs(exp) {
+		exp = filepath.Join(a.cwd(), exp)
+	}
+	return filepath.Abs(exp)
 }
 
 func canonicalBindPath(raw string) string {
@@ -557,8 +593,17 @@ func (a *app) detectInstanceProduct(ctx context.Context, cfg *config.Config, ins
 	if si, err := a.jiraClient(hc).ServerInfo(ctx, false); err == nil && si.Version != "" {
 		return profile.ProductJira, si.Version, nil
 	}
-	if si, err := a.confluenceClient(hc).ServerInfo(ctx); err == nil && (strings.EqualFold(si.TypeID, "confluence") || si.Version != "") {
-		return profile.ProductConfluence, si.Version, nil
+	if si, err := a.confluenceClient(hc).ServerInfo(ctx); err == nil {
+		switch strings.ToLower(strings.TrimSpace(si.TypeID)) {
+		case "jira":
+			return profile.ProductJira, si.Version, nil
+		case "confluence":
+			return profile.ProductConfluence, si.Version, nil
+		case "":
+			if si.Version != "" {
+				return profile.ProductConfluence, si.Version, nil
+			}
+		}
 	}
 	return "", "", output.NewError(output.ExitNetwork, "product_detect_failed",
 		fmt.Sprintf("could not detect whether %s is Jira or Confluence", instURL),

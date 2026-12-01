@@ -11,7 +11,7 @@ type ServerInfo struct {
 // User represents a Jira DC user (§9.4).
 type User struct {
 	Username    string `json:"username"`
-	Key         string `json:"key,omitempty"`
+	Key         string `json:"key"`
 	DisplayName string `json:"display_name"`
 	Active      bool   `json:"active"`
 }
@@ -36,8 +36,8 @@ type FieldSchema struct {
 // IssueRef is a compact reference to a related Jira issue.
 type IssueRef struct {
 	Key     string `json:"key"`
-	Summary string `json:"summary,omitempty"`
-	Status  string `json:"status,omitempty"`
+	Summary string `json:"summary"`
+	Status  string `json:"status"`
 }
 
 // IssueLink describes a link between two Jira issues (§9.4).
@@ -54,8 +54,8 @@ type RemoteLink struct {
 	ID           string `json:"id"`
 	Title        string `json:"title"`
 	URL          string `json:"url"`
-	Relationship string `json:"relationship,omitempty"`
-	Application  string `json:"application,omitempty"`
+	Relationship string `json:"relationship"`
+	Application  string `json:"application"`
 }
 
 // Attachment describes a Jira issue attachment (§9.4).
@@ -101,8 +101,8 @@ type Issue struct {
 	Summary         string            `json:"summary"`
 	Type            string            `json:"type"`
 	Status          string            `json:"status"`
-	StatusCategory  string            `json:"status_category,omitempty"`
-	Priority        string            `json:"priority,omitempty"`
+	StatusCategory  string            `json:"status_category"`
+	Priority        string            `json:"priority"`
 	Resolution      *string           `json:"resolution"`
 	Assignee        *User             `json:"assignee"`
 	Reporter        *User             `json:"reporter"`
@@ -130,7 +130,7 @@ type SearchItem struct {
 	Key         string            `json:"key"`
 	Type        string            `json:"type"`
 	Status      string            `json:"status"`
-	Priority    string            `json:"priority,omitempty"`
+	Priority    string            `json:"priority"`
 	Assignee    *User             `json:"assignee"`
 	Updated     string            `json:"updated"`
 	Summary     string            `json:"summary"`

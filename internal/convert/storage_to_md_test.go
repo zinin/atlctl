@@ -165,6 +165,100 @@ func TestStorageToMarkdownGoldenTable(t *testing.T) {
 	}
 }
 
+func TestStorageToMarkdownExactGoldenCases(t *testing.T) {
+	opts := StorageToMarkdownOptions{
+		BaseURL:     "https://wiki.example.com",
+		JiraBaseURL: "https://jira.example.com",
+		SpaceKey:    "DEV",
+		PageID:      "123456",
+	}
+	cases := []struct {
+		name string
+		xml  string
+		want string
+	}{
+		{
+			name: "inline_status_in_paragraph",
+			xml:  `<p>Status: <ac:structured-macro ac:name="status"><ac:parameter ac:name="title">DONE</ac:parameter></ac:structured-macro> and more text</p>`,
+			want: "Status: [DONE] and more text",
+		},
+		{
+			name: "inline_jira_in_paragraph",
+			xml:  `<p>See <ac:structured-macro ac:name="jira"><ac:parameter ac:name="key">PROJ-1</ac:parameter></ac:structured-macro> for details</p>`,
+			want: "See [PROJ-1](https://jira.example.com/browse/PROJ-1) for details",
+		},
+		{
+			name: "inline_status_in_heading",
+			xml:  `<h2>Release <ac:structured-macro ac:name="status"><ac:parameter ac:name="title">GA</ac:parameter></ac:structured-macro></h2>`,
+			want: "## Release [GA]",
+		},
+		{
+			name: "code_preserves_blank_lines_and_nbsp",
+			xml:  "<p>Outside\u00a0space</p><ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">python</ac:parameter><ac:plain-text-body><![CDATA[def a():\n    return \"a\u00a0b\"\n\n\ndef b():\n    pass]]></ac:plain-text-body></ac:structured-macro>",
+			want: "Outside space\n\n```python\ndef a():\n    return \"a\u00a0b\"\n\n\ndef b():\n    pass\n```",
+		},
+		{
+			name: "pre_block",
+			xml:  "<pre>raw\n  indented</pre>",
+			want: "```\nraw\n  indented\n```",
+		},
+		{
+			name: "blockquote",
+			xml:  `<blockquote><p>Quoted text</p></blockquote>`,
+			want: "> Quoted text",
+		},
+		{
+			name: "ordered_list",
+			xml:  `<ol><li>first</li><li>second</li></ol>`,
+			want: "1. first\n2. second",
+		},
+		{
+			name: "headings_h2_to_h6",
+			xml:  `<h2>H2</h2><h3>H3</h3><h4>H4</h4><h5>H5</h5><h6>H6</h6>`,
+			want: "## H2\n\n### H3\n\n#### H4\n\n##### H5\n\n###### H6",
+		},
+		{
+			name: "task_with_nested_list",
+			xml:  `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>Do <strong>this</strong><ul><li>sub</li></ul></ac:task-body></ac:task></ac:task-list>`,
+			want: "- [ ] Do **this**\n  - sub",
+		},
+		{
+			name: "panel_with_code_collapses_empty_quote_lines",
+			xml:  `<ac:structured-macro ac:name="panel"><ac:parameter ac:name="title">Example</ac:parameter><ac:rich-text-body><p>Intro</p><ac:structured-macro ac:name="code"><ac:parameter ac:name="language">go</ac:parameter><ac:plain-text-body><![CDATA[fmt.Println("hi")]]></ac:plain-text-body></ac:structured-macro></ac:rich-text-body></ac:structured-macro>`,
+			want: "> [!panel] Example\n> Intro\n>\n> ```go\n> fmt.Println(\"hi\")\n> ```",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := StorageToMarkdown(tc.xml, opts)
+			if err != nil {
+				t.Fatalf("StorageToMarkdown: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestChooseFenceLinear(t *testing.T) {
+	if got := chooseFence("plain text"); got != "```" {
+		t.Fatalf("0 backticks = %q, want ```", got)
+	}
+	if got := chooseFence("a `` b"); got != "```" {
+		t.Fatalf("2 backticks = %q, want ```", got)
+	}
+	if got := chooseFence("a ``` b"); got != "````" {
+		t.Fatalf("3 backticks = %q, want ````", got)
+	}
+	huge := strings.Repeat("`", 200000)
+	got := chooseFence(huge)
+	if len(got) != 200001 {
+		t.Fatalf("200000 backticks fence len = %d, want 200001", len(got))
+	}
+}
+
 func FuzzStorageToMarkdown(f *testing.F) {
 	f.Add(`<p>Hello <strong>world</strong></p>`)
 	f.Add(`<ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[x > y]]></ac:plain-text-body></ac:structured-macro>`)
