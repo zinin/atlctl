@@ -1,0 +1,197 @@
+package profile
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zinin/atlctl/internal/config"
+	"github.com/zinin/atlctl/internal/output"
+)
+
+func TestResolveAllSixRules(t *testing.T) {
+	tmp := t.TempDir()
+	realWorkDir := filepath.Join(tmp, "work", "proj-a")
+	realSiblingDir := filepath.Join(tmp, "work", "proj-ab")
+	subDir := filepath.Join(realWorkDir, "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.MkdirAll(realSiblingDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	// Review Focus #2: symlink to realWorkDir must resolve before prefix matching.
+	symDir := filepath.Join(tmp, "sym-proj-a")
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink(realWorkDir, symDir); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+	}
+
+	cfg := &config.Config{
+		Version:        1,
+		DefaultProfile: "personal",
+		Profiles: map[string]config.Profile{
+			"personal": {
+				Description: "Personal",
+				Jira:        "https://jira.home.example.com",
+				Confluence:  "https://wiki.home.example.com",
+			},
+			"work-a": {
+				Description: "Work A",
+				Jira:        "https://jira-a.work.example.com",
+				Confluence:  "https://corp.example.com/confluence",
+				Paths:       []string{realWorkDir},
+			},
+			"work-b": {
+				Description: "Work B",
+				Jira:        "https://jira-b.work.example.com",
+				Confluence:  "https://corp.example.com/confluence",
+			},
+		},
+		ProfileOrder: []string{"personal", "work-a", "work-b"},
+		Instances: map[string]config.Instance{
+			"https://jira.home.example.com":      {Token: config.NewSecret("th")},
+			"https://wiki.home.example.com":      {Token: config.NewSecret("tw")},
+			"https://jira-a.work.example.com":    {Token: config.NewSecret("ta")},
+			"https://jira-b.work.example.com":    {Token: config.NewSecret("tb")},
+			"https://corp.example.com/confluence": {Token: config.NewSecret("tc"), Aliases: []string{"https://old-wiki.work.example.com"}},
+		},
+		InstanceOrder: []string{
+			"https://jira.home.example.com",
+			"https://wiki.home.example.com",
+			"https://jira-a.work.example.com",
+			"https://jira-b.work.example.com",
+			"https://corp.example.com/confluence",
+		},
+	}
+
+	cache, _ := LoadProjectCache(filepath.Join(tmp, "projects.json"))
+	now := time.Now().UTC()
+	cache.Set("https://jira-a.work.example.com", []string{"ONLYA", "SHARED"}, now)
+	cache.Set("https://jira-b.work.example.com", []string{"ONLYB", "SHARED"}, now)
+
+	r := &Resolver{Cfg: cfg, Cache: cache}
+	ctx := context.Background()
+
+	// Rule 1: explicit profile + mismatch URL check.
+	res, err := r.Resolve(ctx, ResolveRequest{Product: ProductJira, ExplicitProfile: "work-b"})
+	if err != nil || res.ProfileName != "work-b" || res.Rule != "explicit" {
+		t.Fatalf("Rule 1 failed: res=%+v err=%v", res, err)
+	}
+	_, err = r.Resolve(ctx, ResolveRequest{Product: ProductJira, ExplicitProfile: "work-b", TargetURL: "https://jira-a.work.example.com/browse/ONLYA-1"})
+	if output.ExitCodeOf(err) != output.ExitConfig {
+		t.Fatalf("Rule 1 mismatch URL exit = %d, want 3", output.ExitCodeOf(err))
+	}
+
+	// Rule 2: URL via alias + http/https equivalence + shared wiki tiebreaker by cwd (work-a).
+	res, err = r.Resolve(ctx, ResolveRequest{
+		Product:   ProductConfluence,
+		TargetURL: "http://old-wiki.work.example.com/pages/viewpage.action?pageId=1",
+		CWD:       subDir,
+	})
+	if err != nil || res.InstanceURL != "https://corp.example.com/confluence" || res.ProfileName != "work-a" || res.Rule != "url" {
+		t.Fatalf("Rule 2 alias+dir tiebreak failed: res=%+v err=%v", res, err)
+	}
+	// Review Focus #1: context path boundary (/confluence2 must NOT match /confluence).
+	_, err = r.Resolve(ctx, ResolveRequest{
+		Product:   ProductConfluence,
+		TargetURL: "https://corp.example.com/confluence2/pages/viewpage.action?pageId=1",
+	})
+	if output.ExitCodeOf(err) != output.ExitConfig {
+		t.Fatalf("Rule 2 sibling context path must fail with code 3, got %d (err=%v)", output.ExitCodeOf(err), err)
+	}
+
+	// Rule 3: Jira key unique hit, ambiguous with dir tiebreak, ambiguous without tiebreak -> code 3.
+	res, err = r.Resolve(ctx, ResolveRequest{Product: ProductJira, ProjectKey: "ONLYB", CWD: tmp})
+	if err != nil || res.ProfileName != "work-b" || res.Rule != "project_key" {
+		t.Fatalf("Rule 3 unique hit failed: res=%+v err=%v", res, err)
+	}
+	res, err = r.Resolve(ctx, ResolveRequest{Product: ProductJira, ProjectKey: "SHARED", CWD: subDir})
+	if err != nil || res.ProfileName != "work-a" || res.Rule != "project_key" {
+		t.Fatalf("Rule 3 ambiguous dir tiebreak failed: res=%+v err=%v", res, err)
+	}
+	_, err = r.Resolve(ctx, ResolveRequest{Product: ProductJira, ProjectKey: "SHARED", CWD: tmp})
+	if output.ExitCodeOf(err) != output.ExitConfig {
+		t.Fatalf("Rule 3 ambiguous without tiebreak must fail with code 3, got %d", output.ExitCodeOf(err))
+	}
+
+	// Rule 4: component-wise path matching (/proj-a does NOT match /proj-ab) & symlink resolution.
+	res, err = r.Resolve(ctx, ResolveRequest{Product: ProductJira, CWD: subDir})
+	if err != nil || res.ProfileName != "work-a" || res.Rule != "dir" {
+		t.Fatalf("Rule 4 subdir failed: res=%+v err=%v", res, err)
+	}
+	res, err = r.Resolve(ctx, ResolveRequest{Product: ProductJira, CWD: realSiblingDir})
+	if err != nil || res.ProfileName != "personal" || res.Rule != "default" {
+		t.Fatalf("Rule 4 sibling /proj-ab must not match /proj-a (should fall through to default): res=%+v err=%v", res, err)
+	}
+	if runtime.GOOS != "windows" {
+		res, err = r.Resolve(ctx, ResolveRequest{Product: ProductJira, CWD: symDir})
+		if err != nil || res.ProfileName != "work-a" || res.Rule != "dir" {
+			t.Fatalf("Rule 4 symlink cwd failed: res=%+v err=%v", res, err)
+		}
+	}
+
+	// Rule 4 case folding (macOS/Windows behavior).
+	rFold := &Resolver{Cfg: cfg, Cache: cache, FoldCase: true}
+	res, err = rFold.Resolve(ctx, ResolveRequest{Product: ProductJira, CWD: strings.ToUpper(realWorkDir)})
+	if err != nil || res.ProfileName != "work-a" || res.Rule != "dir" {
+		t.Fatalf("Rule 4 FoldCase failed: res=%+v err=%v", res, err)
+	}
+
+	// Rule 5 & 6: without default_profile, unmatched cwd fails with code 3 listing profiles.
+	cfgNoDef := *cfg
+	cfgNoDef.DefaultProfile = ""
+	rNoDef := &Resolver{Cfg: &cfgNoDef, Cache: cache}
+	_, err = rNoDef.Resolve(ctx, ResolveRequest{Product: ProductJira, CWD: tmp})
+	if output.ExitCodeOf(err) != output.ExitConfig {
+		t.Fatalf("Rule 6 exit = %d, want 3", output.ExitCodeOf(err))
+	}
+	if !strings.Contains(err.Error(), "personal") || !strings.Contains(err.Error(), "work-a") {
+		t.Fatalf("Rule 6 error must list configured profiles: %v", err)
+	}
+}
+
+func TestResolveMissingProductAndCrossInstancePair(t *testing.T) {
+	cfg := &config.Config{
+		Version: 1,
+		Profiles: map[string]config.Profile{
+			"jira-only": {Jira: "https://j1.example.com"},
+			"jira-two":  {Jira: "https://j2.example.com"},
+		},
+		ProfileOrder: []string{"jira-only", "jira-two"},
+		Instances: map[string]config.Instance{
+			"https://j1.example.com": {}, // missing token
+			"https://j2.example.com": {Token: config.NewSecret("t2")},
+		},
+		InstanceOrder: []string{"https://j1.example.com", "https://j2.example.com"},
+	}
+	r := &Resolver{Cfg: cfg}
+	ctx := context.Background()
+
+	_, err := r.Resolve(ctx, ResolveRequest{Product: ProductConfluence, ExplicitProfile: "jira-only"})
+	if output.ExitCodeOf(err) != output.ExitConfig {
+		t.Fatalf("missing product exit = %d, want 3", output.ExitCodeOf(err))
+	}
+
+	res, err := r.Resolve(ctx, ResolveRequest{Product: ProductJira, ExplicitProfile: "jira-only"})
+	if err != nil {
+		t.Fatalf("resolve without token should succeed: %v", err)
+	}
+	if err := RequireToken(res); output.ExitCodeOf(err) != output.ExitConfig {
+		t.Fatalf("RequireToken missing token exit = %d, want 3", output.ExitCodeOf(err))
+	}
+
+	_, err = r.ResolvePair(ctx,
+		ResolveRequest{Product: ProductJira, TargetURL: "https://j1.example.com/browse/A-1"},
+		ResolveRequest{Product: ProductJira, TargetURL: "https://j2.example.com/browse/B-2"},
+	)
+	if output.ExitCodeOf(err) != output.ExitConfig {
+		t.Fatalf("cross-instance pair exit = %d, want 3", output.ExitCodeOf(err))
+	}
+}
