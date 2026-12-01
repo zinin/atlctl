@@ -26,11 +26,15 @@ func newJiraCmd(a *app) *cobra.Command {
 	issueCmd := &cobra.Command{
 		Use:   "issue",
 		Short: "Work with Jira issues",
-		Long:  "Read and transition Jira Data Center issues including metadata, custom fields, links, attachments, and comments.",
+		Long:  "Read, create, update, delete, and transition Jira Data Center issues including metadata, custom fields, links, attachments, and comments.",
 	}
 	issueCmd.AddCommand(
 		newJiraIssueGetCmd(a),
 		newJiraIssueTransitionsCmd(a),
+		newJiraIssueCreateCmd(a),
+		newJiraIssueUpdateCmd(a),
+		newJiraIssueDeleteCmd(a),
+		newJiraIssueTransitionCmd(a),
 	)
 
 	commentCmd := &cobra.Command{
@@ -38,7 +42,12 @@ func newJiraCmd(a *app) *cobra.Command {
 		Short: "Read and manage Jira issue comments",
 		Long:  "Fetch, add, edit, or delete comments on Jira Data Center issues.",
 	}
-	commentCmd.AddCommand(newJiraCommentGetCmd(a))
+	commentCmd.AddCommand(
+		newJiraCommentGetCmd(a),
+		newJiraCommentAddCmd(a),
+		newJiraCommentEditCmd(a),
+		newJiraCommentDeleteCmd(a),
+	)
 
 	projectCmd := &cobra.Command{
 		Use:   "project",
@@ -65,7 +74,10 @@ func newJiraCmd(a *app) *cobra.Command {
 		Short: "Inspect Jira link types and link issues",
 		Long:  "List configured Jira issue link types and create links between issues.",
 	}
-	linkCmd.AddCommand(newJiraLinkTypesCmd(a))
+	linkCmd.AddCommand(
+		newJiraLinkTypesCmd(a),
+		newJiraLinkCreateCmd(a),
+	)
 
 	userCmd := &cobra.Command{
 		Use:   "user",
@@ -82,6 +94,8 @@ func newJiraCmd(a *app) *cobra.Command {
 	attachCmd.AddCommand(
 		newJiraAttachmentListCmd(a),
 		newJiraAttachmentDownloadCmd(a),
+		newJiraAttachmentUploadCmd(a),
+		newJiraAttachmentDeleteCmd(a),
 	)
 
 	cmd.AddCommand(

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -95,5 +96,55 @@ func TestTokenCanaryStage1(t *testing.T) {
 			}
 		}
 		errSrv.Close()
+	}
+}
+
+func TestTokenCanaryStage2WritesAndJournal(t *testing.T) {
+	canary := "atlctl-canary-s2-secret-773109"
+	bodySecret := "PRIVATE_COMMENT_BODY_MARKER_8812"
+	descSecret := "PRIVATE_DESCRIPTION_MARKER_9914"
+
+	ws := newWriteTestServer(t)
+	defer ws.srv.Close()
+	cfgPath := writeTestConfig(t, ws.srv.URL, false, canary)
+	tmp := t.TempDir()
+	stateDir := filepath.Join(tmp, "state")
+	env := map[string]string{
+		"XDG_CACHE_HOME": filepath.Join(tmp, "cache"),
+		"XDG_STATE_HOME": stateDir,
+	}
+
+	writeInvocations := [][]string{
+		{"jira", "comment", "add", "PROJ-123", "--body", bodySecret, "--yes", "--debug"},
+		{"jira", "comment", "add", "PROJ-123", "--body", bodySecret, "--yes", "--debug", "--json"},
+		{"jira", "comment", "edit", "PROJ-123", "20001", "--body", bodySecret, "--yes", "--debug", "--json"},
+		{"jira", "comment", "delete", "PROJ-123", "20001", "--yes", "--debug", "--json"},
+		{"jira", "issue", "create", "--project", "PROJ", "--type", "Bug", "--summary", "Canary test", "--description", descSecret, "--field", "Environment Type=Staging", "--yes", "--debug", "--json"},
+	}
+	for _, args := range writeInvocations {
+		code, out, errOut := runCLI(t, cfgPath, tmp, "", env, args...)
+		if code != 0 {
+			t.Fatalf("write canary command %v failed (code %d):\nstdout: %s\nstderr: %s", args, code, out, errOut)
+		}
+		for _, secret := range []string{canary, bodySecret, descSecret} {
+			if strings.Contains(out, secret) || strings.Contains(errOut, secret) {
+				t.Fatalf("SECRET %q LEAKED on %v!\nstdout: %s\nstderr: %s", secret, args, out, errOut)
+			}
+		}
+	}
+
+	journalPath := filepath.Join(stateDir, "atlctl", "journal.jsonl")
+	rawJournal, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatalf("read journal %s: %v", journalPath, err)
+	}
+	jText := string(rawJournal)
+	if !strings.Contains(jText, `"jira comment add"`) || !strings.Contains(jText, `"jira issue create"`) {
+		t.Fatalf("journal missing expected commands:\n%s", jText)
+	}
+	for _, secret := range []string{canary, bodySecret, descSecret} {
+		if strings.Contains(jText, secret) {
+			t.Fatalf("SECRET %q LEAKED INTO journal.jsonl!\n%s", secret, jText)
+		}
 	}
 }
