@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -631,5 +632,150 @@ func TestOpenStreamStalledErrorBodyAndRetries(t *testing.T) {
 	code, loc, err := c.HeadOrGetNoRedirect(context.Background(), "/short-retry")
 	if err != nil || code != http.StatusFound || loc != "/pages/viewpage.action?pageId=42" || shortHits.Load() != 2 {
 		t.Fatalf("HeadOrGetNoRedirect retry = code=%d loc=%q err=%v hits=%d", code, loc, err, shortHits.Load())
+	}
+}
+
+func TestIsLoginRedirectTableAndHTTPFlow(t *testing.T) {
+	const origin = "https://wiki.example.com"
+	cases := []struct {
+		name      string
+		target    string
+		wantLogin bool
+	}{
+		// Same-origin ordinary content pages -> NOT login.
+		{"same_origin_display_sso", "https://wiki.example.com/display/SSO/Guide", false},
+		{"same_origin_display_dev_login", "https://wiki.example.com/display/DEV/Login", false},
+		{"same_origin_spaces_saml", "https://wiki.example.com/spaces/SAML/pages/1", false},
+		{"same_origin_projects_sso", "https://wiki.example.com/projects/SSO/issues", false},
+		{"same_origin_query_login", "https://wiki.example.com/x/abc?next=/login", false},
+		{"same_origin_fragment_login_jsp", "https://wiki.example.com/display/DEV/Guide#login.jsp", false},
+
+		// Same-origin Atlassian login/SSO endpoints -> login.
+		{"same_origin_login_jsp", "https://wiki.example.com/login.jsp?os_destination=%2Fbrowse%2FX", true},
+		{"same_origin_login_action", "https://wiki.example.com/confluence/login.action", true},
+		{"same_origin_dologin_action", "https://wiki.example.com/confluence/dologin.action", true},
+		{"same_origin_plugins_samlsso", "https://wiki.example.com/plugins/servlet/samlsso?redirectTo=%2F", true},
+		{"same_origin_plugins_samlconsumer", "https://wiki.example.com/confluence/plugins/servlet/samlconsumer", true},
+		{"same_origin_plugins_oidc", "https://wiki.example.com/plugins/servlet/oidc/auth", true},
+
+		// Cross-origin IdP paths -> login.
+		{"cross_origin_sso_login", "https://idp.example.com/sso/login", true},
+		{"cross_origin_saml", "https://idp.example.com/saml/x", true},
+		{"cross_origin_auth_login", "https://idp.example.com/auth/login", true},
+		{"cross_origin_login_jsp", "https://idp.example.com/login.jsp", true},
+		{"cross_origin_plugins_samlsso", "https://idp.example.com/plugins/servlet/samlsso", true},
+
+		// Cross-origin non-login paths -> NOT login.
+		{"cross_origin_cdn", "https://cdn.example.com/assets/guide.pdf", false},
+		{"cross_origin_login_midsegment", "https://idp.example.com/login/callback", false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u, err := url.Parse(tc.target)
+			if err != nil {
+				t.Fatalf("url.Parse(%q): %v", tc.target, err)
+			}
+			if got := isLoginRedirect(u, origin); got != tc.wantLogin {
+				t.Fatalf("isLoginRedirect(%q, %q) = %v, want %v", tc.target, origin, got, tc.wantLogin)
+			}
+		})
+	}
+
+	// Integration: GET redirects and HeadOrGetNoRedirect short links.
+	idpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer idpSrv.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/redir-sso-guide":
+			http.Redirect(w, r, "/display/SSO/Guide", http.StatusFound)
+		case "/redir-dev-login":
+			http.Redirect(w, r, "/display/DEV/Login", http.StatusFound)
+		case "/redir-saml-space":
+			http.Redirect(w, r, "/spaces/SAML/pages/1", http.StatusFound)
+		case "/redir-projects-sso":
+			http.Redirect(w, r, "/projects/SSO/issues", http.StatusFound)
+		case "/redir-query-login":
+			http.Redirect(w, r, "/x/abc?next=/login", http.StatusFound)
+		case "/redir-login-jsp":
+			http.Redirect(w, r, "/login.jsp?os_destination=%2Fbrowse%2FX", http.StatusFound)
+		case "/redir-login-action":
+			http.Redirect(w, r, "/confluence/login.action", http.StatusFound)
+		case "/redir-samlsso":
+			http.Redirect(w, r, "/plugins/servlet/samlsso?redirectTo=%2F", http.StatusFound)
+		case "/redir-idp-sso":
+			http.Redirect(w, r, idpSrv.URL+"/sso/login", http.StatusFound)
+		case "/redir-idp-saml":
+			http.Redirect(w, r, idpSrv.URL+"/saml/x", http.StatusFound)
+		case "/redir-idp-auth-login":
+			http.Redirect(w, r, idpSrv.URL+"/auth/login", http.StatusFound)
+		case "/x/short-content":
+			w.Header().Set("Location", "/display/SSO/Guide")
+			w.WriteHeader(http.StatusFound)
+		case "/x/short-login-page":
+			w.Header().Set("Location", "/display/DEV/Login")
+			w.WriteHeader(http.StatusFound)
+		case "/x/short-rel-login-jsp":
+			w.Header().Set("Location", "/login.jsp")
+			w.WriteHeader(http.StatusFound)
+		case "/post-rel-login":
+			w.Header().Set("Location", "/login.jsp")
+			w.WriteHeader(http.StatusFound)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"path":"` + r.URL.Path + `"}`))
+		}
+	}))
+	defer srv.Close()
+
+	c, err := New(Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	c.sleep = func(context.Context, time.Duration) error { return nil }
+	ctx := context.Background()
+
+	// Unparseable Location is not treated as a login redirect; relative /login.jsp resolves and is detected.
+	baseReqURL, _ := url.Parse(srv.URL + "/x/abc")
+	if c.isLoginLocation(baseReqURL, "://unparseable") {
+		t.Fatalf("unparseable Location must not be classified as login redirect")
+	}
+	if !c.isLoginLocation(baseReqURL, "/login.jsp") {
+		t.Fatalf("relative Location /login.jsp must resolve and be detected as login redirect")
+	}
+
+	// Same-origin content redirects are followed cleanly.
+	for _, p := range []string{"/redir-sso-guide", "/redir-dev-login", "/redir-saml-space", "/redir-projects-sso", "/redir-query-login"} {
+		var dst map[string]string
+		if _, err := c.GetJSON(ctx, p, &dst); err != nil {
+			t.Fatalf("GET %s should follow redirect, got err=%v", p, err)
+		}
+	}
+
+	// Same-origin login endpoints and cross-origin IdP paths return ExitPermission (5).
+	for _, p := range []string{"/redir-login-jsp", "/redir-login-action", "/redir-samlsso", "/redir-idp-sso", "/redir-idp-saml", "/redir-idp-auth-login"} {
+		var dst map[string]string
+		if _, err := c.GetJSON(ctx, p, &dst); output.ExitCodeOf(err) != output.ExitPermission {
+			t.Fatalf("GET %s exit = %d (err=%v), want ExitPermission (5)", p, output.ExitCodeOf(err), err)
+		}
+	}
+
+	// Short links via HeadOrGetNoRedirect.
+	if status, loc, err := c.HeadOrGetNoRedirect(ctx, "/x/short-content"); err != nil || status != http.StatusFound || loc != "/display/SSO/Guide" {
+		t.Fatalf("short-content = status=%d loc=%q err=%v", status, loc, err)
+	}
+	if status, loc, err := c.HeadOrGetNoRedirect(ctx, "/x/short-login-page"); err != nil || status != http.StatusFound || loc != "/display/DEV/Login" {
+		t.Fatalf("short-login-page = status=%d loc=%q err=%v", status, loc, err)
+	}
+	if _, _, err := c.HeadOrGetNoRedirect(ctx, "/x/short-rel-login-jsp"); output.ExitCodeOf(err) != output.ExitPermission {
+		t.Fatalf("relative Location /login.jsp on short link exit = %d (err=%v), want 5", output.ExitCodeOf(err), err)
+	}
+
+	// Non-GET relative Location: /login.jsp resolves and is detected.
+	if _, err := c.PostJSON(ctx, "/post-rel-login", map[string]string{"a": "b"}, nil); output.ExitCodeOf(err) != output.ExitPermission {
+		t.Fatalf("POST relative Location /login.jsp exit = %d (err=%v), want 5", output.ExitCodeOf(err), err)
 	}
 }

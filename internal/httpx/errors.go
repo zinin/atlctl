@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/zinin/atlctl/internal/config"
 	"github.com/zinin/atlctl/internal/output"
 )
 
@@ -24,17 +25,56 @@ type jiraErrorBody struct {
 	Message       string            `json:"message"`
 }
 
-func isLoginPath(p string) bool {
-	low := strings.ToLower(p)
-	for _, marker := range []string{"/login.jsp", "/login.action", "/dologin.action", "/sso/", "/saml/", "/login"} {
-		if low == marker || strings.HasPrefix(low, marker) || strings.Contains(low, marker) {
-			if marker == "/login" && low != "/login" && !strings.HasSuffix(low, "/login") && !strings.Contains(low, "/login?") {
-				continue
+func isLoginRedirect(target *url.URL, instanceOrigin string) bool {
+	if target == nil {
+		return false
+	}
+	rawSegs := strings.Split(strings.ToLower(target.Path), "/")
+	segs := make([]string, 0, len(rawSegs))
+	for _, s := range rawSegs {
+		if s != "" {
+			segs = append(segs, s)
+		}
+	}
+	if len(segs) == 0 {
+		return false
+	}
+	last := segs[len(segs)-1]
+	switch last {
+	case "login.jsp", "login.action", "dologin.action":
+		return true
+	}
+	for i := 0; i+2 < len(segs); i++ {
+		if segs[i] == "plugins" && segs[i+1] == "servlet" {
+			switch segs[i+2] {
+			case "samlsso", "samlconsumer", "oidc":
+				return true
 			}
+		}
+	}
+	if !config.SameOrigin(target.String(), instanceOrigin) {
+		if last == "login" {
 			return true
+		}
+		for _, seg := range segs {
+			if seg == "sso" || seg == "saml" {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+func (c *Client) isLoginLocation(reqURL *url.URL, rawLocation string) bool {
+	rawLocation = strings.TrimSpace(rawLocation)
+	if rawLocation == "" || reqURL == nil {
+		return false
+	}
+	ref, err := url.Parse(rawLocation)
+	if err != nil {
+		return false
+	}
+	return isLoginRedirect(reqURL.ResolveReference(ref), c.origin)
 }
 
 func isHTMLContentType(ct string) bool {

@@ -214,7 +214,11 @@ func (c *Client) PostMultipart(ctx context.Context, relPath string, files []Mult
 		return 0, c.wrapTransportError(err, fullURL)
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		if loc := resp.Header.Get("Location"); isLoginPath(loc) {
+		reqURL := req.URL
+		if resp.Request != nil && resp.Request.URL != nil {
+			reqURL = resp.Request.URL
+		}
+		if loc := resp.Header.Get("Location"); c.isLoginLocation(reqURL, loc) {
 			_ = resp.Body.Close()
 			c.logDebug(http.MethodPost, fullURL, resp.StatusCode, dur, 0)
 			return 0, c.loginError()

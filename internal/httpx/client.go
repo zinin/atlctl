@@ -169,7 +169,7 @@ func (c *Client) BaseURL() string {
 }
 
 func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
-	if isLoginPath(req.URL.Path) {
+	if isLoginRedirect(req.URL, c.origin) {
 		return errLoginRedirect
 	}
 	if len(via) >= maxRedirects {
@@ -436,7 +436,11 @@ func (c *Client) doWithRetries(ctx context.Context, method, relOrAbsURL string, 
 
 		// Detect non-GET login redirect returned via ErrUseLastResponse.
 		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-			if loc := resp.Header.Get("Location"); isLoginPath(loc) {
+			reqURL := req.URL
+			if resp.Request != nil && resp.Request.URL != nil {
+				reqURL = resp.Request.URL
+			}
+			if loc := resp.Header.Get("Location"); c.isLoginLocation(reqURL, loc) {
 				_ = resp.Body.Close()
 				c.logDebug(method, fullURL, resp.StatusCode, dur, 0)
 				return responseMeta{}, nil, c.loginError()
@@ -634,7 +638,13 @@ func (c *Client) HeadOrGetNoRedirect(ctx context.Context, rawURL string) (int, s
 	c.logDebug(http.MethodGet, fullURL, resp.StatusCode, dur, 0)
 
 	loc := resp.Header.Get("Location")
-	if loc != "" && isLoginPath(loc) {
+	var reqURL *url.URL
+	if resp.Request != nil && resp.Request.URL != nil {
+		reqURL = resp.Request.URL
+	} else {
+		reqURL, _ = url.Parse(fullURL)
+	}
+	if loc != "" && c.isLoginLocation(reqURL, loc) {
 		return resp.StatusCode, "", c.loginError()
 	}
 	if resp.StatusCode >= 400 {
