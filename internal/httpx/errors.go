@@ -1,0 +1,175 @@
+package httpx
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/zinin/atlctl/internal/output"
+)
+
+var errLoginRedirect = errors.New("redirected to login page")
+
+type jiraErrorBody struct {
+	ErrorMessages []string          `json:"errorMessages"`
+	Errors        map[string]string `json:"errors"`
+	Message       string            `json:"message"`
+}
+
+func isLoginPath(p string) bool {
+	low := strings.ToLower(p)
+	for _, marker := range []string{"/login.jsp", "/login.action", "/dologin.action", "/sso/", "/saml/", "/login"} {
+		if low == marker || strings.HasPrefix(low, marker) || strings.Contains(low, marker) {
+			if marker == "/login" && !(low == "/login" || strings.HasSuffix(low, "/login") || strings.Contains(low, "/login?")) {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func isHTMLContentType(ct string) bool {
+	ct = strings.ToLower(strings.TrimSpace(ct))
+	return strings.HasPrefix(ct, "text/html") || strings.Contains(ct, "application/xhtml+xml")
+}
+
+func loginError() *output.CLIError {
+	return output.NewError(
+		output.ExitPermission,
+		"auth_login_redirect",
+		"authentication failed (redirected to login page)",
+		"verify your token or ask the user to run: atlctl auth login <url>",
+	)
+}
+
+func safeURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "<unparseable URL>"
+	}
+	return u.Scheme + "://" + u.Host + u.Path
+}
+
+func extractServerError(body []byte) string {
+	if len(body) == 0 {
+		return ""
+	}
+	var parsed jiraErrorBody
+	if err := json.Unmarshal(body, &parsed); err == nil {
+		var parts []string
+		for _, m := range parsed.ErrorMessages {
+			if s := strings.TrimSpace(m); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		for k, v := range parsed.Errors {
+			if s := strings.TrimSpace(v); s != "" {
+				parts = append(parts, fmt.Sprintf("%s: %s", k, s))
+			}
+		}
+		if len(parts) == 0 && strings.TrimSpace(parsed.Message) != "" {
+			parts = append(parts, strings.TrimSpace(parsed.Message))
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, "; ")
+		}
+	}
+	text := strings.TrimSpace(string(body))
+	if len(text) > 300 {
+		text = text[:300] + "…"
+	}
+	return text
+}
+
+func mapHTTPStatusError(status int, origin string, body []byte, contentType string) error {
+	if isHTMLContentType(contentType) && (status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusOK) {
+		return loginError()
+	}
+	detail := extractServerError(body)
+	switch status {
+	case http.StatusBadRequest:
+		msg := "bad request (HTTP 400)"
+		if detail != "" {
+			msg = fmt.Sprintf("HTTP 400: %s", detail)
+		}
+		return output.NewError(output.ExitError, "bad_request", msg, "")
+	case http.StatusUnauthorized:
+		return output.NewError(
+			output.ExitPermission,
+			"unauthorized",
+			fmt.Sprintf("token rejected for %s (HTTP 401)", origin),
+			fmt.Sprintf("ask the user to run: atlctl auth login %s", origin),
+		)
+	case http.StatusForbidden:
+		msg := "permission denied (HTTP 403)"
+		if detail != "" {
+			msg = fmt.Sprintf("permission denied (HTTP 403): %s", detail)
+		}
+		return output.NewError(output.ExitPermission, "forbidden", msg, "")
+	case http.StatusNotFound:
+		msg := "resource not found (HTTP 404)"
+		if detail != "" {
+			msg = fmt.Sprintf("not found (HTTP 404): %s", detail)
+		}
+		return output.NewError(output.ExitNotFound, "not_found", msg, "verify the target; do not retry another profile automatically")
+	case http.StatusConflict:
+		msg := "conflict (HTTP 409)"
+		if detail != "" {
+			msg = fmt.Sprintf("conflict (HTTP 409): %s", detail)
+		}
+		return output.NewError(output.ExitConflict, "conflict", msg, "re-read the resource and retry")
+	case http.StatusRequestEntityTooLarge:
+		return output.NewError(output.ExitError, "too_large", "request payload too large (HTTP 413)", "")
+	case http.StatusTooManyRequests:
+		return output.NewError(output.ExitNetwork, "rate_limited", "server rate limited requests (HTTP 429)", "check network/VPN and retry later")
+	default:
+		if status >= 500 {
+			msg := fmt.Sprintf("server error (HTTP %d)", status)
+			if detail != "" && !isHTMLContentType(contentType) {
+				msg = fmt.Sprintf("server error (HTTP %d): %s", status, detail)
+			}
+			return output.NewError(output.ExitNetwork, "server_error", msg, "check network/VPN or server health")
+		}
+		msg := fmt.Sprintf("unexpected HTTP %d", status)
+		if detail != "" && !isHTMLContentType(contentType) {
+			msg = fmt.Sprintf("HTTP %d: %s", status, detail)
+		}
+		return output.NewError(output.ExitError, "http_error", msg, "")
+	}
+}
+
+func wrapTransportError(err error, targetURL string) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, errLoginRedirect) {
+		return loginError()
+	}
+	var ce *output.CLIError
+	if errors.As(err, &ce) {
+		return ce
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return output.NewError(output.ExitNetwork, "timeout",
+			fmt.Sprintf("request timed out for %s", safeURL(targetURL)),
+			"check network/VPN or increase --timeout")
+	}
+	// Strip url.Error raw URL so query strings or userinfo can never leak.
+	var ue *url.Error
+	cause := err
+	if errors.As(err, &ue) && ue.Err != nil {
+		cause = ue.Err
+	}
+	return output.WrapError(
+		output.ExitNetwork,
+		"network_error",
+		fmt.Sprintf("request to %s failed: %v", safeURL(targetURL), cause),
+		"check network/VPN, DNS, or TLS settings",
+		cause,
+	)
+}
