@@ -1,0 +1,160 @@
+package output
+
+import (
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// FormatHeader renders the standard first line "[<profile> · <displayHost>]" (§9.1).
+func FormatHeader(profile, displayHost string) string {
+	if profile == "" {
+		return fmt.Sprintf("[%s]", displayHost)
+	}
+	return fmt.Sprintf("[%s · %s]", profile, displayHost)
+}
+
+var timeLayouts = []string{
+	time.RFC3339Nano,
+	time.RFC3339,
+	"2006-01-02T15:04:05.000-0700",
+	"2006-01-02T15:04:05-0700",
+	"2006-01-02T15:04:05.999999999-0700",
+	"2006-01-02 15:04:05-0700",
+	"2006-01-02",
+}
+
+// FormatTime formats a server timestamp as "YYYY-MM-DD HH:MM±HH:MM" (§9.1).
+func FormatTime(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "—"
+	}
+	for _, layout := range timeLayouts {
+		if t, err := time.Parse(layout, raw); err == nil {
+			if layout == "2006-01-02" {
+				return raw
+			}
+			_, offset := t.Zone()
+			sign := "+"
+			if offset < 0 {
+				sign = "-"
+				offset = -offset
+			}
+			h := offset / 3600
+			m := (offset % 3600) / 60
+			return fmt.Sprintf("%s%s%02d:%02d", t.Format("2006-01-02 15:04"), sign, h, m)
+		}
+	}
+	return raw
+}
+
+// FormatUser renders "Display Name (username)" (§9.1).
+func FormatUser(displayName, username string) string {
+	displayName = strings.TrimSpace(displayName)
+	username = strings.TrimSpace(username)
+	switch {
+	case displayName != "" && username != "":
+		return fmt.Sprintf("%s (%s)", displayName, username)
+	case displayName != "":
+		return displayName
+	case username != "":
+		return username
+	default:
+		return "—"
+	}
+}
+
+// FormatBytes formats a byte size cleanly for human-readable tables.
+func FormatBytes(n int64) string {
+	if n < 0 {
+		n = 0
+	}
+	const (
+		kb = 1024.0
+		mb = kb * 1024
+		gb = mb * 1024
+	)
+	switch {
+	case float64(n) >= gb:
+		return fmt.Sprintf("%.1f GB", float64(n)/gb)
+	case float64(n) >= mb:
+		return fmt.Sprintf("%.1f MB", float64(n)/mb)
+	case float64(n) >= kb:
+		return fmt.Sprintf("%.1f KB", float64(n)/kb)
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}
+
+// Truncate shortens s to at most maxRunes runes, appending "…" when truncated.
+func Truncate(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	if maxRunes == 1 {
+		return "…"
+	}
+	runes := []rune(s)
+	return string(runes[:maxRunes-1]) + "…"
+}
+
+// Table renders plain-text aligned columns without borders or ANSI colors.
+type Table struct {
+	Headers []string
+	Rows    [][]string
+}
+
+// Render returns the aligned table with indent prepended to every line.
+func (t Table) Render(indent string) string {
+	cols := len(t.Headers)
+	for _, r := range t.Rows {
+		if len(r) > cols {
+			cols = len(r)
+		}
+	}
+	if cols == 0 {
+		return ""
+	}
+	widths := make([]int, cols)
+	for i, h := range t.Headers {
+		if w := utf8.RuneCountInString(h); w > widths[i] {
+			widths[i] = w
+		}
+	}
+	for _, r := range t.Rows {
+		for i, cell := range r {
+			if w := utf8.RuneCountInString(cell); w > widths[i] {
+				widths[i] = w
+			}
+		}
+	}
+
+	var b strings.Builder
+	writeRow := func(cells []string) {
+		b.WriteString(indent)
+		for i := 0; i < cols; i++ {
+			cell := ""
+			if i < len(cells) {
+				cell = cells[i]
+			}
+			b.WriteString(cell)
+			if i < cols-1 {
+				pad := widths[i] - utf8.RuneCountInString(cell) + 2
+				for j := 0; j < pad; j++ {
+					b.WriteByte(' ')
+				}
+			}
+		}
+		b.WriteByte('\n')
+	}
+
+	if len(t.Headers) > 0 {
+		writeRow(t.Headers)
+	}
+	for _, r := range t.Rows {
+		writeRow(r)
+	}
+	return b.String()
+}

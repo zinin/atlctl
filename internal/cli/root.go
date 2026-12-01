@@ -1,13 +1,14 @@
 package cli
 
 import (
-	"fmt"
 	"io"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/zinin/atlctl/internal/output"
 )
 
 // Runtime encapsulates I/O and environment dependencies for CLI commands.
@@ -86,6 +87,9 @@ func NewRootCmd(rt *Runtime) *cobra.Command {
 	root.SetIn(rt.In)
 	root.SetOut(rt.Out)
 	root.SetErr(rt.Err)
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return output.WrapError(output.ExitUsage, "invalid_flags", err.Error(), "run with --help to see valid flags", err)
+	})
 
 	pf := root.PersistentFlags()
 	pf.StringVar(&a.flags.Profile, "profile", "", "Explicit profile name (overrides ATLCTL_PROFILE)")
@@ -101,14 +105,33 @@ func NewRootCmd(rt *Runtime) *cobra.Command {
 	return root
 }
 
+func (a *app) writer() *output.Writer {
+	return &output.Writer{
+		Out:  a.rt.Out,
+		Err:  a.rt.Err,
+		JSON: a.flags.JSON,
+	}
+}
+
 // Execute runs atlctl with args and returns the process exit code.
 func Execute(args []string) int {
 	rt := DefaultRuntime()
+	return ExecuteWithRuntime(rt, args)
+}
+
+// ExecuteWithRuntime runs atlctl with a custom Runtime and returns the exit code.
+func ExecuteWithRuntime(rt *Runtime, args []string) int {
+	if rt == nil {
+		rt = DefaultRuntime()
+	}
 	cmd := NewRootCmd(rt)
 	cmd.SetArgs(args)
-	if err := cmd.Execute(); err != nil {
-		_, _ = fmt.Fprintf(rt.Err, "error: %s\n", err)
-		return 1
+	err := cmd.Execute()
+	if err == nil {
+		return output.ExitOK
 	}
-	return 0
+	jsonFlag, _ := cmd.PersistentFlags().GetBool("json")
+	w := &output.Writer{Out: rt.Out, Err: rt.Err, JSON: jsonFlag}
+	w.WriteError(err)
+	return output.ExitCodeOf(err)
 }
