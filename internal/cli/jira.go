@@ -26,14 +26,58 @@ func newJiraCmd(a *app) *cobra.Command {
 	issueCmd := &cobra.Command{
 		Use:   "issue",
 		Short: "Work with Jira issues",
-		Long:  "Read Jira Data Center issues including metadata, custom fields, links, attachments, and comments.",
+		Long:  "Read and transition Jira Data Center issues including metadata, custom fields, links, attachments, and comments.",
 	}
-	issueCmd.AddCommand(newJiraIssueGetCmd(a))
+	issueCmd.AddCommand(
+		newJiraIssueGetCmd(a),
+		newJiraIssueTransitionsCmd(a),
+	)
+
+	commentCmd := &cobra.Command{
+		Use:   "comment",
+		Short: "Read and manage Jira issue comments",
+		Long:  "Fetch, add, edit, or delete comments on Jira Data Center issues.",
+	}
+	commentCmd.AddCommand(newJiraCommentGetCmd(a))
+
+	projectCmd := &cobra.Command{
+		Use:   "project",
+		Short: "Inspect Jira project metadata and components",
+		Long:  "Inspect Jira project issue types, create fields, and components.",
+	}
+	projectCmd.AddCommand(
+		newJiraProjectMetaCmd(a),
+		newJiraProjectComponentsCmd(a),
+	)
+
+	fieldCmd := &cobra.Command{
+		Use:   "field",
+		Short: "Search Jira fields and inspect allowed values",
+		Long:  "Search Jira fields by name or ID and inspect allowed values for create/edit operations.",
+	}
+	fieldCmd.AddCommand(
+		newJiraFieldSearchCmd(a),
+		newJiraFieldOptionsCmd(a),
+	)
+
+	linkCmd := &cobra.Command{
+		Use:   "link",
+		Short: "Inspect Jira link types and link issues",
+		Long:  "List configured Jira issue link types and create links between issues.",
+	}
+	linkCmd.AddCommand(newJiraLinkTypesCmd(a))
+
+	userCmd := &cobra.Command{
+		Use:   "user",
+		Short: "Search Jira Data Center users",
+		Long:  "Search Jira Data Center users by username or display name, globally or assignable to a project/issue.",
+	}
+	userCmd.AddCommand(newJiraUserSearchCmd(a))
 
 	attachCmd := &cobra.Command{
 		Use:   "attachment",
-		Short: "List and download Jira issue attachments",
-		Long:  "Inspect attachment metadata or stream attachments directly to disk without printing binary contents to stdout.",
+		Short: "List, download, upload, and delete Jira issue attachments",
+		Long:  "Inspect attachment metadata, stream attachments to disk, or upload and delete attachments.",
 	}
 	attachCmd.AddCommand(
 		newJiraAttachmentListCmd(a),
@@ -42,6 +86,11 @@ func newJiraCmd(a *app) *cobra.Command {
 
 	cmd.AddCommand(
 		issueCmd,
+		commentCmd,
+		projectCmd,
+		fieldCmd,
+		linkCmd,
+		userCmd,
 		newJiraSearchCmd(a),
 		attachCmd,
 	)
