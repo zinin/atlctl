@@ -647,6 +647,18 @@ func (u *rawUser) toUser() *User {
 	}
 }
 
+type rawExpandedCollection struct {
+	Size  int `json:"size"`
+	Limit int `json:"limit"`
+	Links struct {
+		Next string `json:"next"`
+	} `json:"_links"`
+}
+
+func (rc rawExpandedCollection) isPartial() bool {
+	return strings.TrimSpace(rc.Links.Next) != "" || (rc.Limit > 0 && rc.Size >= rc.Limit)
+}
+
 type rawContent struct {
 	ID     string `json:"id"`
 	Type   string `json:"type"`
@@ -679,12 +691,8 @@ type rawContent struct {
 		} `json:"labels"`
 	} `json:"metadata"`
 	Children struct {
-		Page struct {
-			Size int `json:"size"`
-		} `json:"page"`
-		Attachment struct {
-			Size int `json:"size"`
-		} `json:"attachment"`
+		Page       rawExpandedCollection `json:"page"`
+		Attachment rawExpandedCollection `json:"attachment"`
 	} `json:"children"`
 	Body struct {
 		Storage struct {
@@ -736,12 +744,14 @@ func (c *Client) parsePage(raw *rawContent) *Page {
 			When: normalizeRFC3339(raw.History.CreatedDate),
 			By:   raw.History.CreatedBy.toUser(),
 		},
-		Ancestors:        ancestors,
-		Parent:           parent,
-		Labels:           labels,
-		ChildrenCount:    raw.Children.Page.Size,
-		AttachmentsCount: raw.Children.Attachment.Size,
-		StorageBody:      raw.Body.Storage.Value,
+		Ancestors:               ancestors,
+		Parent:                  parent,
+		Labels:                  labels,
+		ChildrenCount:           raw.Children.Page.Size,
+		ChildrenCountPartial:    raw.Children.Page.isPartial(),
+		AttachmentsCount:        raw.Children.Attachment.Size,
+		AttachmentsCountPartial: raw.Children.Attachment.isPartial(),
+		StorageBody:             raw.Body.Storage.Value,
 	}
 }
 

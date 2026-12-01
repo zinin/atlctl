@@ -224,26 +224,32 @@ func newWikiPageGetCmd(a *app) *cobra.Command {
 			if w.JSON {
 				var labelsVal any = page.Labels
 				var childrenVal any = page.ChildrenCount
+				var childrenPartialVal any = page.ChildrenCountPartial
 				var attachmentsVal any = page.AttachmentsCount
+				var attachmentsPartialVal any = page.AttachmentsCountPartial
 				if versionFlag > 0 {
 					labelsVal = nil
 					childrenVal = nil
+					childrenPartialVal = nil
 					attachmentsVal = nil
+					attachmentsPartialVal = nil
 				}
 				data := map[string]any{
-					"id":                page.ID,
-					"title":             page.Title,
-					"status":            page.Status,
-					"url":               page.URL,
-					"space":             page.Space,
-					"version":           page.Version,
-					"created":           page.Created,
-					"ancestors":         page.Ancestors,
-					"parent":            page.Parent,
-					"labels":            labelsVal,
-					"children_count":    childrenVal,
-					"attachments_count": attachmentsVal,
-					"body":              bodyObj,
+					"id":                        page.ID,
+					"title":                     page.Title,
+					"status":                    page.Status,
+					"url":                       page.URL,
+					"space":                     page.Space,
+					"version":                   page.Version,
+					"created":                   page.Created,
+					"ancestors":                 page.Ancestors,
+					"parent":                    page.Parent,
+					"labels":                    labelsVal,
+					"children_count":            childrenVal,
+					"children_count_partial":    childrenPartialVal,
+					"attachments_count":         attachmentsVal,
+					"attachments_count_partial": attachmentsPartialVal,
+					"body":                      bodyObj,
 				}
 				return w.WriteJSON(res.ProfileName, res.InstanceURL, data)
 			}
@@ -273,8 +279,16 @@ func newWikiPageGetCmd(a *app) *cobra.Command {
 				if len(page.Labels) > 0 {
 					labelStr = strings.Join(page.Labels, ", ")
 				}
-				fmt.Fprintf(&b, "Labels: %s | Children: %d | Attachments: %d\n",
-					labelStr, page.ChildrenCount, page.AttachmentsCount)
+				childrenStr := fmt.Sprintf("%d", page.ChildrenCount)
+				if page.ChildrenCountPartial {
+					childrenStr += "+"
+				}
+				attachmentsStr := fmt.Sprintf("%d", page.AttachmentsCount)
+				if page.AttachmentsCountPartial {
+					attachmentsStr += "+"
+				}
+				fmt.Fprintf(&b, "Labels: %s | Children: %s | Attachments: %s\n",
+					labelStr, childrenStr, attachmentsStr)
 			}
 			fmt.Fprintf(&b, "URL: %s\n", page.URL)
 

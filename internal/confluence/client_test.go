@@ -324,3 +324,42 @@ func TestGetCommentsReturnsSpaceKeyAndPreservesEmptyJSONFields(t *testing.T) {
 		t.Errorf("User JSON missing key 'user_key': %s", string(ub))
 	}
 }
+
+func TestGetPagePartialChildrenAndAttachmentCounts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/rest/api/content/10":
+			// size == limit -> partial; _links.next -> partial
+			_, _ = w.Write([]byte(`{"id":"10","title":"Big","status":"current","space":{"key":"DEV"},"version":{"number":1},"children":{"page":{"size":25,"limit":25},"attachment":{"size":10,"limit":25,"_links":{"next":"/rest/api/content/10/child/attachment?start=10"}}}}`))
+		case "/rest/api/content/11":
+			// size < limit and no _links.next -> exact (not partial)
+			_, _ = w.Write([]byte(`{"id":"11","title":"Small","status":"current","space":{"key":"DEV"},"version":{"number":1},"children":{"page":{"size":3,"limit":25},"attachment":{"size":2,"limit":25}}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	c := New(hc)
+	ctx := context.Background()
+
+	big, _, err := c.GetPageByID(ctx, "10", 0)
+	if err != nil {
+		t.Fatalf("GetPageByID(10): %v", err)
+	}
+	if big.ChildrenCount != 25 || !big.ChildrenCountPartial || big.AttachmentsCount != 10 || !big.AttachmentsCountPartial {
+		t.Fatalf("expected partial counts on big page, got children=%d(%v) att=%d(%v)",
+			big.ChildrenCount, big.ChildrenCountPartial, big.AttachmentsCount, big.AttachmentsCountPartial)
+	}
+
+	small, _, err := c.GetPageByID(ctx, "11", 0)
+	if err != nil {
+		t.Fatalf("GetPageByID(11): %v", err)
+	}
+	if small.ChildrenCount != 3 || small.ChildrenCountPartial || small.AttachmentsCount != 2 || small.AttachmentsCountPartial {
+		t.Fatalf("expected exact counts on small page, got children=%d(%v) att=%d(%v)",
+			small.ChildrenCount, small.ChildrenCountPartial, small.AttachmentsCount, small.AttachmentsCountPartial)
+	}
+}

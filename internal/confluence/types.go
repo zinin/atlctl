@@ -45,19 +45,21 @@ type Ancestor struct {
 
 // Page represents a Confluence page (§9.4).
 type Page struct {
-	ID               string     `json:"id"`
-	Title            string     `json:"title"`
-	Status           string     `json:"status"`
-	URL              string     `json:"url"`
-	Space            Space      `json:"space"`
-	Version          Version    `json:"version"`
-	Created          Created    `json:"created"`
-	Ancestors        []Ancestor `json:"ancestors"`
-	Parent           *Ancestor  `json:"parent"`
-	Labels           []string   `json:"labels"`
-	ChildrenCount    int        `json:"children_count"`
-	AttachmentsCount int        `json:"attachments_count"`
-	StorageBody      string     `json:"-"`
+	ID                      string     `json:"id"`
+	Title                   string     `json:"title"`
+	Status                  string     `json:"status"`
+	URL                     string     `json:"url"`
+	Space                   Space      `json:"space"`
+	Version                 Version    `json:"version"`
+	Created                 Created    `json:"created"`
+	Ancestors               []Ancestor `json:"ancestors"`
+	Parent                  *Ancestor  `json:"parent"`
+	Labels                  []string   `json:"labels"`
+	ChildrenCount           int        `json:"children_count"`
+	ChildrenCountPartial    bool       `json:"children_count_partial"`
+	AttachmentsCount        int        `json:"attachments_count"`
+	AttachmentsCountPartial bool       `json:"attachments_count_partial"`
+	StorageBody             string     `json:"-"`
 }
 
 // SearchItem represents one Confluence CQL search hit (§9.4).

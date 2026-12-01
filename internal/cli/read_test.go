@@ -392,7 +392,7 @@ func TestWikiVersionCommentsMentionsAndChildrenTruncation(t *testing.T) {
 		t.Fatalf("unmarshal historic json: %v", err)
 	}
 	pdata := pageEnv["data"].(map[string]any)
-	for _, k := range []string{"labels", "children_count", "attachments_count"} {
+	for _, k := range []string{"labels", "children_count", "children_count_partial", "attachments_count", "attachments_count_partial"} {
 		if v, exists := pdata[k]; !exists || v != nil {
 			t.Fatalf("historic JSON %s = %#v (exists=%v), want null", k, v, exists)
 		}
@@ -524,5 +524,49 @@ func TestJiraIssueGetRemoteLinksErrorWarningAndJSON(t *testing.T) {
 	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil, "jira", "issue", "get", "PROJ-123", "--comments", "0", "-o", outFile)
 	if code != 0 || !strings.Contains(errOut, "warning: could not fetch remote links for PROJ-123:") {
 		t.Fatalf("text -o mode warning check failed: code=%d err=%q", code, errOut)
+	}
+}
+
+func TestWikiPageGetPartialCountsTextAndJSON(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/rest/api/content/555" {
+			_, _ = w.Write([]byte(`{"id":"555","title":"Many Children","status":"current","space":{"key":"DEV"},"version":{"number":1,"when":"2026-11-30T10:00:00+03:00"},"history":{"createdDate":"2026-11-01T10:00:00+03:00"},"children":{"page":{"size":25,"limit":25},"attachment":{"size":2,"limit":25}},"body":{"storage":{"value":"<p>hi</p>"}}}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "partial.yaml")
+	cfg := config.Empty(cfgPath)
+	cfg.DefaultProfile = "p"
+	cfg.Profiles["p"] = config.Profile{Confluence: srv.URL}
+	cfg.ProfileOrder = []string{"p"}
+	cfg.Instances[srv.URL] = config.Instance{Token: config.NewSecret("tok")}
+	cfg.InstanceOrder = []string{srv.URL}
+	_ = cfg.Save()
+
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", nil, "wiki", "page", "get", "555")
+	if code != 0 {
+		t.Fatalf("wiki page get text failed: code=%d err=%q", code, errOut)
+	}
+	if !strings.Contains(out, "Children: 25+ | Attachments: 2\n") {
+		t.Fatalf("expected 'Children: 25+ | Attachments: 2' in text output:\n%s", out)
+	}
+
+	code, jsonOut, errOut := runCLI(t, cfgPath, tmp, "", nil, "wiki", "page", "get", "555", "--json")
+	if code != 0 {
+		t.Fatalf("wiki page get --json failed: code=%d err=%q", code, errOut)
+	}
+	var env map[string]any
+	if err := json.Unmarshal([]byte(jsonOut), &env); err != nil {
+		t.Fatalf("unmarshal json: %v\n%s", err, jsonOut)
+	}
+	data := env["data"].(map[string]any)
+	if data["children_count"] != float64(25) || data["children_count_partial"] != true ||
+		data["attachments_count"] != float64(2) || data["attachments_count_partial"] != false {
+		t.Fatalf("unexpected partial count JSON fields: %+v", data)
 	}
 }
