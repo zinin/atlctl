@@ -1,0 +1,212 @@
+package config
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/zinin/atlctl/internal/output"
+)
+
+func TestSecretNeverLeaksInFormattingOrJSON(t *testing.T) {
+	raw := "pat-super-secret-canary-12345"
+	s := NewSecret(raw)
+	if s.Value() != raw {
+		t.Fatalf("Value() mismatch")
+	}
+	if s.IsEmpty() {
+		t.Fatalf("expected non-empty secret")
+	}
+	formatted := fmt.Sprintf("%s | %v | %#v", s, s, s)
+	if strings.Contains(formatted, raw) {
+		t.Fatalf("Secret leaked into fmt formatting: %q", formatted)
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	if strings.Contains(string(b), raw) {
+		t.Fatalf("Secret leaked into JSON: %s", string(b))
+	}
+	tb, err := s.MarshalText()
+	if err != nil {
+		t.Fatalf("MarshalText: %v", err)
+	}
+	if strings.Contains(string(tb), raw) {
+		t.Fatalf("Secret leaked into MarshalText: %s", string(tb))
+	}
+}
+
+func TestLoadValidateAndSavePreservesComments(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	initial := `# top comment about atlctl
+version: 1
+default_profile: personal
+profiles:
+  # personal setup
+  personal:
+    description: "Personal instances"
+    jira: https://jira.example.com/
+    confluence: https://wiki.example.com
+    paths:
+      - ~/src/home-lab
+instances:
+  https://jira.example.com:
+    token: "secret-one"
+  https://wiki.example.com:
+    token: "secret-two"
+    read_only: true
+`
+	if err := os.WriteFile(path, []byte(initial), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.DefaultProfile != "personal" {
+		t.Fatalf("DefaultProfile = %q", cfg.DefaultProfile)
+	}
+	if got := cfg.Profiles["personal"].Jira; got != "https://jira.example.com" {
+		t.Fatalf("normalized jira = %q", got)
+	}
+	if !cfg.Instances["https://wiki.example.com"].ReadOnly {
+		t.Fatalf("expected read_only true")
+	}
+
+	// Mutate via TokenStore and add a profile, then Save and check comments + perms.
+	store := &ConfigTokenStore{Cfg: cfg}
+	if err := store.Set("https://jira.work.example.com/", NewSecret("secret-work")); err != nil {
+		t.Fatalf("store.Set: %v", err)
+	}
+	cfg.Profiles["work"] = Profile{
+		Description: "Work A",
+		Jira:        "https://jira.work.example.com",
+	}
+	cfg.ProfileOrder = append(cfg.ProfileOrder, "work")
+	if err := cfg.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read saved: %v", err)
+	}
+	if !strings.Contains(string(raw), "# top comment about atlctl") || !strings.Contains(string(raw), "# personal setup") {
+		t.Fatalf("comments were lost:\n%s", string(raw))
+	}
+	if runtime.GOOS != "windows" {
+		fi, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat: %v", err)
+		}
+		if fi.Mode().Perm()&0o077 != 0 {
+			t.Fatalf("saved perms = %o, want 0600", fi.Mode().Perm())
+		}
+	}
+
+	reloaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if len(reloaded.ProfileOrder) != 2 || reloaded.ProfileOrder[0] != "personal" || reloaded.ProfileOrder[1] != "work" {
+		t.Fatalf("ProfileOrder = %v", reloaded.ProfileOrder)
+	}
+	tok, ok, err := (&ConfigTokenStore{Cfg: reloaded}).Get("https://jira.work.example.com")
+	if err != nil || !ok || tok.Value() != "secret-work" {
+		t.Fatalf("reloaded token mismatch: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestLoadRejectsLoosePermissionsOnUnix(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permissions check is Unix-only")
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("version: 1\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	_, err := Load(path)
+	if output.ExitCodeOf(err) != output.ExitConfig {
+		t.Fatalf("expected ExitConfig (3), got %v (code %d)", err, output.ExitCodeOf(err))
+	}
+	if !strings.Contains(err.Error(), "600") {
+		var ce *output.CLIError
+		if ok := strings.Contains(fmt.Sprintf("%v", err), "600"); !ok {
+			_ = ce
+			// check hint too
+			if ce2, ok2 := err.(*output.CLIError); !ok2 || !strings.Contains(ce2.Hint, "chmod 600") {
+				t.Fatalf("expected chmod 600 hint, got err=%v", err)
+			}
+		}
+	}
+}
+
+func TestSchemaValidationErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		yaml string
+	}{
+		{"unknown_key", "version: 1\nbogus: true\n"},
+		{"bad_version", "version: 2\n"},
+		{"bad_profile_name", "version: 1\nprofiles:\n  BadName:\n    jira: https://j.example.com\n"},
+		{"profile_no_products", "version: 1\nprofiles:\n  p:\n    description: empty\n"},
+		{"missing_default", "version: 1\ndefault_profile: nope\nprofiles:\n  p:\n    jira: https://j.example.com\n"},
+		{"duplicate_paths", "version: 1\nprofiles:\n  a:\n    jira: https://a.example.com\n    paths: [/tmp/same]\n  b:\n    jira: https://b.example.com\n    paths: [/tmp/same]\n"},
+		{"duplicate_aliases", "version: 1\nprofiles:\n  a:\n    jira: https://a.example.com\n  b:\n    jira: https://b.example.com\ninstances:\n  https://a.example.com:\n    aliases: [https://shared.example.com]\n  https://b.example.com:\n    aliases: [http://shared.example.com]\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.yaml), 0o600); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			_, err := Load(path)
+			if output.ExitCodeOf(err) != output.ExitConfig {
+				t.Fatalf("%s: expected ExitConfig (3), got err=%v (code %d)", tc.name, err, output.ExitCodeOf(err))
+			}
+		})
+	}
+}
+
+func TestLoadFromEnvAndRedactedYAML(t *testing.T) {
+	env := map[string]string{
+		"ATLCTL_URL":     "https://jira.ci.example.com/",
+		"ATLCTL_TOKEN":   "env-secret-token-xyz",
+		"ATLCTL_PRODUCT": "jira",
+	}
+	lookup := func(k string) (string, bool) {
+		v, ok := env[k]
+		return v, ok
+	}
+	cfg, ok, err := LoadFromEnv(lookup)
+	if err != nil || !ok {
+		t.Fatalf("LoadFromEnv: ok=%v err=%v", ok, err)
+	}
+	if cfg.DefaultProfile != "env" || cfg.Profiles["env"].Jira != "https://jira.ci.example.com" {
+		t.Fatalf("unexpected env config: %+v", cfg)
+	}
+	cfg.Instances["https://wiki.missing.example.com"] = Instance{}
+	redacted, err := cfg.RedactedYAML()
+	if err != nil {
+		t.Fatalf("RedactedYAML: %v", err)
+	}
+	if strings.Contains(redacted, "env-secret-token-xyz") {
+		t.Fatalf("RedactedYAML leaked token:\n%s", redacted)
+	}
+	if !strings.Contains(redacted, "<set>") || !strings.Contains(redacted, "<missing>") {
+		t.Fatalf("expected <set> and <missing> in RedactedYAML:\n%s", redacted)
+	}
+
+	// Missing config file returns ExitConfig with profile add hint.
+	_, err = Load(filepath.Join(t.TempDir(), "does-not-exist.yaml"))
+	if output.ExitCodeOf(err) != output.ExitConfig {
+		t.Fatalf("missing config exit code = %d, want 3", output.ExitCodeOf(err))
+	}
+}
