@@ -160,9 +160,28 @@ func TestFilterSelectorsAndOnly(t *testing.T) {
 	if err != nil || len(got) != 2 || got[0].ID != "101" || got[1].ID != "102" {
 		t.Fatalf("Filter --only = %+v err=%v", got, err)
 	}
+	// --only matching nothing returns empty slice and no error.
+	got, err = Filter(items, nil, "video/")
+	if err != nil || len(got) != 0 {
+		t.Fatalf("Filter --only no match = %+v err=%v", got, err)
+	}
+	// Known selectors only -> items returned as expected.
 	got, err = Filter(items, []string{"103", "shot.png"}, "")
 	if err != nil || len(got) != 2 {
 		t.Fatalf("Filter selectors = %+v err=%v", got, err)
+	}
+	// One unknown selector -> ExitNotFound listing it, no items returned.
+	got, err = Filter(items, []string{"typo.log"}, "")
+	if got != nil || output.ExitCodeOf(err) != output.ExitNotFound || !strings.Contains(err.Error(), "no attachment matches: typo.log") {
+		t.Fatalf("Filter unknown selector = got=%+v err=%v (exit=%d)", got, err, output.ExitCodeOf(err))
+	}
+	// Mix of known and unknown selectors -> ExitNotFound listing only the unknown ones in order, no items returned.
+	got, err = Filter(items, []string{"101", "first-miss.txt", "doc.pdf", "second-miss.txt"}, "")
+	if got != nil || output.ExitCodeOf(err) != output.ExitNotFound {
+		t.Fatalf("Filter mixed selectors = got=%+v err=%v (exit=%d)", got, err, output.ExitCodeOf(err))
+	}
+	if !strings.Contains(err.Error(), "no attachment matches: first-miss.txt, second-miss.txt") || strings.Contains(err.Error(), "101") || strings.Contains(err.Error(), "doc.pdf") {
+		t.Fatalf("unexpected unmatched error message: %v", err)
 	}
 }
 

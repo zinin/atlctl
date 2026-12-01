@@ -71,23 +71,48 @@ type DownloadOptions struct {
 func Filter(items []Item, selectors []string, only string) ([]Item, error) {
 	selected := items
 	if len(selectors) > 0 {
+		ordered := make([]string, 0, len(selectors))
 		want := make(map[string]struct{}, len(selectors))
 		for _, s := range selectors {
 			if s = strings.TrimSpace(s); s != "" {
-				want[s] = struct{}{}
+				if _, dup := want[s]; !dup {
+					want[s] = struct{}{}
+					ordered = append(ordered, s)
+				}
 			}
 		}
-		var filtered []Item
-		for _, it := range selected {
-			if _, ok := want[it.ID]; ok {
-				filtered = append(filtered, it)
-				continue
+		if len(want) > 0 {
+			matched := make(map[string]bool, len(want))
+			var filtered []Item
+			for _, it := range selected {
+				_, idMatch := want[it.ID]
+				_, nameMatch := want[it.Filename]
+				if idMatch {
+					matched[it.ID] = true
+				}
+				if nameMatch {
+					matched[it.Filename] = true
+				}
+				if idMatch || nameMatch {
+					filtered = append(filtered, it)
+				}
 			}
-			if _, ok := want[it.Filename]; ok {
-				filtered = append(filtered, it)
+			var unmatched []string
+			for _, s := range ordered {
+				if !matched[s] {
+					unmatched = append(unmatched, s)
+				}
 			}
+			if len(unmatched) > 0 {
+				return nil, output.NewError(
+					output.ExitNotFound,
+					"attachment_not_found",
+					fmt.Sprintf("no attachment matches: %s", strings.Join(unmatched, ", ")),
+					"list attachments with the corresponding 'attachment list' command and use an exact ID or file name",
+				)
+			}
+			selected = filtered
 		}
-		selected = filtered
 	}
 	if strings.TrimSpace(only) == "" {
 		return selected, nil

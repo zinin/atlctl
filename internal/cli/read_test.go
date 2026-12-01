@@ -184,6 +184,16 @@ func TestJiraSearchAndAttachments(t *testing.T) {
 	if fi, err := os.Stat(filepath.Join(dlDir, "upload.log")); err != nil || fi.Size() != 4096 {
 		t.Fatalf("downloaded file missing or wrong size: err=%v", err)
 	}
+
+	// Unmatched selector exits 4 and creates no directory or files.
+	missingDir := filepath.Join(tmp, "should-not-exist")
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil, "jira", "attachment", "download", "PROJ-123", "typo.log", "--dir", missingDir)
+	if code != output.ExitNotFound || !strings.Contains(errOut, "no attachment matches: typo.log") {
+		t.Fatalf("unmatched jira attachment selector: code=%d err=%q", code, errOut)
+	}
+	if _, err := os.Stat(missingDir); !os.IsNotExist(err) {
+		t.Fatalf("target directory %s should not be created on unmatched selector", missingDir)
+	}
 }
 
 func TestWikiPageGetFormatsOutputFileAndEmptyPage(t *testing.T) {
@@ -283,6 +293,16 @@ func TestWikiSearchChildrenCommentsAndAttachments(t *testing.T) {
 	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil, "wiki", "attachment", "download", wikiURL+"/download/attachments/123456/notes.txt", "--dir", dlDir)
 	if code != 0 || !strings.Contains(out, "notes.txt") || strings.Contains(out, "SECRET_FILE") {
 		t.Fatalf("wiki attachment download failed or leaked content: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Non-existent attachment URL auto-selector exits 4 and creates no directory.
+	missingWikiDir := filepath.Join(tmp, "wiki-missing-dl")
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil, "wiki", "attachment", "download", wikiURL+"/download/attachments/123456/missing.txt", "--dir", missingWikiDir)
+	if code != output.ExitNotFound || !strings.Contains(errOut, "no attachment matches: missing.txt") {
+		t.Fatalf("unmatched wiki attachment URL: code=%d err=%q", code, errOut)
+	}
+	if _, err := os.Stat(missingWikiDir); !os.IsNotExist(err) {
+		t.Fatalf("wiki target directory %s should not be created on unmatched selector", missingWikiDir)
 	}
 }
 
