@@ -1,0 +1,26 @@
+{
+  "startAt": 0,
+  "maxResults": 2,
+  "total": 3,
+  "isLast": false,
+  "values": [
+    {
+      "fieldId": "summary",
+      "name": "Summary",
+      "required": true,
+      "schema": {"type": "string", "system": "summary"},
+      "operations": ["set"]
+    },
+    {
+      "fieldId": "priority",
+      "name": "Priority",
+      "required": false,
+      "schema": {"type": "priority", "system": "priority"},
+      "operations": ["set"],
+      "allowedValues": [
+        {"id": "1", "name": "Blocker"},
+        {"id": "3", "name": "Major"}
+      ]
+    }
+  ]
+}

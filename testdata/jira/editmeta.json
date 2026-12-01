@@ -1,0 +1,30 @@
+{
+  "fields": {
+    "summary": {
+      "required": false,
+      "name": "Summary",
+      "schema": {"type": "string", "system": "summary"},
+      "operations": ["set"]
+    },
+    "labels": {
+      "required": false,
+      "name": "Labels",
+      "schema": {"type": "array", "items": "string", "system": "labels"},
+      "operations": ["add", "set", "remove"]
+    },
+    "customfield_10200": {
+      "required": false,
+      "name": "Environment Type",
+      "schema": {
+        "type": "option",
+        "custom": "com.atlassian.jira.plugin.system.customfieldtypes:select",
+        "customId": 10200
+      },
+      "operations": ["set"],
+      "allowedValues": [
+        {"id": "100", "value": "Staging"},
+        {"id": "101", "value": "Production"}
+      ]
+    }
+  }
+}

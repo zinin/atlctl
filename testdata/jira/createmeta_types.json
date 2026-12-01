@@ -1,0 +1,11 @@
+{
+  "startAt": 0,
+  "maxResults": 50,
+  "total": 3,
+  "isLast": true,
+  "values": [
+    {"id": "10001", "name": "Bug", "description": "A software defect", "subtask": false},
+    {"id": "10002", "name": "Task", "description": "A general task", "subtask": false},
+    {"id": "10003", "name": "Sub-task", "description": "A child task", "subtask": true}
+  ]
+}

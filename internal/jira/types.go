@@ -145,3 +145,91 @@ type SearchResult struct {
 	Limit  int          `json:"limit"`
 	Issues []SearchItem `json:"issues"`
 }
+
+// AllowedValue represents one permitted value for a Jira field.
+type AllowedValue struct {
+	ID    string `json:"id,omitempty"`
+	Name  string `json:"name,omitempty"`
+	Value string `json:"value,omitempty"`
+}
+
+// Display returns the human-readable label for an AllowedValue (value, name, or id).
+func (a AllowedValue) Display() string {
+	if a.Value != "" {
+		return a.Value
+	}
+	if a.Name != "" {
+		return a.Name
+	}
+	return a.ID
+}
+
+// FormatSchemaType formats a Jira FieldSchema into a concise type string (e.g. "array<option>").
+func FormatSchemaType(s FieldSchema) string {
+	if s.Type == "array" && s.Items != "" {
+		return "array<" + s.Items + ">"
+	}
+	if s.Type != "" {
+		return s.Type
+	}
+	if s.System != "" {
+		return s.System
+	}
+	return "any"
+}
+
+// TransitionField describes a field shown on a Jira workflow transition screen (§9.4).
+type TransitionField struct {
+	ID            string         `json:"id"`
+	Name          string         `json:"name"`
+	Required      bool           `json:"required"`
+	Type          string         `json:"type"`
+	Schema        FieldSchema    `json:"schema,omitempty"`
+	AllowedValues []AllowedValue `json:"allowed_values"`
+}
+
+// Transition represents an available Jira workflow transition (§9.4).
+type Transition struct {
+	ID       string            `json:"id"`
+	Name     string            `json:"name"`
+	ToStatus string            `json:"to_status"`
+	Fields   []TransitionField `json:"fields"`
+}
+
+// IssueTypeMeta describes an issue type returned by createmeta (§11.3).
+type IssueTypeMeta struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Subtask     bool   `json:"subtask"`
+}
+
+// FieldMeta describes a Jira field's create/edit metadata and allowed values (§11.3).
+type FieldMeta struct {
+	ID              string         `json:"id"`
+	Name            string         `json:"name"`
+	Required        bool           `json:"required"`
+	Schema          FieldSchema    `json:"schema,omitempty"`
+	Operations      []string       `json:"operations,omitempty"`
+	AllowedValues   []AllowedValue `json:"allowed_values"`
+	HasDefaultValue bool           `json:"has_default_value,omitempty"`
+}
+
+// LinkType describes a Jira issue link type (§11.3).
+type LinkType struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Inward  string `json:"inward"`
+	Outward string `json:"outward"`
+}
+
+// Component describes a Jira project component (§11.3).
+type Component struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Lead        *User  `json:"lead,omitempty"`
+}
+
+// Permissions maps Jira permission keys (e.g. "DELETE_ISSUES") to whether the user holds them.
+type Permissions map[string]bool

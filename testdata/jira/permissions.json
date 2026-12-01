@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "DELETE_ISSUES": {
+      "id": "16",
+      "key": "DELETE_ISSUES",
+      "name": "Delete Issues",
+      "havePermission": true
+    },
+    "EDIT_ISSUES": {
+      "id": "12",
+      "key": "EDIT_ISSUES",
+      "name": "Edit Issues",
+      "havePermission": false
+    }
+  }
+}
