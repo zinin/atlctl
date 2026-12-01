@@ -111,7 +111,17 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) (Resolved, e
 	if req.Product == ProductJira && strings.TrimSpace(req.ProjectKey) != "" && r.Cache != nil {
 		key := strings.ToUpper(strings.TrimSpace(req.ProjectKey))
 		candidates := r.filterConfiguredJira(r.Cache.Lookup(key))
-		if len(candidates) == 0 && (r.Cache.NeedsRefresh(r.Cfg, time.Now().UTC()) || r.FetchProjects != nil) {
+		needRefresh := len(candidates) == 0
+		if !needRefresh {
+			now := time.Now().UTC()
+			for _, u := range candidates {
+				if r.Cache.IsStale(u, now) {
+					needRefresh = true
+					break
+				}
+			}
+		}
+		if needRefresh && r.FetchProjects != nil {
 			r.Cache.Refresh(ctx, r.Cfg, r.FetchProjects, r.WarnOut)
 			candidates = r.filterConfiguredJira(r.Cache.Lookup(key))
 		}

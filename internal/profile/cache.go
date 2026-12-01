@@ -108,20 +108,19 @@ func (c *ProjectCache) Lookup(projectKey string) []string {
 	return matches
 }
 
-// NeedsRefresh reports whether any configured Jira instance is missing or past the 7-day TTL.
-func (c *ProjectCache) NeedsRefresh(cfg *config.Config, now time.Time) bool {
+// IsStale reports whether instanceURL is missing from the cache or older than projectCacheTTL at now.
+func (c *ProjectCache) IsStale(instanceURL string, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.refreshed || cfg == nil {
-		return false
+	norm, err := config.NormalizeURL(instanceURL)
+	if err != nil {
+		norm = instanceURL
 	}
-	for _, u := range jiraInstances(cfg) {
-		entry, ok := c.entries[u]
-		if !ok || now.Sub(entry.UpdatedAt) >= projectCacheTTL {
-			return true
-		}
+	entry, ok := c.entries[norm]
+	if !ok {
+		return true
 	}
-	return false
+	return now.Sub(entry.UpdatedAt) >= projectCacheTTL
 }
 
 // Refresh fetches project lists from all configured Jira instances in parallel (5s timeout each),

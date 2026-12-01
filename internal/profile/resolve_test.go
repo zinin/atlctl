@@ -1,11 +1,14 @@
 package profile
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -194,4 +197,163 @@ func TestResolveMissingProductAndCrossInstancePair(t *testing.T) {
 	if output.ExitCodeOf(err) != output.ExitConfig {
 		t.Fatalf("cross-instance pair exit = %d, want 3", output.ExitCodeOf(err))
 	}
+}
+
+func TestRule3ProjectCacheTTL(t *testing.T) {
+	const (
+		jiraA = "https://jira-a.example.com"
+		jiraB = "https://jira-b.example.com"
+	)
+	makeCfg := func() *config.Config {
+		return &config.Config{
+			Version: 1,
+			Profiles: map[string]config.Profile{
+				"a": {Jira: jiraA},
+				"b": {Jira: jiraB},
+			},
+			ProfileOrder: []string{"a", "b"},
+			Instances: map[string]config.Instance{
+				jiraA: {Token: config.NewSecret("ta")},
+				jiraB: {Token: config.NewSecret("tb")},
+			},
+			InstanceOrder: []string{jiraA, jiraB},
+		}
+	}
+
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// (a) A fresh hit makes no fetch.
+	t.Run("fresh_hit_no_fetch", func(t *testing.T) {
+		cache, _ := LoadProjectCache(filepath.Join(t.TempDir(), "projects.json"))
+		cache.Set(jiraA, []string{"ALPHA"}, now.Add(-1*time.Hour))
+		cache.Set(jiraB, []string{"BETA"}, now.Add(-1*time.Hour))
+		var fetches atomic.Int32
+		r := &Resolver{
+			Cfg:   makeCfg(),
+			Cache: cache,
+			FetchProjects: func(_ context.Context, _ string, _ config.Instance) ([]string, error) {
+				fetches.Add(1)
+				return nil, nil
+			},
+		}
+		res, err := r.Resolve(ctx, ResolveRequest{Product: ProductJira, ProjectKey: "ALPHA"})
+		if err != nil || res.InstanceURL != jiraA || res.Rule != "project_key" {
+			t.Fatalf("Resolve(ALPHA) = %+v err=%v", res, err)
+		}
+		if fetches.Load() != 0 {
+			t.Fatalf("fresh hit triggered %d fetch(es), want 0", fetches.Load())
+		}
+	})
+
+	// (b) A hit older than 7 days triggers one refresh and resolves to the new instance when moved.
+	t.Run("stale_hit_refreshes_and_follows_moved_project", func(t *testing.T) {
+		cache, _ := LoadProjectCache(filepath.Join(t.TempDir(), "projects.json"))
+		cache.Set(jiraA, []string{"MOVED"}, now.Add(-8*24*time.Hour))
+		cache.Set(jiraB, []string{"OTHER"}, now.Add(-8*24*time.Hour))
+		var refreshA, refreshB atomic.Int32
+		r := &Resolver{
+			Cfg:   makeCfg(),
+			Cache: cache,
+			FetchProjects: func(_ context.Context, u string, _ config.Instance) ([]string, error) {
+				if u == jiraA {
+					refreshA.Add(1)
+					return []string{"STAYED"}, nil
+				}
+				refreshB.Add(1)
+				return []string{"OTHER", "MOVED"}, nil
+			},
+		}
+		res, err := r.Resolve(ctx, ResolveRequest{Product: ProductJira, ProjectKey: "MOVED"})
+		if err != nil || res.InstanceURL != jiraB || res.Rule != "project_key" {
+			t.Fatalf("Resolve(MOVED) = %+v err=%v, want %s", res, err, jiraB)
+		}
+		if refreshA.Load() != 1 || refreshB.Load() != 1 {
+			t.Fatalf("expected exactly one fetch per instance, got a=%d b=%d", refreshA.Load(), refreshB.Load())
+		}
+		// Second resolve in the same run must not fetch again.
+		res2, err := r.Resolve(ctx, ResolveRequest{Product: ProductJira, ProjectKey: "MOVED"})
+		if err != nil || res2.InstanceURL != jiraB || refreshA.Load() != 1 || refreshB.Load() != 1 {
+			t.Fatalf("second Resolve triggered extra fetch: res=%+v err=%v a=%d b=%d", res2, err, refreshA.Load(), refreshB.Load())
+		}
+	})
+
+	// (c) A stale hit whose fetch fails is still used and a warning is printed.
+	t.Run("stale_hit_fetch_failure_keeps_stale_entry_with_warning", func(t *testing.T) {
+		cache, _ := LoadProjectCache(filepath.Join(t.TempDir(), "projects.json"))
+		cache.Set(jiraA, []string{"LEGACY"}, now.Add(-10*24*time.Hour))
+		cache.Set(jiraB, []string{"BETA"}, now.Add(-1*time.Hour))
+		var warn bytes.Buffer
+		var fetches atomic.Int32
+		r := &Resolver{
+			Cfg:     makeCfg(),
+			Cache:   cache,
+			WarnOut: &warn,
+			FetchProjects: func(_ context.Context, u string, _ config.Instance) ([]string, error) {
+				fetches.Add(1)
+				if u == jiraA {
+					return nil, errors.New("connection refused")
+				}
+				return []string{"BETA"}, nil
+			},
+		}
+		res, err := r.Resolve(ctx, ResolveRequest{Product: ProductJira, ProjectKey: "LEGACY"})
+		if err != nil || res.InstanceURL != jiraA || res.Rule != "project_key" {
+			t.Fatalf("Resolve(LEGACY) = %+v err=%v, want stale %s", res, err, jiraA)
+		}
+		if fetches.Load() == 0 {
+			t.Fatalf("expected refresh attempt for stale candidate")
+		}
+		if !strings.Contains(warn.String(), "jira-a.example.com") {
+			t.Fatalf("expected warning mentioning jira-a.example.com, got %q", warn.String())
+		}
+	})
+
+	// (d) A stale entry of another unrelated instance does not trigger a fetch when candidate is fresh.
+	t.Run("unrelated_stale_instance_does_not_trigger_fetch", func(t *testing.T) {
+		cache, _ := LoadProjectCache(filepath.Join(t.TempDir(), "projects.json"))
+		cache.Set(jiraA, []string{"FRESH"}, now.Add(-1*time.Hour))
+		cache.Set(jiraB, []string{"OLD"}, now.Add(-10*24*time.Hour))
+		var fetches atomic.Int32
+		r := &Resolver{
+			Cfg:   makeCfg(),
+			Cache: cache,
+			FetchProjects: func(_ context.Context, _ string, _ config.Instance) ([]string, error) {
+				fetches.Add(1)
+				return nil, nil
+			},
+		}
+		res, err := r.Resolve(ctx, ResolveRequest{Product: ProductJira, ProjectKey: "FRESH"})
+		if err != nil || res.InstanceURL != jiraA || res.Rule != "project_key" {
+			t.Fatalf("Resolve(FRESH) = %+v err=%v", res, err)
+		}
+		if fetches.Load() != 0 {
+			t.Fatalf("unrelated stale instance triggered %d fetch(es), want 0", fetches.Load())
+		}
+	})
+
+	// (e) A miss still triggers the refresh.
+	t.Run("miss_triggers_refresh", func(t *testing.T) {
+		cache, _ := LoadProjectCache(filepath.Join(t.TempDir(), "projects.json"))
+		cache.Set(jiraA, []string{"ALPHA"}, now.Add(-1*time.Hour))
+		var fetches atomic.Int32
+		r := &Resolver{
+			Cfg:   makeCfg(),
+			Cache: cache,
+			FetchProjects: func(_ context.Context, u string, _ config.Instance) ([]string, error) {
+				fetches.Add(1)
+				if u == jiraB {
+					return []string{"BRANDNEW"}, nil
+				}
+				return []string{"ALPHA"}, nil
+			},
+		}
+		res, err := r.Resolve(ctx, ResolveRequest{Product: ProductJira, ProjectKey: "BRANDNEW"})
+		if err != nil || res.InstanceURL != jiraB || res.Rule != "project_key" {
+			t.Fatalf("Resolve(BRANDNEW) = %+v err=%v, want %s", res, err, jiraB)
+		}
+		if fetches.Load() != 2 {
+			t.Fatalf("miss fetches = %d, want 2 (one per configured Jira)", fetches.Load())
+		}
+	})
 }
