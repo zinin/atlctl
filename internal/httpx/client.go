@@ -494,6 +494,13 @@ func (c *Client) doWithRetries(ctx context.Context, method, relOrAbsURL string, 
 	return lastMeta, lastBody, lastErr
 }
 
+func isUnexpectedHTMLResponse(statusCode int, contentType string, body []byte) bool {
+	if statusCode == http.StatusNoContent || len(bytes.TrimSpace(body)) == 0 {
+		return false
+	}
+	return isHTMLContentType(contentType)
+}
+
 // GetJSON performs an authenticated GET expecting JSON (up to 64 MiB).
 func (c *Client) GetJSON(ctx context.Context, relPath string, dst any) (http.Header, error) {
 	headers := map[string]string{"Accept": "application/json"}
@@ -505,7 +512,7 @@ func (c *Client) GetJSON(ctx context.Context, relPath string, dst any) (http.Hea
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return resp.Header, c.mapHTTPStatusError(resp.StatusCode, data, ct)
 	}
-	if isHTMLContentType(ct) {
+	if isUnexpectedHTMLResponse(resp.StatusCode, ct, data) {
 		return resp.Header, c.loginError()
 	}
 	if dst != nil && len(bytes.TrimSpace(data)) > 0 {
@@ -528,7 +535,7 @@ func (c *Client) GetJSONNoAuth(ctx context.Context, relPath string, dst any) err
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return c.mapHTTPStatusError(resp.StatusCode, data, ct)
 	}
-	if isHTMLContentType(ct) {
+	if isUnexpectedHTMLResponse(resp.StatusCode, ct, data) {
 		return c.loginError()
 	}
 	if dst != nil && len(bytes.TrimSpace(data)) > 0 {
@@ -550,7 +557,7 @@ func (c *Client) GetBytesNoAuth(ctx context.Context, relPath string) ([]byte, in
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return data, resp.StatusCode, c.mapHTTPStatusError(resp.StatusCode, data, ct)
 	}
-	if isHTMLContentType(ct) {
+	if isUnexpectedHTMLResponse(resp.StatusCode, ct, data) {
 		return data, resp.StatusCode, c.loginError()
 	}
 	return data, resp.StatusCode, nil
@@ -587,7 +594,7 @@ func (c *Client) mutateJSON(ctx context.Context, method, relPath string, body an
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return resp.StatusCode, c.mapHTTPStatusError(resp.StatusCode, data, ct)
 	}
-	if isHTMLContentType(ct) {
+	if isUnexpectedHTMLResponse(resp.StatusCode, ct, data) {
 		return resp.StatusCode, c.loginError()
 	}
 	if dst != nil && len(bytes.TrimSpace(data)) > 0 {
@@ -610,7 +617,7 @@ func (c *Client) Delete(ctx context.Context, relPath string) (int, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return resp.StatusCode, c.mapHTTPStatusError(resp.StatusCode, data, ct)
 	}
-	if isHTMLContentType(ct) {
+	if isUnexpectedHTMLResponse(resp.StatusCode, ct, data) {
 		return resp.StatusCode, c.loginError()
 	}
 	return resp.StatusCode, nil

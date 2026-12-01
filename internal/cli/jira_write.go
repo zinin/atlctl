@@ -159,8 +159,16 @@ func formatQuotedBody(label, body string) string {
 	if norm == "" {
 		lines = []string{""}
 	}
+	unit := "lines"
+	if len(lines) == 1 {
+		unit = "line"
+	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s (%d lines):\n", label, len(lines))
+	if strings.HasSuffix(label, ")") {
+		fmt.Fprintf(&b, "%s, %d %s):\n", strings.TrimSuffix(label, ")"), len(lines), unit)
+	} else {
+		fmt.Fprintf(&b, "%s (%d %s):\n", label, len(lines), unit)
+	}
 	for _, line := range lines {
 		b.WriteString("| ")
 		b.WriteString(line)
@@ -937,13 +945,13 @@ func newJiraIssueDeleteCmd(a *app) *cobra.Command {
 			if err := safety.CheckOwner("issue", target.Key, creatorUser, creatorKey, me.Username, me.Key); err != nil {
 				return err
 			}
-			perms, err := jc.MyPermissions(cmd.Context(), target.ProjectKey, "DELETE_ISSUES")
+			perms, err := jc.MyIssuePermissions(cmd.Context(), target.Key, "DELETE_ISSUES", "DELETE_ISSUE")
 			if err != nil {
 				return err
 			}
-			if !perms["DELETE_ISSUES"] {
+			if !perms["DELETE_ISSUES"] && !perms["DELETE_ISSUE"] {
 				return output.NewError(output.ExitPermission, "missing_permission",
-					fmt.Sprintf("you do not have DELETE_ISSUES permission in project %s", target.ProjectKey), "")
+					fmt.Sprintf("you do not have DELETE_ISSUES permission on %s", target.Key), "")
 			}
 			if len(issue.Subtasks) > 0 && !withSubtasks {
 				return output.NewError(output.ExitPermission, "issue_has_subtasks",

@@ -103,9 +103,19 @@ func (r rawFieldMeta) toFieldMeta(fallbackID string) FieldMeta {
 
 // MyPermissions queries GET /rest/api/2/mypermissions for projectKey and perms (§10.3, Appendix A).
 func (c *Client) MyPermissions(ctx context.Context, projectKey string, perms ...string) (map[string]bool, error) {
+	return c.myPermissions(ctx, "projectKey", projectKey, perms...)
+}
+
+// MyIssuePermissions queries GET /rest/api/2/mypermissions scoped to a specific issueKey
+// so issue-level grants (reporter/assignee/security level) are evaluated accurately.
+func (c *Client) MyIssuePermissions(ctx context.Context, issueKey string, perms ...string) (map[string]bool, error) {
+	return c.myPermissions(ctx, "issueKey", issueKey, perms...)
+}
+
+func (c *Client) myPermissions(ctx context.Context, scopeParam, scopeVal string, perms ...string) (map[string]bool, error) {
 	q := url.Values{}
-	if strings.TrimSpace(projectKey) != "" {
-		q.Set("projectKey", strings.TrimSpace(projectKey))
+	if strings.TrimSpace(scopeVal) != "" {
+		q.Set(scopeParam, strings.TrimSpace(scopeVal))
 	}
 	if len(perms) > 0 {
 		q.Set("permissions", strings.Join(perms, ","))
@@ -125,11 +135,12 @@ func (c *Client) MyPermissions(ctx context.Context, projectKey string, perms ...
 	}
 	out := make(map[string]bool, len(raw.Permissions))
 	for k, v := range raw.Permissions {
-		key := k
-		if v.Key != "" {
-			key = v.Key
+		if k != "" {
+			out[k] = v.HavePermission
 		}
-		out[key] = v.HavePermission
+		if v.Key != "" {
+			out[v.Key] = v.HavePermission
+		}
 	}
 	return out, nil
 }

@@ -241,7 +241,7 @@ func (c *Client) PostMultipart(ctx context.Context, relPath string, files []Mult
 	if writeErr != nil {
 		return 0, output.WrapError(output.ExitError, "upload_error", fmt.Sprintf("stream upload body: %v", writeErr), "", writeErr)
 	}
-	if isHTMLContentType(ct) {
+	if isUnexpectedHTMLResponse(resp.StatusCode, ct, data) {
 		return resp.StatusCode, c.loginError()
 	}
 	if dst != nil && len(bytes.TrimSpace(data)) > 0 {

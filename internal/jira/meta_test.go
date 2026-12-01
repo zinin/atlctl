@@ -277,4 +277,15 @@ func TestLinkTypesComponentsAndPermissions(t *testing.T) {
 	if !perms["DELETE_ISSUES"] || perms["EDIT_ISSUES"] {
 		t.Fatalf("unexpected perms map: %+v", perms)
 	}
+
+	issuePerms, err := c.MyIssuePermissions(context.Background(), "PROJ-123", "DELETE_ISSUES", "DELETE_ISSUE")
+	if err != nil {
+		t.Fatalf("MyIssuePermissions: %v", err)
+	}
+	if permQuery != "issueKey=PROJ-123&permissions=DELETE_ISSUES%2CDELETE_ISSUE" {
+		t.Fatalf("issue permQuery = %q", permQuery)
+	}
+	if !issuePerms["DELETE_ISSUES"] {
+		t.Fatalf("unexpected issue perms map: %+v", issuePerms)
+	}
 }

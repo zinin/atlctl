@@ -922,3 +922,43 @@ func TestFailFastOnDNSAndDialErrorsAndWholeCallTimeoutBudget(t *testing.T) {
 		}
 	})
 }
+
+func TestEmpty204And201WithHTMLContentTypeSucceeds(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/put-204-html":
+			w.Header().Set("Content-Type", "text/html;charset=UTF-8")
+			w.WriteHeader(http.StatusNoContent)
+		case "/post-201-empty-html":
+			w.Header().Set("Content-Type", "text/html;charset=UTF-8")
+			w.WriteHeader(http.StatusCreated)
+		case "/delete-204-html":
+			w.Header().Set("Content-Type", "text/html;charset=UTF-8")
+			w.WriteHeader(http.StatusNoContent)
+		case "/post-200-login-html":
+			w.Header().Set("Content-Type", "text/html;charset=UTF-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("<html><body>Sign in</body></html>"))
+		}
+	}))
+	defer srv.Close()
+
+	c, err := New(Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+
+	if status, err := c.PutJSON(ctx, "/put-204-html", map[string]any{"a": 1}, nil); err != nil || status != http.StatusNoContent {
+		t.Fatalf("PUT 204 with empty HTML content-type failed: status=%d err=%v", status, err)
+	}
+	if status, err := c.PostJSON(ctx, "/post-201-empty-html", map[string]any{"a": 1}, nil); err != nil || status != http.StatusCreated {
+		t.Fatalf("POST 201 with empty HTML content-type failed: status=%d err=%v", status, err)
+	}
+	if status, err := c.Delete(ctx, "/delete-204-html"); err != nil || status != http.StatusNoContent {
+		t.Fatalf("DELETE 204 with empty HTML content-type failed: status=%d err=%v", status, err)
+	}
+	if _, err := c.PostJSON(ctx, "/post-200-login-html", map[string]any{"a": 1}, nil); output.ExitCodeOf(err) != output.ExitPermission {
+		t.Fatalf("POST 200 with HTML login body must fail with ExitPermission (5), got %d (%v)", output.ExitCodeOf(err), err)
+	}
+}

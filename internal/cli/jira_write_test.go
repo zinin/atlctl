@@ -78,7 +78,8 @@ func newWriteTestServer(t *testing.T) *writeTestServer {
 			if canDelete {
 				permStr = "true"
 			}
-			_, _ = w.Write([]byte(`{"permissions":{"DELETE_ISSUES":{"key":"DELETE_ISSUES","havePermission":` + permStr + `}}}`))
+			// Jira DC REST v2 uses singular DELETE_ISSUE (while newer schemas/Cloud use DELETE_ISSUES).
+			_, _ = w.Write([]byte(`{"permissions":{"DELETE_ISSUE":{"key":"DELETE_ISSUE","havePermission":` + permStr + `}}}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/issue/PROJ-123":
 			subtasksJSON := `[]`
 			if hasSubtasks {
