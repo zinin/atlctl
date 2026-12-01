@@ -55,6 +55,12 @@ func (j *Journal) Append(e JournalEntry) error {
 		return err
 	}
 
+	unlock, err := lockJournalFile(j.Path + ".lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	limit := j.maxBytes
 	if limit <= 0 {
 		limit = JournalMaxBytes
