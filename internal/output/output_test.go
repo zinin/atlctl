@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -150,6 +151,33 @@ func TestWriteToFileRejectsDash(t *testing.T) {
 	}
 	if env["profile"] != "work" || env["instance"] != "https://jira.example.com" {
 		t.Fatalf("expected profile/instance in written envelope, got %+v", env)
+	}
+
+	if runtime.GOOS != "windows" {
+		fi, err := os.Stat(dest)
+		if err != nil {
+			t.Fatalf("stat %s: %v", dest, err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Fatalf("WriteToFile mode = %04o, want 0600", fi.Mode().Perm())
+		}
+		// Replacing an existing 0644 file leaves it 0600.
+		existing := filepath.Join(t.TempDir(), "existing.txt")
+		if err := os.WriteFile(existing, []byte("old"), 0o644); err != nil {
+			t.Fatalf("seed 0644 file: %v", err)
+		}
+		_ = os.Chmod(existing, 0o644)
+		w.JSON = false
+		if err := w.WriteToFile(existing, "new", "work", "https://jira.example.com"); err != nil {
+			t.Fatalf("WriteToFile replace: %v", err)
+		}
+		fi2, err := os.Stat(existing)
+		if err != nil {
+			t.Fatalf("stat replaced: %v", err)
+		}
+		if fi2.Mode().Perm() != 0o600 {
+			t.Fatalf("replaced file mode = %04o, want 0600", fi2.Mode().Perm())
+		}
 	}
 }
 

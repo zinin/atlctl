@@ -107,7 +107,8 @@ func (w *Writer) WriteText(body string) error {
 	return err
 }
 
-// WriteAtomicFile writes content (normalized to LF) atomically to path, rejecting "-".
+// WriteAtomicFile writes content (normalized to LF) atomically to path with mode
+// (output files use private mode 0600), rejecting "-".
 func WriteAtomicFile(path, content string, mode os.FileMode) (int, error) {
 	if path == "" || path == "-" {
 		return 0, NewError(ExitUsage, "invalid_output_path", "output file path '-' is not allowed; omit -o to write to stdout", "")
@@ -147,9 +148,9 @@ func WriteAtomicFile(path, content string, mode os.FileMode) (int, error) {
 	return n, nil
 }
 
-// WriteToFile writes content atomically to path and reports the summary to Out.
+// WriteToFile writes content atomically to path as a private file (mode 0600) and reports the summary to Out.
 func (w *Writer) WriteToFile(path, content, profile, instance string) error {
-	n, err := WriteAtomicFile(path, content, 0o644)
+	n, err := WriteAtomicFile(path, content, 0o600)
 	if err != nil {
 		return err
 	}

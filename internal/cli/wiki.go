@@ -209,7 +209,7 @@ func newWikiPageGetCmd(a *app) *cobra.Command {
 			bodyObj := map[string]any{"format": format, "value": bodyStr}
 			var savedBytes, savedLines int
 			if a.flags.Output != "" {
-				savedBytes, err = output.WriteAtomicFile(a.flags.Output, bodyStr, 0o644)
+				savedBytes, err = output.WriteAtomicFile(a.flags.Output, bodyStr, 0o600)
 				if err != nil {
 					return err
 				}

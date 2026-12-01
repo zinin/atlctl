@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -209,6 +210,32 @@ func TestWikiPageGetFormatsOutputFileAndEmptyPage(t *testing.T) {
 	rawBody, err := os.ReadFile(bodyFile)
 	if err != nil || string(rawBody) != "<p>Camera setup guide.</p>" {
 		t.Fatalf("saved body = %q err=%v", string(rawBody), err)
+	}
+	if runtime.GOOS != "windows" {
+		fi, err := os.Stat(bodyFile)
+		if err != nil {
+			t.Fatalf("stat %s: %v", bodyFile, err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Fatalf("wiki page get -o mode = %04o, want 0600", fi.Mode().Perm())
+		}
+		// Replacing an existing 0644 file with wiki page get -o leaves it 0600.
+		existing := filepath.Join(tmp, "existing-page.md")
+		if err := os.WriteFile(existing, []byte("old"), 0o644); err != nil {
+			t.Fatalf("seed 0644 file: %v", err)
+		}
+		_ = os.Chmod(existing, 0o644)
+		code, _, errOut = runCLI(t, cfgPath, tmp, "", nil, "wiki", "page", "get", "123456", "-o", existing)
+		if code != 0 {
+			t.Fatalf("wiki page get -o replace failed: code=%d err=%q", code, errOut)
+		}
+		fi2, err := os.Stat(existing)
+		if err != nil {
+			t.Fatalf("stat %s: %v", existing, err)
+		}
+		if fi2.Mode().Perm() != 0o600 {
+			t.Fatalf("wiki page get -o replaced mode = %04o, want 0600", fi2.Mode().Perm())
+		}
 	}
 
 	// --json -o FILE returns body.{format,file,bytes}
