@@ -1,0 +1,170 @@
+package convert
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestStorageToMarkdownGoldenTable(t *testing.T) {
+	opts := StorageToMarkdownOptions{
+		BaseURL:     "https://wiki.example.com",
+		JiraBaseURL: "https://jira.example.com",
+		SpaceKey:    "DEV",
+		PageID:      "123456",
+		ResolveUser: func(userKey, username string) (string, string, bool) {
+			if userKey == "userkey-1" || username == "ipetrov" {
+				return "Ivan Petrov", "ipetrov", true
+			}
+			return "", "", false
+		},
+	}
+
+	cases := []struct {
+		name      string
+		xml       string
+		wantParts []string
+		forbid    []string
+	}{
+		{
+			name:      "basic_formatting_and_strip",
+			xml:       `<h1>Title</h1><p><strong>bold</strong> <em>ital</em> <del>del</del> <span style="text-decoration: line-through;">s2</span> <span style="color: red;">plain</span> <u>under</u> <sup>2</sup> <code>x</code></p><hr/><p>line1<br/>line2</p>`,
+			wantParts: []string{"# Title", "**bold**", "*ital*", "~~del~~", "~~s2~~", "plain", "under", "2", "`x`", "---"},
+			forbid:    []string{"<span", "<u", "<sup", "color:"},
+		},
+		{
+			name:      "relative_link_and_lists_and_tasks",
+			xml:       `<p><a href="/display/DEV/Home">Home</a></p><ul><li>one<ul><li>nested</li></ul></li></ul><ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>complete</ac:task-status><ac:task-body>Done</ac:task-body></ac:task><ac:task><ac:task-id>2</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>Todo</ac:task-body></ac:task></ac:task-list>`,
+			wantParts: []string{"[Home](https://wiki.example.com/display/DEV/Home)", "- one", "- nested", "- [x] Done", "- [ ] Todo"},
+		},
+		{
+			name:      "table_spans_br_lists_pipe_nested",
+			xml:       `<table><tbody><tr><th>Col A</th><th>Col B</th><th>Col C</th></tr><tr><td colspan="2"><p>P1</p><p>P2 | pipe</p></td><td rowspan="2"><ul><li>item1</li><li>item2</li></ul></td></tr><tr><td><table><tr><td>in1</td></tr><tr><td>in2</td></tr></table></td><td>cell</td></tr></tbody></table>`,
+			wantParts: []string{"| Col A | Col B | Col C |", `P1<br>P2 \| pipe`, "• item1<br>• item2", "[table: 2 rows]"},
+			forbid:    []string{"<table", "<tr", "<td"},
+		},
+		{
+			name:      "code_noformat_panels_expand_status_jira",
+			xml:       `<ac:structured-macro ac:name="code"><ac:parameter ac:name="language">go</ac:parameter><ac:parameter ac:name="title">main.go</ac:parameter><ac:plain-text-body><![CDATA[fmt.Println("hi")]]></ac:plain-text-body></ac:structured-macro>` +
+				`<ac:structured-macro ac:name="noformat"><ac:plain-text-body><![CDATA[raw > text]]></ac:plain-text-body></ac:structured-macro>` +
+				`<ac:structured-macro ac:name="warning"><ac:parameter ac:name="title">Watch out</ac:parameter><ac:rich-text-body><p>Careful now.</p></ac:rich-text-body></ac:structured-macro>` +
+				`<ac:structured-macro ac:name="expand"><ac:parameter ac:name="title">Details</ac:parameter><ac:rich-text-body><p>Hidden body.</p></ac:rich-text-body></ac:structured-macro>` +
+				`<p><ac:structured-macro ac:name="status"><ac:parameter ac:name="title">READY</ac:parameter></ac:structured-macro> ` +
+				`<ac:structured-macro ac:name="jira"><ac:parameter ac:name="key">PROJ-42</ac:parameter></ac:structured-macro> ` +
+				`<ac:structured-macro ac:name="jira"><ac:parameter ac:name="jqlQuery">project = PROJ</ac:parameter></ac:structured-macro></p>`,
+			wantParts: []string{
+				"**main.go**",
+				"```go\nfmt.Println(\"hi\")\n```",
+				"```\nraw > text\n```",
+				"> [!warning] Watch out",
+				"> Careful now.",
+				"> [!expand] Details",
+				"> Hidden body.",
+				"[READY]",
+				"[PROJ-42](https://jira.example.com/browse/PROJ-42)",
+				"[Jira query: project = PROJ]",
+			},
+		},
+		{
+			name:      "dynamic_anchor_excerpt_include_diagram_unknown",
+			xml:       `<ac:structured-macro ac:name="toc"/><ac:structured-macro ac:name="anchor"><ac:parameter ac:name="">top</ac:parameter></ac:structured-macro><ac:placeholder>Type here</ac:placeholder>` +
+				`<ac:structured-macro ac:name="excerpt"><ac:rich-text-body><p>Keep me</p></ac:rich-text-body></ac:structured-macro>` +
+				`<ac:structured-macro ac:name="include"><ac:parameter ac:name=""><ac:link><ri:page ri:content-title="Shared Doc"/></ac:link></ac:parameter></ac:structured-macro>` +
+				`<ac:structured-macro ac:name="drawio"><ac:parameter ac:name="diagramName">arch.drawio</ac:parameter></ac:structured-macro>` +
+				`<ac:structured-macro ac:name="custom-widget"><ac:parameter ac:name="url">https://example.org</ac:parameter></ac:structured-macro>`,
+			wantParts: []string{
+				"*[toc]*",
+				"Keep me",
+				"*[include: Shared Doc]*",
+				"*[diagram drawio: arch.drawio]*",
+				"*[macro custom-widget: https://example.org]*",
+			},
+			forbid: []string{"Type here", "top"},
+		},
+		{
+			name:      "links_images_emoticon_time_comment_layout",
+			xml:       `<ac:layout><ac:layout-section><ac:layout-cell><p>` +
+				`<ac:link><ri:user ri:userkey="userkey-1"/></ac:link> ` +
+				`<ac:link><ri:user ri:userkey="unknown-key"/></ac:link> ` +
+				`<ac:link><ri:page ri:content-title="API Guide"/></ac:link> ` +
+				`<ac:link><ri:attachment ri:filename="spec 1.pdf"/></ac:link>` +
+				`</p></ac:layout-cell><ac:layout-cell><p>` +
+				`<ac:image ac:alt="Diagram"><ri:attachment ri:filename="arch.png"/></ac:image> ` +
+				`<ac:image><ri:url ri:value="https://cdn.example.com/logo.png"/></ac:image> ` +
+				`<ac:emoticon ac:name="tick"/> <ac:emoticon ac:name="custom-emoji"/> ` +
+				`<time datetime="2026-12-01"/> <ac:inline-comment-marker ac:ref="r1">noted</ac:inline-comment-marker>` +
+				`</p></ac:layout-cell></ac:layout-section></ac:layout>`,
+			wantParts: []string{
+				"[@Ivan Petrov](user:ipetrov)",
+				"[@user](user:key:unknown-key)",
+				"[API Guide](https://wiki.example.com/display/DEV/API+Guide)",
+				"[spec 1.pdf](https://wiki.example.com/download/attachments/123456/spec%201.pdf)",
+				"![Diagram](https://wiki.example.com/download/attachments/123456/arch.png)",
+				"![](https://cdn.example.com/logo.png)",
+				"✅",
+				":custom-emoji:",
+				"2026-12-01",
+				"noted",
+			},
+		},
+		{
+			name:      "empty_storage",
+			xml:       `   `,
+			wantParts: []string{""},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := StorageToMarkdown(tc.xml, opts)
+			if err != nil {
+				t.Fatalf("StorageToMarkdown: %v", err)
+			}
+			if tc.name == "empty_storage" && got != "" {
+				t.Fatalf("empty storage got %q, want empty", got)
+			}
+			for _, want := range tc.wantParts {
+				if want != "" && !strings.Contains(got, want) {
+					t.Errorf("output missing %q\n--- got ---\n%s", want, got)
+				}
+			}
+			for _, bad := range tc.forbid {
+				if strings.Contains(got, bad) {
+					t.Errorf("output contains forbidden %q\n--- got ---\n%s", bad, got)
+				}
+			}
+		})
+	}
+
+	// Golden file pair check.
+	xmlBytes, err := os.ReadFile(filepath.Join("..", "..", "testdata", "convert", "page_sample.xml"))
+	if err != nil {
+		t.Fatalf("read golden xml: %v", err)
+	}
+	wantMD, err := os.ReadFile(filepath.Join("..", "..", "testdata", "convert", "page_sample.md"))
+	if err != nil {
+		t.Fatalf("read golden md: %v", err)
+	}
+	gotMD, err := StorageToMarkdown(string(xmlBytes), opts)
+	if err != nil {
+		t.Fatalf("StorageToMarkdown golden: %v", err)
+	}
+	if strings.TrimSpace(gotMD) != strings.TrimSpace(string(wantMD)) {
+		t.Fatalf("golden mismatch:\n--- got ---\n%s\n--- want ---\n%s", gotMD, string(wantMD))
+	}
+}
+
+func FuzzStorageToMarkdown(f *testing.F) {
+	f.Add(`<p>Hello <strong>world</strong></p>`)
+	f.Add(`<ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[x > y]]></ac:plain-text-body></ac:structured-macro>`)
+	f.Add(`<table><tr><td colspan="3">a</td></tr><tr><td rowspan="2">b</td></tr></table>`)
+	f.Add(`<ac:link><ri:page ri:content-title="Test"/></ac:link>`)
+	f.Fuzz(func(_ *testing.T, input string) {
+		_, _ = StorageToMarkdown(input, StorageToMarkdownOptions{
+			BaseURL:  "https://wiki.example.com",
+			SpaceKey: "DEV",
+			PageID:   "1",
+		})
+	})
+}

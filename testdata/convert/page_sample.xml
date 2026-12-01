@@ -1,0 +1,10 @@
+<h2>Overview</h2>
+<p>See <ac:link><ri:page ri:content-title="Setup Guide"/></ac:link> for details.</p>
+<ac:structured-macro ac:name="info">
+  <ac:parameter ac:name="title">Note</ac:parameter>
+  <ac:rich-text-body><p>Requires <strong>Go 1.27</strong>.</p></ac:rich-text-body>
+</ac:structured-macro>
+<ac:structured-macro ac:name="code">
+  <ac:parameter ac:name="language">bash</ac:parameter>
+  <ac:plain-text-body><![CDATA[atlctl doctor]]></ac:plain-text-body>
+</ac:structured-macro>
