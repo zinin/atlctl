@@ -78,11 +78,15 @@ func newAuthLoginCmd(a *app) *cobra.Command {
 				return err
 			}
 
-			store := &config.ConfigTokenStore{Cfg: cfg}
+			fresh, err := a.loadConfigOrEmpty()
+			if err != nil {
+				return err
+			}
+			store := &config.ConfigTokenStore{Cfg: fresh}
 			if err := store.Set(normURL, config.NewSecret(rawToken)); err != nil {
 				return err
 			}
-			if err := cfg.Save(); err != nil {
+			if err := fresh.Save(); err != nil {
 				return err
 			}
 

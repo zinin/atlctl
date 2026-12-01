@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -648,4 +649,103 @@ func TestRootFlagsValidationDebugOverrideUsageMatcherAndLongHelp(t *testing.T) {
 		}
 	}
 	checkCmd(root)
+}
+
+type hookReader struct {
+	before func()
+	fired  bool
+	r      io.Reader
+}
+
+func (h *hookReader) Read(p []byte) (int, error) {
+	if !h.fired {
+		h.fired = true
+		if h.before != nil {
+			h.before()
+		}
+	}
+	return h.r.Read(p)
+}
+
+func TestAuthLoginPreservesConcurrentConfigChanges(t *testing.T) {
+	const goodToken = "atlctl-concurrent-login-token"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/rest/api/2/serverInfo":
+			_, _ = w.Write([]byte(`{"baseUrl":"` + "http://" + r.Host + `","version":"10.3.2"}`))
+		case "/rest/api/2/myself":
+			if r.Header.Get("Authorization") != "Bearer "+goodToken {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"name":"ipetrov","key":"u1","displayName":"Ivan Petrov","active":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.yaml")
+	initial := config.Empty(cfgPath)
+	initial.Profiles["work"] = config.Profile{Jira: srv.URL}
+	initial.ProfileOrder = []string{"work"}
+	initial.Instances[srv.URL] = config.Instance{}
+	initial.InstanceOrder = []string{srv.URL}
+	if err := initial.Save(); err != nil {
+		t.Fatalf("save initial config: %v", err)
+	}
+
+	var out, errBuf bytes.Buffer
+	rt := &Runtime{
+		In: &hookReader{
+			before: func() {
+				// Simulate another command modifying config.yaml while auth login waits for stdin.
+				other, err := config.Load(cfgPath)
+				if err != nil {
+					t.Errorf("concurrent load: %v", err)
+					return
+				}
+				other.Profiles["concurrent"] = config.Profile{Confluence: "https://wiki.other.example.com"}
+				other.ProfileOrder = append(other.ProfileOrder, "concurrent")
+				inst := other.Instances[srv.URL]
+				inst.Aliases = append(inst.Aliases, "https://alias-jira.example.com")
+				other.Instances[srv.URL] = inst
+				if err := other.Save(); err != nil {
+					t.Errorf("concurrent save: %v", err)
+				}
+			},
+			r: strings.NewReader(goodToken + "\n"),
+		},
+		Out:   &out,
+		Err:   &errBuf,
+		Getwd: func() (string, error) { return tmp, nil },
+		LookupEnv: func(k string) (string, bool) {
+			if k == "ATLCTL_CONFIG" {
+				return cfgPath, true
+			}
+			return "", false
+		},
+	}
+
+	code := ExecuteWithRuntime(rt, []string{"auth", "login", srv.URL})
+	if code != 0 {
+		t.Fatalf("auth login failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	reloaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("reload config: %v", err)
+	}
+	if got := reloaded.Instances[srv.URL].Token.Value(); got != goodToken {
+		t.Fatalf("saved token = %q, want %q", got, goodToken)
+	}
+	if _, ok := reloaded.Profiles["concurrent"]; !ok {
+		t.Fatalf("concurrent profile was overwritten by auth login")
+	}
+	aliases := reloaded.Instances[srv.URL].Aliases
+	if len(aliases) != 1 || aliases[0] != "https://alias-jira.example.com" {
+		t.Fatalf("concurrent alias was overwritten by auth login: %v", aliases)
+	}
 }
