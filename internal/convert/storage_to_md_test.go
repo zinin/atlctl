@@ -109,6 +109,16 @@ func TestStorageToMarkdownGoldenTable(t *testing.T) {
 			},
 		},
 		{
+			name: "multiline_code_macro_and_space_link",
+			xml: `<p><ac:link><ri:space ri:space-key="DOCS"/></ac:link> — documentation</p>` +
+				`<ac:structured-macro ac:name="code"><ac:parameter ac:name="language">bash</ac:parameter>` +
+				`<ac:plain-text-body><![CDATA[line1` + "\n" + `  line2` + "\n" + `line3]]></ac:plain-text-body></ac:structured-macro>`,
+			wantParts: []string{
+				"[DOCS](https://wiki.example.com/display/DOCS) — documentation",
+				"```bash\nline1\n  line2\nline3\n```",
+			},
+		},
+		{
 			name:      "empty_storage",
 			xml:       `   `,
 			wantParts: []string{""},

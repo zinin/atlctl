@@ -93,8 +93,11 @@ func TestSearchCQLBuilderAndHighlightConversion(t *testing.T) {
 	if !strings.Contains(seenCQL, `siteSearch ~ "my \"camera\""`) || !strings.Contains(seenCQL, `space = "~user"`) || !strings.Contains(seenCQL, `type = page`) {
 		t.Fatalf("unexpected CQL: %q", seenCQL)
 	}
-	if len(res.Results) != 1 || res.Results[0].Excerpt != "Setup **camera** stream" {
-		t.Fatalf("highlight conversion failed: %+v", res.Results)
+	if len(res.Results) != 1 || res.Results[0].Excerpt != "Setup **camera** stream" || res.Results[0].Space != "~user" {
+		t.Fatalf("highlight/space conversion failed: %+v", res.Results)
+	}
+	if got := convertHighlights("cat a &gt;&gt; b @@@hl@@@docker@@@endhl@@@"); got != "cat a >> b **docker**" {
+		t.Fatalf("entity unescape in highlight failed: %q", got)
 	}
 }
 

@@ -134,6 +134,9 @@ func TestFormattersAndTable(t *testing.T) {
 	if got := FormatUser("", "ipetrov"); got != "ipetrov" {
 		t.Fatalf("FormatUser no display = %q", got)
 	}
+	if got := FormatUser("Unknown User (legacy@example.com)", "legacy@example.com"); got != "Unknown User (legacy@example.com)" {
+		t.Fatalf("FormatUser must not duplicate parenthesized username, got %q", got)
+	}
 	if got := FormatBytes(512); got != "512 B" {
 		t.Fatalf("FormatBytes(512) = %q", got)
 	}

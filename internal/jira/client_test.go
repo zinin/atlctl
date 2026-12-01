@@ -94,7 +94,7 @@ func TestGetIssueWithPaginationRemoteLinksAndCustomFields(t *testing.T) {
 
 func TestSearchUsesPostSearchAndPaginatesUpToLimit(t *testing.T) {
 	var seenMethod, seenPath string
-	var seenValidate string
+	var seenValidate bool
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -106,7 +106,7 @@ func TestSearchUsesPostSearchAndPaginatesUpToLimit(t *testing.T) {
 		seenPath = r.URL.Path
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		seenValidate, _ = body["validateQuery"].(string)
+		seenValidate, _ = body["validateQuery"].(bool)
 		calls++
 		if calls == 1 {
 			_, _ = w.Write(readFixture(t, "search.json"))
@@ -122,8 +122,8 @@ func TestSearchUsesPostSearchAndPaginatesUpToLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Search: %v", err)
 	}
-	if seenMethod != http.MethodPost || seenPath != "/rest/api/2/search" || seenValidate != "strict" {
-		t.Fatalf("search request mismatch: %s %s validate=%q", seenMethod, seenPath, seenValidate)
+	if seenMethod != http.MethodPost || seenPath != "/rest/api/2/search" || !seenValidate {
+		t.Fatalf("search request mismatch: %s %s validate=%v", seenMethod, seenPath, seenValidate)
 	}
 	if res.Total != 3 || len(res.Issues) != 3 || res.Issues[2].Key != "PROJ-125" {
 		t.Fatalf("unexpected search pagination result: %+v", res)

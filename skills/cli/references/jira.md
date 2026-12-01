@@ -25,7 +25,7 @@ Default output includes summary, type, status, priority, resolution, assignee, r
 
 ## Searching with JQL
 
-`atlctl jira search` calls Data Center `POST /rest/api/2/search` with `validateQuery: "strict"`.
+`atlctl jira search` calls Data Center `POST /rest/api/2/search` with `validateQuery: true`.
 
 ```bash
 atlctl jira search 'project = PROJ AND status != Done ORDER BY updated DESC'

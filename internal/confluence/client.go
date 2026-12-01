@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"html"
 	"net/url"
 	"strconv"
 	"strings"
@@ -270,23 +271,30 @@ func (c *Client) Search(ctx context.Context, opts SearchOptions) (*SearchResult,
 	q.Set("limit", strconv.Itoa(limit))
 	q.Set("start", strconv.Itoa(start))
 	q.Set("excerpt", "highlight")
+	q.Set("expand", "content.space")
 
 	var raw struct {
 		Start     int `json:"start"`
 		Limit     int `json:"limit"`
 		TotalSize int `json:"totalSize"`
 		Results   []struct {
-			Title        string `json:"title"`
-			Excerpt      string `json:"excerpt"`
-			URL          string `json:"url"`
-			LastModified string `json:"lastModified"`
-			Content      struct {
+			Title                 string `json:"title"`
+			Excerpt               string `json:"excerpt"`
+			URL                   string `json:"url"`
+			LastModified          string `json:"lastModified"`
+			ResultGlobalContainer struct {
+				DisplayURL string `json:"displayUrl"`
+			} `json:"resultGlobalContainer"`
+			Content struct {
 				ID    string `json:"id"`
 				Type  string `json:"type"`
 				Title string `json:"title"`
 				Space struct {
 					Key string `json:"key"`
 				} `json:"space"`
+				Expandable struct {
+					Space string `json:"space"`
+				} `json:"_expandable"`
 				Links struct {
 					WebUI string `json:"webui"`
 				} `json:"_links"`
@@ -308,6 +316,20 @@ func (c *Client) Search(ctx context.Context, opts SearchOptions) (*SearchResult,
 		if title == "" {
 			title = stripHighlightTags(r.Title)
 		}
+		spaceKey := r.Content.Space.Key
+		if spaceKey == "" && r.Content.Expandable.Space != "" {
+			if idx := strings.LastIndexByte(r.Content.Expandable.Space, '/'); idx >= 0 {
+				spaceKey = r.Content.Expandable.Space[idx+1:]
+			}
+		}
+		if spaceKey == "" && strings.HasPrefix(r.ResultGlobalContainer.DisplayURL, "/display/") {
+			rest := strings.TrimPrefix(r.ResultGlobalContainer.DisplayURL, "/display/")
+			if idx := strings.IndexByte(rest, '/'); idx >= 0 {
+				spaceKey = rest[:idx]
+			} else {
+				spaceKey = rest
+			}
+		}
 		webui := r.Content.Links.WebUI
 		if webui == "" {
 			webui = r.URL
@@ -322,7 +344,7 @@ func (c *Client) Search(ctx context.Context, opts SearchOptions) (*SearchResult,
 			ID:           r.Content.ID,
 			Type:         r.Content.Type,
 			Title:        title,
-			Space:        r.Content.Space.Key,
+			Space:        spaceKey,
 			URL:          itemURL,
 			LastModified: normalizeRFC3339(r.LastModified),
 			Excerpt:      convertHighlights(r.Excerpt),
@@ -334,12 +356,14 @@ func (c *Client) Search(ctx context.Context, opts SearchOptions) (*SearchResult,
 func convertHighlights(s string) string {
 	s = strings.ReplaceAll(s, "@@@hl@@@", "**")
 	s = strings.ReplaceAll(s, "@@@endhl@@@", "**")
+	s = html.UnescapeString(s)
 	return strings.TrimSpace(s)
 }
 
 func stripHighlightTags(s string) string {
 	s = strings.ReplaceAll(s, "@@@hl@@@", "")
 	s = strings.ReplaceAll(s, "@@@endhl@@@", "")
+	s = html.UnescapeString(s)
 	return strings.TrimSpace(s)
 }
 

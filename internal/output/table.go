@@ -56,6 +56,9 @@ func FormatUser(displayName, username string) string {
 	username = strings.TrimSpace(username)
 	switch {
 	case displayName != "" && username != "":
+		if strings.Contains(displayName, "("+username+")") {
+			return displayName
+		}
 		return fmt.Sprintf("%s (%s)", displayName, username)
 	case displayName != "":
 		return displayName

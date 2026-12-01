@@ -276,7 +276,8 @@ func downloadOne(ctx context.Context, client *httpx.Client, item Item, dest stri
 
 	status := "downloaded"
 	if item.Size > 0 && written != item.Size {
-		rebuiltOnTheFly := item.IsWiki && strings.HasPrefix(strings.ToLower(item.MIMEType), "image/") && sr.ContentLength < 0 && sr.Chunked
+		rebuiltOnTheFly := item.IsWiki && sr.ContentLength < 0 && sr.Chunked &&
+			(isImageMIME(item.MIMEType) || isImageMIME(sr.ContentType) || isImageMIME(DetectMIME(item.Filename)))
 		if !rebuiltOnTheFly {
 			fr.Status = "failed"
 			fr.Error = fmt.Sprintf("received %d bytes, expected %d", written, item.Size)
@@ -294,6 +295,10 @@ func downloadOne(ctx context.Context, client *httpx.Client, item Item, dest stri
 	fr.Size = written
 	fr.Status = status
 	return fr
+}
+
+func isImageMIME(ct string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(ct)), "image/")
 }
 
 func isUnexpectedHTML(respCT, itemMIME string) bool {

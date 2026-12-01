@@ -82,13 +82,15 @@ func TestDownloadConfluenceChunkedJPEGRebuilt(t *testing.T) {
 	dir := t.TempDir()
 	items := []Item{{
 		ID: "10", Filename: "photo.jpg", MIMEType: "image/jpeg", Size: 99999, URL: srv.URL + "/photo.jpg", IsWiki: true,
+	}, {
+		ID: "11", Filename: "uploaded-without-mime.jpg", MIMEType: "application/octet-stream", Size: 99999, URL: srv.URL + "/photo.jpg", IsWiki: true,
 	}}
 	res, err := DownloadAll(context.Background(), client, items, DownloadOptions{Dir: dir, BaseDir: dir})
 	if err != nil {
 		t.Fatalf("expected rebuilt JPEG accepted, got err=%v", err)
 	}
-	if len(res.Files) != 1 || res.Files[0].Status != "rebuilt" {
-		t.Fatalf("expected status rebuilt, got %+v", res.Files)
+	if len(res.Files) != 2 || res.Files[0].Status != "rebuilt" || res.Files[1].Status != "rebuilt" {
+		t.Fatalf("expected status rebuilt for both JPEGs, got %+v", res.Files)
 	}
 }
 

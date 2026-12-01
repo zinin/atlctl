@@ -106,20 +106,25 @@ func renderHTMLDoc(doc *html.Node, opts StorageToMarkdownOptions) (string, error
 }
 
 type confluencePlugin struct {
-	opts StorageToMarkdownOptions
+	opts            StorageToMarkdownOptions
+	plainTextBodies map[*html.Node]string
 }
 
 func (p *confluencePlugin) Name() string { return "confluence" }
 
 func (p *confluencePlugin) Init(conv *converter.Converter) error {
 	prio := converter.PriorityEarly - 10
+	p.plainTextBodies = map[*html.Node]string{}
 
-	// Resolve relative hrefs on <a> elements and guard empty inline Confluence nodes
-	// from having surrounding whitespace stripped by base.preRenderCollapse.
+	// Resolve relative hrefs on <a> elements, snapshot raw <ac:plain-text-body> text
+	// before base.preRenderCollapse strips newlines, and guard empty inline Confluence nodes.
 	conv.Register.PreRenderer(func(_ converter.Context, doc *html.Node) {
 		var walk func(*html.Node)
 		walk = func(n *html.Node) {
 			if n.Type == html.ElementNode {
+				if n.Data == "ac:plain-text-body" {
+					p.plainTextBodies[n] = htmlNodeRawText(n)
+				}
 				if n.Data == "a" && p.opts.BaseURL != "" {
 					for i := range n.Attr {
 						if n.Attr[i].Key == "href" {
@@ -139,7 +144,7 @@ func (p *confluencePlugin) Init(conv *converter.Converter) error {
 	}, converter.PriorityEarly)
 
 	// Mark ri:* children inline so collapse never treats them as block boundaries.
-	for _, riTag := range []string{"ri:page", "ri:user", "ri:attachment", "ri:url", "ac:parameter"} {
+	for _, riTag := range []string{"ri:page", "ri:user", "ri:attachment", "ri:url", "ri:space", "ac:parameter"} {
 		conv.Register.TagType(riTag, converter.TagTypeInline, prio)
 	}
 
@@ -249,7 +254,7 @@ func (p *confluencePlugin) renderMacro(ctx converter.Context, w converter.Writer
 		}
 		codeText := ""
 		if plainBody != nil {
-			codeText = htmlNodeRawText(plainBody)
+			codeText = p.plainText(plainBody)
 		} else if richBody != nil {
 			codeText = htmlNodeRawText(richBody)
 		}
@@ -277,7 +282,7 @@ func (p *confluencePlugin) renderMacro(ctx converter.Context, w converter.Writer
 		if richBody != nil {
 			body = strings.TrimSpace(renderChildrenToString(ctx, richBody))
 		} else if plainBody != nil {
-			body = strings.TrimSpace(htmlNodeRawText(plainBody))
+			body = strings.TrimSpace(p.plainText(plainBody))
 		}
 		var lines []string
 		lines = append(lines, header)
@@ -360,7 +365,7 @@ func (p *confluencePlugin) renderMacro(ctx converter.Context, w converter.Writer
 		if richBody != nil {
 			body = strings.TrimSpace(renderChildrenToString(ctx, richBody))
 		} else if plainBody != nil {
-			body = strings.TrimSpace(htmlNodeRawText(plainBody))
+			body = strings.TrimSpace(p.plainText(plainBody))
 		}
 		if title != "" || body != "" {
 			var b strings.Builder
@@ -456,10 +461,32 @@ func (p *confluencePlugin) renderAcLink(ctx converter.Context, w converter.Write
 		return converter.RenderSuccess
 	}
 
+	if sp := findHTMLChild(n, "ri:space"); sp != nil {
+		spaceKey := strings.TrimSpace(htmlAttr(sp, "ri:space-key"))
+		label := linkText
+		if label == "" {
+			label = spaceKey
+		}
+		if spaceKey != "" && p.opts.BaseURL != "" {
+			href := fmt.Sprintf("%s/display/%s", strings.TrimRight(p.opts.BaseURL, "/"), url.PathEscape(spaceKey))
+			_, _ = w.WriteString(fmt.Sprintf("[%s](%s)", label, href))
+			return converter.RenderSuccess
+		}
+		_, _ = w.WriteString(label)
+		return converter.RenderSuccess
+	}
+
 	if linkText != "" {
 		_, _ = w.WriteString(linkText)
 	}
 	return converter.RenderSuccess
+}
+
+func (p *confluencePlugin) plainText(n *html.Node) string {
+	if raw, ok := p.plainTextBodies[n]; ok {
+		return raw
+	}
+	return htmlNodeRawText(n)
 }
 
 func (p *confluencePlugin) renderAcImage(_ converter.Context, w converter.Writer, n *html.Node) converter.RenderStatus {

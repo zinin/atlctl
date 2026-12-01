@@ -334,7 +334,7 @@ func (c *Client) Search(ctx context.Context, opts SearchOptions) (*SearchResult,
 			"startAt":       curStart,
 			"maxResults":    want,
 			"fields":        fields,
-			"validateQuery": "strict",
+			"validateQuery": true,
 		}
 		var page struct {
 			StartAt    int        `json:"startAt"`
