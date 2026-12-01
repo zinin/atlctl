@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"context"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -8,7 +10,13 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/zinin/atlctl/internal/config"
+	"github.com/zinin/atlctl/internal/confluence"
+	"github.com/zinin/atlctl/internal/httpx"
+	"github.com/zinin/atlctl/internal/jira"
 	"github.com/zinin/atlctl/internal/output"
+	"github.com/zinin/atlctl/internal/profile"
+	"github.com/zinin/atlctl/internal/safety"
 )
 
 // Runtime encapsulates I/O and environment dependencies for CLI commands.
@@ -55,6 +63,16 @@ func (a *app) env(key string) string {
 	return v
 }
 
+func (a *app) cwd() string {
+	if a.rt != nil && a.rt.Getwd != nil {
+		if d, err := a.rt.Getwd(); err == nil {
+			return d
+		}
+	}
+	d, _ := os.Getwd()
+	return d
+}
+
 func (a *app) effectiveProfile() string {
 	if a.flags.Profile != "" {
 		return a.flags.Profile
@@ -68,6 +86,90 @@ func (a *app) effectiveDebug() bool {
 	}
 	v := strings.TrimSpace(a.env("ATLCTL_DEBUG"))
 	return v == "1" || strings.EqualFold(v, "true")
+}
+
+func (a *app) writer() *output.Writer {
+	return &output.Writer{
+		Out:  a.rt.Out,
+		Err:  a.rt.Err,
+		JSON: a.flags.JSON,
+	}
+}
+
+func (a *app) configPath() (string, error) {
+	return config.ResolveConfigPath(a.flags.Config, a.rt.LookupEnv)
+}
+
+func (a *app) loadConfig() (*config.Config, error) {
+	if cfg, ok, err := config.LoadFromEnv(a.rt.LookupEnv); ok {
+		return cfg, err
+	}
+	p, err := a.configPath()
+	if err != nil {
+		return nil, output.WrapError(output.ExitConfig, "config_path_error", err.Error(), "", err)
+	}
+	return config.Load(p)
+}
+
+func (a *app) loadConfigOrEmpty() (*config.Config, error) {
+	p, err := a.configPath()
+	if err != nil {
+		return nil, output.WrapError(output.ExitConfig, "config_path_error", err.Error(), "", err)
+	}
+	return config.LoadOrEmpty(p)
+}
+
+func (a *app) newHTTPClient(instanceURL string, inst config.Instance) (*httpx.Client, error) {
+	return httpx.New(httpx.Options{
+		BaseURL:  instanceURL,
+		Token:    inst.Token,
+		CAFile:   inst.CAFile,
+		Insecure: inst.Insecure,
+		Timeout:  a.flags.Timeout,
+		Debug:    a.effectiveDebug(),
+		DebugOut: a.rt.Err,
+		WarnOut:  a.rt.Err,
+	})
+}
+
+func (a *app) jiraClient(hc any) *jira.Client {
+	return jira.New(hc.(*httpx.Client))
+}
+
+func (a *app) confluenceClient(hc any) *confluence.Client {
+	return confluence.New(hc.(*httpx.Client))
+}
+
+func (a *app) newResolver(cfg *config.Config) *profile.Resolver {
+	cachePath, _ := config.DefaultCachePath(a.rt.LookupEnv)
+	cache, _ := profile.LoadProjectCache(cachePath)
+	return &profile.Resolver{
+		Cfg:     cfg,
+		Cache:   cache,
+		WarnOut: a.rt.Err,
+		FetchProjects: func(ctx context.Context, instanceURL string, inst config.Instance) ([]string, error) {
+			hc, err := a.newHTTPClient(instanceURL, inst)
+			if err != nil {
+				return nil, err
+			}
+			return jira.New(hc).Projects(ctx)
+		},
+	}
+}
+
+func (a *app) logDebugResolved(res profile.Resolved) {
+	if a.effectiveDebug() && a.rt.Err != nil {
+		_, _ = fmt.Fprintf(a.rt.Err, "debug: resolved profile=%s instance=%s rule=%s (%s)\n",
+			res.ProfileName, res.InstanceURL, res.Rule, res.Detail)
+	}
+}
+
+func (a *app) journal() *safety.Journal {
+	p, err := config.DefaultJournalPath(a.rt.LookupEnv)
+	if err != nil {
+		return nil
+	}
+	return &safety.Journal{Path: p}
 }
 
 // NewRootCmd builds the root Cobra command tree with all global flags.
@@ -100,23 +202,20 @@ func NewRootCmd(rt *Runtime) *cobra.Command {
 	pf.BoolVar(&a.flags.Debug, "debug", false, "Print request diagnostics to stderr (overrides ATLCTL_DEBUG=1)")
 	pf.DurationVar(&a.flags.Timeout, "timeout", 60*time.Second, "API call timeout")
 
-	root.AddCommand(newVersionCmd(a))
+	root.AddCommand(
+		newVersionCmd(a),
+		newProfileCmd(a),
+		newAuthCmd(a),
+		newConfigCmd(a),
+		newDoctorCmd(a),
+	)
 	root.InitDefaultCompletionCmd()
 	return root
 }
 
-func (a *app) writer() *output.Writer {
-	return &output.Writer{
-		Out:  a.rt.Out,
-		Err:  a.rt.Err,
-		JSON: a.flags.JSON,
-	}
-}
-
 // Execute runs atlctl with args and returns the process exit code.
 func Execute(args []string) int {
-	rt := DefaultRuntime()
-	return ExecuteWithRuntime(rt, args)
+	return ExecuteWithRuntime(DefaultRuntime(), args)
 }
 
 // ExecuteWithRuntime runs atlctl with a custom Runtime and returns the exit code.
