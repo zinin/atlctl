@@ -102,12 +102,33 @@ atlctl doctor
 - `atlctl doctor`
 - `atlctl completion bash|zsh|fish|powershell`
 
-### Jira (Stage 1 — Read)
+### Jira (Read & Write)
 
+Read & metadata:
 - `atlctl jira issue get TARGET [--fields LIST] [--all-fields] [--comments N|all] [-o FILE]`
 - `atlctl jira search JQL [--limit N] [--start N] [--fields LIST] [-o FILE]`
+- `atlctl jira comment get TARGET COMMENT_ID [--rendered]`
+- `atlctl jira issue transitions TARGET`
+- `atlctl jira project meta PROJECT [--type TYPE]`
+- `atlctl jira project components PROJECT`
+- `atlctl jira field search QUERY [--custom]`
+- `atlctl jira field options FIELD (--project P --type TYPE | --issue TARGET)`
+- `atlctl jira link types`
+- `atlctl jira user search QUERY [--project P | --issue TARGET]`
 - `atlctl jira attachment list TARGET`
 - `atlctl jira attachment download TARGET [ID|NAME...] [--dir DIR] [--only FILTERS] [--force]`
+
+Write (preview with exit code `10` unless `--yes` is passed):
+- `atlctl jira comment add TARGET (--body T | --body-file F) [--visibility role:NAME|group:NAME]`
+- `atlctl jira comment edit TARGET COMMENT_ID (--body T | --body-file F)`
+- `atlctl jira comment delete TARGET COMMENT_ID`
+- `atlctl jira issue create --project P --type TYPE --summary S [--description T | --description-file F] [--field K=V]... [--fields-json FILE] [--parent KEY] [--assignee U] [--labels a,b] [--components x,y] [--priority N]`
+- `atlctl jira issue update TARGET [--summary S] [--description T | --description-file F] [--field K=V]... [--add-label L]... [--remove-label L]... [--fields-json FILE]`
+- `atlctl jira issue delete TARGET [--with-subtasks]`
+- `atlctl jira issue transition TARGET TRANSITION [--field K=V]... [--fields-json FILE] [--comment T | --comment-file F] [--resolution NAME]`
+- `atlctl jira link create FROM TYPE TO [--comment T]`
+- `atlctl jira attachment upload TARGET FILE... [--name NAME]`
+- `atlctl jira attachment delete TARGET ATTACHMENT_ID`
 
 ### Confluence (Stage 1 — Read)
 
@@ -125,7 +146,7 @@ Global flags: `--profile`, `--config`, `--json`, `-o/--output`, `-y/--yes`, `--d
 `atlctl` runs as the same OS user as the agent, so enforce final write approval in your agent host:
 - **Claude Code:** allow read commands in `~/.claude/settings.json` and add `"ask"` rules for `--yes`/`-y` and for `-o`/`--output`/`--dir` (`"Bash(*atlctl* -o*)"`, `"Bash(*atlctl*--output*)"`, `"Bash(*atlctl*--dir*)"`) (lexical-matching caveat: these are accidental-write guards, not a hard security boundary).
 - **Antigravity:** list only read command prefixes (`command(atlctl jira issue get)`, etc.) in `~/.gemini/antigravity-cli/settings.json` under `permissions.allow`.
-- **Codex CLI:** configure Starlark `prefix_rule` entries in `~/.codex/rules/default.rules` with `decision="allow"` for read commands only (Stage 1 has no write commands).
+- **Codex CLI:** configure Starlark `prefix_rule` entries in `~/.codex/rules/default.rules` with `decision="allow"` for read commands and `decision="prompt"` for write commands.
 
 Prefix-based hosts (Antigravity, Codex) cannot exclude `-o`/`--output`/`--dir` flags from allowed read prefixes; see [skills/cli/references/safety.md](skills/cli/references/safety.md) for trade-offs and full copy-pasteable configs.
 

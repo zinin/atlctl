@@ -17,3 +17,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Safe streaming attachment downloader with Windows/macOS/Linux filename sanitization, NFC/casefold collision handling, symlink escape protection, `.part` atomic writes, and Confluence chunked JPEG `rebuilt` handling.
   - JSON (`schema_version: 1`) envelope, typed exit codes (`0..8, 10`), and `journal.jsonl` foundation.
   - Plugin manifests (`.claude-plugin/plugin.json`, `.antigravity-plugin/plugin.json`), cross-platform install scripts (`scripts/install.sh`, `scripts/install.ps1`), and agent skills (`skills/cli`, `skills/setup`).
+- **Stage 2 — Jira Writes:**
+  - Write safety framework (`internal/safety`): preview/`--yes` gate (exit `10`), `read_only` enforcement before preview (exit `5`), own-object delete checks, optimistic version check helper, unified diff with 400-line truncation, Jira wiki Markdown trap warnings, and cross-process locked `journal.jsonl` rotation.
+  - Stage 2 Jira DC read commands: `jira comment get [--rendered]`, `jira issue transitions`, `jira project meta [--type]`, `jira project components`, `jira field search [--custom]`, `jira field options`, `jira link types`, and `jira user search` (`username=` param).
+  - Stage 2 Jira DC write commands: `jira comment add|edit|delete`, `jira issue create|update|delete|transition`, `jira link create` (with cross-instance guard), and `jira attachment upload|delete` (explicit per-part `Content-Type`, partial upload exit `8`, mention scan, and post-delete verification).
+  - Updated `skills/cli` with Jira write recipes, Jira wiki markup traps, and expanded host permission configs.

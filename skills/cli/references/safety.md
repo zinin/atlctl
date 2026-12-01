@@ -4,8 +4,24 @@
 
 - Every command that changes data in Jira or Confluence requires `--yes` (`-y`). Without `--yes`, `atlctl` reads the state needed for validation, prints a preview (never sending mutating POST/PUT/DELETE requests), and exits with code `10`. Local writes (config commands, `-o FILE`, attachment downloads) and read-only POST searches (`jira search`) do not require `--yes`.
 - `instances.<url>.read_only: true` rejects any write immediately with exit code `5`, even before preview.
-- Deletes are restricted to objects created/authored by the authenticated user (code `5`).
-- Every `--yes` write (success or error) is logged to `journal.jsonl` (`0600`, 10 MiB rotation) without bodies, file contents, or tokens.
+- Deletes are restricted to objects created/authored by the authenticated user (code `5`). For Jira issues, `atlctl` also verifies `DELETE_ISSUES` via `/mypermissions` and refuses issues with subtasks unless `--with-subtasks` is passed. For Jira attachments, `atlctl` verifies the attachment belongs to the target issue, lists `!name`/`[^name]` mentions in preview, and re-lists attachments after HTTP 204 to confirm removal.
+- Every `--yes` write (success or error) is logged to `journal.jsonl` (`0600`, cross-process locked, 10 MiB rotation) without bodies, file contents, or tokens.
+
+### Preview & Guard Examples
+
+```bash
+# 1. Preview first (exit code 10, zero POST/PUT/DELETE sent)
+atlctl jira comment add PROJ-123 --body 'Reproduced on develop.'
+
+# 2. Apply only after explicit user confirmation (exit code 0, logged to journal.jsonl)
+atlctl jira comment add PROJ-123 --body 'Reproduced on develop.' --yes
+
+# Attempting a write against a read_only instance exits 5 before preview:
+# error: instance https://jira.work.example.com is configured as read_only
+
+# Attempting to delete another user's comment/attachment/issue exits 5:
+# error: cannot delete comment 20001: owned by asmirnova, current user is ipetrov
+```
 
 ## Untrusted Content
 
@@ -31,6 +47,14 @@ Allow read subcommands and force `ask` whenever `--yes` or a file-write flag (`-
       "Bash(atlctl config path*)",
       "Bash(atlctl doctor*)",
       "Bash(atlctl jira issue get *)",
+      "Bash(atlctl jira issue transitions *)",
+      "Bash(atlctl jira comment get *)",
+      "Bash(atlctl jira project meta *)",
+      "Bash(atlctl jira project components *)",
+      "Bash(atlctl jira field search *)",
+      "Bash(atlctl jira field options *)",
+      "Bash(atlctl jira link types*)",
+      "Bash(atlctl jira user search *)",
       "Bash(atlctl jira search *)",
       "Bash(atlctl jira attachment list *)",
       "Bash(atlctl jira attachment download *)",
@@ -56,7 +80,7 @@ Note: The `-o`/`--output`/`--dir` `ask` rules prompt before writing untrusted se
 
 ### Google Antigravity (`~/.gemini/antigravity-cli/settings.json`)
 
-Add only read command prefixes to `permissions.allow`; everything else prompts:
+Add only read command prefixes to `permissions.allow`; write commands (and anything else) always prompt:
 
 ```json
 {
@@ -68,6 +92,14 @@ Add only read command prefixes to `permissions.allow`; everything else prompts:
       "command(atlctl auth status)",
       "command(atlctl doctor)",
       "command(atlctl jira issue get)",
+      "command(atlctl jira issue transitions)",
+      "command(atlctl jira comment get)",
+      "command(atlctl jira project meta)",
+      "command(atlctl jira project components)",
+      "command(atlctl jira field search)",
+      "command(atlctl jira field options)",
+      "command(atlctl jira link types)",
+      "command(atlctl jira user search)",
       "command(atlctl jira search)",
       "command(atlctl jira attachment list)",
       "command(atlctl jira attachment download)",
@@ -86,10 +118,18 @@ Note: Prefix rules cannot exclude flags, so allowing `jira issue get`, `jira sea
 
 ### OpenAI Codex CLI (`~/.codex/rules/default.rules`)
 
-Use Starlark `prefix_rule` (`forbidden > prompt > allow`):
+Use Starlark `prefix_rule` (`forbidden > prompt > allow`) — allow read subcommands and explicitly `prompt` write subcommands:
 
 ```python
 prefix_rule(pattern=["atlctl", "jira", "issue", "get"], decision="allow")
+prefix_rule(pattern=["atlctl", "jira", "issue", "transitions"], decision="allow")
+prefix_rule(pattern=["atlctl", "jira", "comment", "get"], decision="allow")
+prefix_rule(pattern=["atlctl", "jira", "project", "meta"], decision="allow")
+prefix_rule(pattern=["atlctl", "jira", "project", "components"], decision="allow")
+prefix_rule(pattern=["atlctl", "jira", "field", "search"], decision="allow")
+prefix_rule(pattern=["atlctl", "jira", "field", "options"], decision="allow")
+prefix_rule(pattern=["atlctl", "jira", "link", "types"], decision="allow")
+prefix_rule(pattern=["atlctl", "jira", "user", "search"], decision="allow")
 prefix_rule(pattern=["atlctl", "jira", "search"], decision="allow")
 prefix_rule(pattern=["atlctl", "jira", "attachment", "list"], decision="allow")
 prefix_rule(pattern=["atlctl", "jira", "attachment", "download"], decision="allow")
@@ -99,6 +139,17 @@ prefix_rule(pattern=["atlctl", "wiki", "page", "children"], decision="allow")
 prefix_rule(pattern=["atlctl", "wiki", "comment", "list"], decision="allow")
 prefix_rule(pattern=["atlctl", "wiki", "attachment", "list"], decision="allow")
 prefix_rule(pattern=["atlctl", "wiki", "attachment", "download"], decision="allow")
+
+prefix_rule(pattern=["atlctl", "jira", "comment", "add"], decision="prompt")
+prefix_rule(pattern=["atlctl", "jira", "comment", "edit"], decision="prompt")
+prefix_rule(pattern=["atlctl", "jira", "comment", "delete"], decision="prompt")
+prefix_rule(pattern=["atlctl", "jira", "issue", "create"], decision="prompt")
+prefix_rule(pattern=["atlctl", "jira", "issue", "update"], decision="prompt")
+prefix_rule(pattern=["atlctl", "jira", "issue", "delete"], decision="prompt")
+prefix_rule(pattern=["atlctl", "jira", "issue", "transition"], decision="prompt")
+prefix_rule(pattern=["atlctl", "jira", "link", "create"], decision="prompt")
+prefix_rule(pattern=["atlctl", "jira", "attachment", "upload"], decision="prompt")
+prefix_rule(pattern=["atlctl", "jira", "attachment", "delete"], decision="prompt")
 ```
 
 Note: Prefix rules cannot exclude flags, so allowing `jira issue get`, `jira search`, `wiki page get`, `wiki search`, and the `attachment download` commands also allows `-o FILE`/`--dir DIR` writes of untrusted content to any path the user can write. Omit those rules if you want them to prompt.
