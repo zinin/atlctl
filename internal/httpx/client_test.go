@@ -779,3 +779,146 @@ func TestIsLoginRedirectTableAndHTTPFlow(t *testing.T) {
 		t.Fatalf("POST relative Location /login.jsp exit = %d (err=%v), want 5", output.ExitCodeOf(err), err)
 	}
 }
+
+func TestFailFastOnDNSAndDialErrorsAndWholeCallTimeoutBudget(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. DNS failure (nonexistent.invalid) makes exactly one attempt without sleeping.
+	t.Run("dns_failure_single_attempt", func(t *testing.T) {
+		c, err := New(Options{BaseURL: "http://nonexistent.invalid", Token: config.NewSecret("tok")})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		var dials, sleeps atomic.Int32
+		origDial := c.transport.DialContext
+		c.transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dials.Add(1)
+			return origDial(ctx, network, addr)
+		}
+		c.sleep = func(context.Context, time.Duration) error {
+			sleeps.Add(1)
+			return nil
+		}
+
+		var dst map[string]any
+		_, err = c.GetJSON(ctx, "/rest/api/2/myself", &dst)
+		if output.ExitCodeOf(err) != output.ExitNetwork {
+			t.Fatalf("DNS error exit = %d (err=%v), want ExitNetwork (7)", output.ExitCodeOf(err), err)
+		}
+		if dials.Load() != 1 || sleeps.Load() != 0 {
+			t.Fatalf("DNS failure retried: dials=%d sleeps=%d, want 1/0", dials.Load(), sleeps.Load())
+		}
+	})
+
+	// 2. Refused connection on a closed local port makes exactly one attempt across all GET paths.
+	t.Run("connection_refused_single_attempt", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen: %v", err)
+		}
+		closedURL := "http://" + ln.Addr().String()
+		_ = ln.Close()
+
+		c, err := New(Options{BaseURL: closedURL, Token: config.NewSecret("tok")})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		var dials, sleeps atomic.Int32
+		origDial := c.transport.DialContext
+		c.transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dials.Add(1)
+			return origDial(ctx, network, addr)
+		}
+		c.sleep = func(context.Context, time.Duration) error {
+			sleeps.Add(1)
+			return nil
+		}
+
+		var dst map[string]any
+		_, err = c.GetJSON(ctx, "/test", &dst)
+		if output.ExitCodeOf(err) != output.ExitNetwork || dials.Load() != 1 || sleeps.Load() != 0 {
+			t.Fatalf("GetJSON refused: err=%v dials=%d sleeps=%d", err, dials.Load(), sleeps.Load())
+		}
+
+		dials.Store(0)
+		_, _, err = c.HeadOrGetNoRedirect(ctx, "/x/abc")
+		if output.ExitCodeOf(err) != output.ExitNetwork || dials.Load() != 1 || sleeps.Load() != 0 {
+			t.Fatalf("HeadOrGetNoRedirect refused: err=%v dials=%d sleeps=%d", err, dials.Load(), sleeps.Load())
+		}
+
+		dials.Store(0)
+		_, err = c.OpenStream(ctx, "/file.bin")
+		if output.ExitCodeOf(err) != output.ExitNetwork || dials.Load() != 1 || sleeps.Load() != 0 {
+			t.Fatalf("OpenStream refused: err=%v dials=%d sleeps=%d", err, dials.Load(), sleeps.Load())
+		}
+	})
+
+	// 3. 503, 503, 200 sequence still succeeds via retries.
+	t.Run("retry_503_503_200_succeeds", func(t *testing.T) {
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if hits.Add(1) <= 2 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		defer srv.Close()
+
+		c, err := New(Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		c.sleep = func(context.Context, time.Duration) error { return nil }
+
+		var dst map[string]bool
+		if _, err := c.GetJSON(ctx, "/flaky", &dst); err != nil || !dst["ok"] || hits.Load() != 3 {
+			t.Fatalf("503,503,200 failed: err=%v dst=%v hits=%d", err, dst, hits.Load())
+		}
+	})
+
+	// 4. Whole-call timeout budget covers retries and Retry-After backoff sleeps.
+	t.Run("whole_call_timeout_budget_on_503_retry_after", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", "5")
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer srv.Close()
+
+		c, err := New(Options{
+			BaseURL: srv.URL,
+			Token:   config.NewSecret("tok"),
+			Timeout: 100 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		// Keep short per-retry wait respecting ctx so multiple attempts fit inside budget and then expire.
+		c.sleep = func(sleepCtx context.Context, _ time.Duration) error {
+			return sleepWithContext(sleepCtx, 40*time.Millisecond)
+		}
+
+		start := time.Now()
+		var dst map[string]any
+		_, err = c.GetJSON(ctx, "/always-503", &dst)
+		elapsed := time.Since(start)
+		var ce *output.CLIError
+		if !errors.As(err, &ce) || ce.ExitCode != output.ExitNetwork || ce.Code != "timeout" {
+			t.Fatalf("GetJSON timeout budget: got err=%v, want ExitNetwork timeout", err)
+		}
+		if elapsed > time.Second {
+			t.Fatalf("GetJSON exceeded timeout budget: elapsed=%s", elapsed)
+		}
+
+		start = time.Now()
+		_, _, err = c.HeadOrGetNoRedirect(ctx, "/x/always-503")
+		elapsed = time.Since(start)
+		if !errors.As(err, &ce) || ce.ExitCode != output.ExitNetwork || ce.Code != "timeout" {
+			t.Fatalf("HeadOrGetNoRedirect timeout budget: got err=%v, want ExitNetwork timeout", err)
+		}
+		if elapsed > time.Second {
+			t.Fatalf("HeadOrGetNoRedirect exceeded timeout budget: elapsed=%s", elapsed)
+		}
+	})
+}

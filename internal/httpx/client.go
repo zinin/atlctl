@@ -322,6 +322,14 @@ func isNonRetryableError(err error) bool {
 	if errors.Is(err, errLoginRedirect) || errors.Is(err, errTooManyRedirects) {
 		return true
 	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return true
+	}
 	var unknownAuth x509.UnknownAuthorityError
 	if errors.As(err, &unknownAuth) {
 		return true
@@ -395,6 +403,12 @@ func (c *Client) doWithRetries(ctx context.Context, method, relOrAbsURL string, 
 	if err != nil {
 		return responseMeta{}, nil, err
 	}
+	callCtx := ctx
+	if c.timeout > 0 {
+		var cancel context.CancelFunc
+		callCtx, cancel = context.WithTimeout(ctx, c.timeout)
+		defer cancel()
+	}
 	canRetry := method == http.MethodGet || method == http.MethodHead
 	attempts := 1
 	if canRetry {
@@ -410,7 +424,7 @@ func (c *Client) doWithRetries(ctx context.Context, method, relOrAbsURL string, 
 		if bodyBytes != nil {
 			bodyReader = bytes.NewReader(bodyBytes)
 		}
-		req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
+		req, err := http.NewRequestWithContext(callCtx, method, fullURL, bodyReader)
 		if err != nil {
 			return responseMeta{}, nil, c.wrapTransportError(err, fullURL)
 		}
@@ -425,10 +439,10 @@ func (c *Client) doWithRetries(ctx context.Context, method, relOrAbsURL string, 
 				return responseMeta{}, nil, c.loginError()
 			}
 			lastErr = c.wrapTransportError(err, fullURL)
-			if !canRetry || isNonRetryableError(err) || attempt == attempts-1 || ctx.Err() != nil {
+			if !canRetry || isNonRetryableError(err) || attempt == attempts-1 || callCtx.Err() != nil {
 				return responseMeta{}, nil, lastErr
 			}
-			if serr := c.retryBackoff(ctx, attempt, "", fullURL); serr != nil {
+			if serr := c.retryBackoff(callCtx, attempt, "", fullURL); serr != nil {
 				return responseMeta{}, nil, serr
 			}
 			continue
@@ -453,10 +467,10 @@ func (c *Client) doWithRetries(ctx context.Context, method, relOrAbsURL string, 
 		c.logDebug(method, fullURL, resp.StatusCode, dur, int64(len(data)))
 		if rerr != nil {
 			lastErr = c.wrapTransportError(rerr, fullURL)
-			if !canRetry || attempt == attempts-1 || ctx.Err() != nil {
+			if !canRetry || attempt == attempts-1 || callCtx.Err() != nil {
 				return responseMeta{}, nil, lastErr
 			}
-			if serr := c.retryBackoff(ctx, attempt, "", fullURL); serr != nil {
+			if serr := c.retryBackoff(callCtx, attempt, "", fullURL); serr != nil {
 				return responseMeta{}, nil, serr
 			}
 			continue
@@ -467,7 +481,7 @@ func (c *Client) doWithRetries(ctx context.Context, method, relOrAbsURL string, 
 		}
 
 		if canRetry && isRetryableStatus(resp.StatusCode) && attempt < attempts-1 {
-			if serr := c.retryBackoff(ctx, attempt, resp.Header.Get("Retry-After"), fullURL); serr != nil {
+			if serr := c.retryBackoff(callCtx, attempt, resp.Header.Get("Retry-After"), fullURL); serr != nil {
 				return responseMeta{}, nil, serr
 			}
 			continue
@@ -629,7 +643,13 @@ func (c *Client) HeadOrGetNoRedirect(ctx context.Context, rawURL string) (int, s
 	if err != nil {
 		return 0, "", err
 	}
-	resp, dur, err := c.doGetRequestWithRetries(ctx, c.rawClient, fullURL, true, nil)
+	callCtx := ctx
+	if c.timeout > 0 {
+		var cancel context.CancelFunc
+		callCtx, cancel = context.WithTimeout(ctx, c.timeout)
+		defer cancel()
+	}
+	resp, dur, err := c.doGetRequestWithRetries(callCtx, c.rawClient, fullURL, true, nil)
 	if err != nil {
 		return 0, "", err
 	}
