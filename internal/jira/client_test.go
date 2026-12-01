@@ -293,3 +293,32 @@ func TestJSONSchemaPreservesEmptySpecFields(t *testing.T) {
 		t.Errorf("SearchItem JSON missing key 'priority': %s", string(sb))
 	}
 }
+
+func TestGetIssueSurfacesRemoteLinksError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/rest/api/2/issue/PROJ-123":
+			_, _ = w.Write(readFixture(t, "issue_full.json"))
+		case "/rest/api/2/issue/PROJ-123/remotelink":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"errorMessages":["remote links disabled"]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	c := New(hc)
+	issue, err := c.GetIssue(context.Background(), "PROJ-123", GetIssueOptions{CommentLimit: 0})
+	if err != nil {
+		t.Fatalf("GetIssue should succeed when remotelink fails: %v", err)
+	}
+	if issue.RemoteLinks == nil || len(issue.RemoteLinks) != 0 {
+		t.Fatalf("expected empty non-nil RemoteLinks, got %#v", issue.RemoteLinks)
+	}
+	if !strings.Contains(issue.RemoteLinksError, "403") || !strings.Contains(issue.RemoteLinksError, "remote links disabled") {
+		t.Fatalf("unexpected RemoteLinksError = %q", issue.RemoteLinksError)
+	}
+}

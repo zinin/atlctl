@@ -3,6 +3,7 @@ package jira
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -188,6 +189,13 @@ func (c *Client) GetIssue(ctx context.Context, key string, opts GetIssueOptions)
 	remoteLinks, err := c.GetRemoteLinks(ctx, key)
 	if err == nil {
 		issue.RemoteLinks = remoteLinks
+	} else {
+		var ce *output.CLIError
+		if errors.As(err, &ce) && ce.Message != "" {
+			issue.RemoteLinksError = ce.Message
+		} else {
+			issue.RemoteLinksError = err.Error()
+		}
 	}
 
 	commentLimit := opts.CommentLimit

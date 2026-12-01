@@ -433,3 +433,69 @@ func TestJSONOutputFileUnescapedAndEnvelopeMetadata(t *testing.T) {
 		}
 	}
 }
+
+func TestJiraIssueGetRemoteLinksErrorWarningAndJSON(t *testing.T) {
+	// Successful remotelink call omits remote_links_error in JSON.
+	cfgPathOK, _, _, cleanupOK := setupStage1TestEnv(t, "tok")
+	defer cleanupOK()
+	tmp := t.TempDir()
+	code, outOK, errOK := runCLI(t, cfgPathOK, tmp, "", nil, "jira", "issue", "get", "PROJ-123", "--comments", "0", "--json")
+	if code != 0 {
+		t.Fatalf("successful jira issue get failed: code=%d err=%q", code, errOK)
+	}
+	if strings.Contains(outOK, "remote_links_error") {
+		t.Fatalf("remote_links_error must be absent when remotelink succeeds:\n%s", outOK)
+	}
+
+	// Failing remotelink (403) exits 0, populates remote_links_error with empty remote_links, and warns on stderr.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/rest/api/2/issue/PROJ-123":
+			_, _ = w.Write(mustReadTestdata(t, "jira", "issue_full.json"))
+		case "/rest/api/2/issue/PROJ-123/remotelink":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"errorMessages":["forbidden links"]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cfgPath := filepath.Join(tmp, "rl-fail.yaml")
+	cfg := config.Empty(cfgPath)
+	cfg.DefaultProfile = "p"
+	cfg.Profiles["p"] = config.Profile{Jira: srv.URL}
+	cfg.ProfileOrder = []string{"p"}
+	cfg.Instances[srv.URL] = config.Instance{Token: config.NewSecret("tok")}
+	cfg.InstanceOrder = []string{srv.URL}
+	_ = cfg.Save()
+
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", nil, "jira", "issue", "get", "PROJ-123", "--comments", "0", "--json")
+	if code != 0 {
+		t.Fatalf("jira issue get --json with 403 remotelink should exit 0, got %d (err=%q)", code, errOut)
+	}
+	if !strings.Contains(errOut, "warning: could not fetch remote links for PROJ-123:") {
+		t.Fatalf("expected stderr warning, got %q", errOut)
+	}
+	var env map[string]any
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, out)
+	}
+	data := env["data"].(map[string]any)
+	rl, ok := data["remote_links"].([]any)
+	if !ok || len(rl) != 0 {
+		t.Fatalf("expected remote_links=[], got %#v", data["remote_links"])
+	}
+	rle, ok := data["remote_links_error"].(string)
+	if !ok || !strings.Contains(rle, "forbidden links") {
+		t.Fatalf("expected remote_links_error, got %#v", data["remote_links_error"])
+	}
+
+	// Text mode with -o also emits stderr warning.
+	outFile := filepath.Join(tmp, "issue.txt")
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil, "jira", "issue", "get", "PROJ-123", "--comments", "0", "-o", outFile)
+	if code != 0 || !strings.Contains(errOut, "warning: could not fetch remote links for PROJ-123:") {
+		t.Fatalf("text -o mode warning check failed: code=%d err=%q", code, errOut)
+	}
+}

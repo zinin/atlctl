@@ -95,34 +95,35 @@ type CommentsPage struct {
 
 // Issue is the full structured representation of a Jira issue (§9.4).
 type Issue struct {
-	Key             string            `json:"key"`
-	ID              string            `json:"id"`
-	URL             string            `json:"url"`
-	Summary         string            `json:"summary"`
-	Type            string            `json:"type"`
-	Status          string            `json:"status"`
-	StatusCategory  string            `json:"status_category"`
-	Priority        string            `json:"priority"`
-	Resolution      *string           `json:"resolution"`
-	Assignee        *User             `json:"assignee"`
-	Reporter        *User             `json:"reporter"`
-	Creator         *User             `json:"creator"`
-	Created         string            `json:"created"`
-	Updated         string            `json:"updated"`
-	Due             *string           `json:"due"`
-	Labels          []string          `json:"labels"`
-	Components      []string          `json:"components"`
-	FixVersions     []string          `json:"fix_versions"`
-	AffectsVersions []string          `json:"affects_versions"`
-	Parent          *IssueRef         `json:"parent"`
-	Subtasks        []IssueRef        `json:"subtasks"`
-	Links           []IssueLink       `json:"links"`
-	RemoteLinks     []RemoteLink      `json:"remote_links"`
-	Attachments     []Attachment      `json:"attachments"`
-	Description     string            `json:"description"`
-	Environment     string            `json:"environment,omitempty"`
-	CustomFields    map[string]string `json:"custom_fields"`
-	Comments        CommentsPage      `json:"comments"`
+	Key              string            `json:"key"`
+	ID               string            `json:"id"`
+	URL              string            `json:"url"`
+	Summary          string            `json:"summary"`
+	Type             string            `json:"type"`
+	Status           string            `json:"status"`
+	StatusCategory   string            `json:"status_category"`
+	Priority         string            `json:"priority"`
+	Resolution       *string           `json:"resolution"`
+	Assignee         *User             `json:"assignee"`
+	Reporter         *User             `json:"reporter"`
+	Creator          *User             `json:"creator"`
+	Created          string            `json:"created"`
+	Updated          string            `json:"updated"`
+	Due              *string           `json:"due"`
+	Labels           []string          `json:"labels"`
+	Components       []string          `json:"components"`
+	FixVersions      []string          `json:"fix_versions"`
+	AffectsVersions  []string          `json:"affects_versions"`
+	Parent           *IssueRef         `json:"parent"`
+	Subtasks         []IssueRef        `json:"subtasks"`
+	Links            []IssueLink       `json:"links"`
+	RemoteLinks      []RemoteLink      `json:"remote_links"`
+	RemoteLinksError string            `json:"remote_links_error,omitempty"`
+	Attachments      []Attachment      `json:"attachments"`
+	Description      string            `json:"description"`
+	Environment      string            `json:"environment,omitempty"`
+	CustomFields     map[string]string `json:"custom_fields"`
+	Comments         CommentsPage      `json:"comments"`
 }
 
 // SearchItem represents one row in a Jira JQL search result (§9.4).

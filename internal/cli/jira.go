@@ -114,6 +114,13 @@ func newJiraIssueGetCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if issue.RemoteLinksError != "" && a.rt != nil && a.rt.Err != nil {
+				issueKey := issue.Key
+				if issueKey == "" {
+					issueKey = target.Key
+				}
+				_, _ = fmt.Fprintf(a.rt.Err, "warning: could not fetch remote links for %s: %s\n", issueKey, issue.RemoteLinksError)
+			}
 
 			w := a.writer()
 			if a.flags.Output != "" {
