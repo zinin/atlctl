@@ -257,3 +257,70 @@ func TestDownloadRejectsXHTMLForNonHTMLAttachment(t *testing.T) {
 		t.Fatalf("expected XHTML attachment itself to succeed, got %+v", res.Files[1])
 	}
 }
+
+func TestDownloadRemovesStaleRegularPartialAndRejectsSymlinkOrDirPartial(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte("fresh-data"))
+	}))
+	defer srv.Close()
+
+	client, err := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	if err != nil {
+		t.Fatalf("httpx.New: %v", err)
+	}
+	dir := t.TempDir()
+
+	// 1. Pre-existing regular stale .part file is removed and download succeeds.
+	stalePart := filepath.Join(dir, "ok.txt.part")
+	if err := os.WriteFile(stalePart, []byte("interrupted"), 0o600); err != nil {
+		t.Fatalf("write stale part: %v", err)
+	}
+	res, err := DownloadAll(context.Background(), client, []Item{
+		{ID: "1", Filename: "ok.txt", MIMEType: "text/plain", Size: 10, URL: srv.URL + "/ok.txt"},
+	}, DownloadOptions{Dir: dir, BaseDir: dir})
+	if err != nil || len(res.Files) != 1 || res.Files[0].Status != "downloaded" {
+		t.Fatalf("stale regular .part blocked download: res=%+v err=%v", res, err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "ok.txt"))
+	if err != nil || string(got) != "fresh-data" {
+		t.Fatalf("final file content = %q (err=%v), want fresh-data", string(got), err)
+	}
+	if _, statErr := os.Lstat(stalePart); !os.IsNotExist(statErr) {
+		t.Fatalf("stale .part file still present: err=%v", statErr)
+	}
+
+	// 2. Pre-existing .part directory still fails.
+	dirPart := filepath.Join(dir, "blocked-dir.txt.part")
+	if err := os.Mkdir(dirPart, 0o755); err != nil {
+		t.Fatalf("mkdir part: %v", err)
+	}
+	resDir, err := DownloadAll(context.Background(), client, []Item{
+		{ID: "2", Filename: "blocked-dir.txt", MIMEType: "text/plain", Size: 10, URL: srv.URL + "/blocked-dir.txt"},
+	}, DownloadOptions{Dir: dir, BaseDir: dir})
+	if output.ExitCodeOf(err) != output.ExitPartial || resDir.Files[0].Status != "failed" || !strings.Contains(resDir.Files[0].Error, "not a regular file") {
+		t.Fatalf("expected .part dir to fail as non-regular file: res=%+v err=%v", resDir, err)
+	}
+
+	// 3. Pre-existing .part symlink still fails and leaves target untouched.
+	if runtime.GOOS != "windows" {
+		victim := filepath.Join(t.TempDir(), "victim.txt")
+		if err := os.WriteFile(victim, []byte("keep-me"), 0o600); err != nil {
+			t.Fatalf("write victim: %v", err)
+		}
+		symPart := filepath.Join(dir, "sym.txt.part")
+		if err := os.Symlink(victim, symPart); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		resSym, err := DownloadAll(context.Background(), client, []Item{
+			{ID: "3", Filename: "sym.txt", MIMEType: "text/plain", Size: 10, URL: srv.URL + "/sym.txt"},
+		}, DownloadOptions{Dir: dir, BaseDir: dir})
+		if output.ExitCodeOf(err) != output.ExitPartial || resSym.Files[0].Status != "failed" || !strings.Contains(resSym.Files[0].Error, "symlink") {
+			t.Fatalf("expected .part symlink to fail: res=%+v err=%v", resSym, err)
+		}
+		victimAfter, err := os.ReadFile(victim)
+		if err != nil || string(victimAfter) != "keep-me" {
+			t.Fatalf("symlink target was modified: %q (err=%v)", string(victimAfter), err)
+		}
+	}
+}
