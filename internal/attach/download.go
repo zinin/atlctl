@@ -1,0 +1,325 @@
+// Download streaming, size verification, and Confluence JPEG rebuilt handling adapted
+// from atlassian-scout (scripts/atlassian_attachments/client.py:422-495, MIT License).
+package attach
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"mime"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+
+	"github.com/zinin/atlctl/internal/httpx"
+	"github.com/zinin/atlctl/internal/output"
+)
+
+const maxDownloadWorkers = 4
+
+// Item describes an attachment from Jira or Confluence ready for listing or download.
+type Item struct {
+	ID       string
+	Filename string
+	MIMEType string
+	Size     int64
+	URL      string
+	Created  string
+	Author   string
+	Version  int
+	PageID   string
+	IsWiki   bool
+}
+
+// FileResult records the outcome for one attachment download (§9.4).
+type FileResult struct {
+	ID       string `json:"id"`
+	Filename string `json:"filename"`
+	Path     string `json:"path"`
+	Size     int64  `json:"size"`
+	MIMEType string `json:"mime_type,omitempty"`
+	Status   string `json:"status"`
+	Error    string `json:"error,omitempty"`
+}
+
+// DownloadResult summarizes a batch attachment download (§9.4).
+type DownloadResult struct {
+	Dir   string       `json:"dir"`
+	Files []FileResult `json:"files"`
+}
+
+// DownloadOptions controls attachment download behavior (§13.1).
+type DownloadOptions struct {
+	Dir         string
+	BaseDir     string
+	Selectors   []string
+	Only        string
+	Force       bool
+	Concurrency int
+	Windows     bool
+	FoldNames   bool
+}
+
+// Filter selects items by exact ID/filename selectors and --only MIME/extension filters (§13.1).
+func Filter(items []Item, selectors []string, only string) ([]Item, error) {
+	selected := items
+	if len(selectors) > 0 {
+		want := make(map[string]struct{}, len(selectors))
+		for _, s := range selectors {
+			if s = strings.TrimSpace(s); s != "" {
+				want[s] = struct{}{}
+			}
+		}
+		var filtered []Item
+		for _, it := range selected {
+			if _, ok := want[it.ID]; ok {
+				filtered = append(filtered, it)
+				continue
+			}
+			if _, ok := want[it.Filename]; ok {
+				filtered = append(filtered, it)
+			}
+		}
+		selected = filtered
+	}
+	if strings.TrimSpace(only) == "" {
+		return selected, nil
+	}
+	var mimePrefixes, exts []string
+	for _, raw := range strings.Split(only, ",") {
+		tok := strings.ToLower(strings.TrimSpace(raw))
+		if tok == "" {
+			continue
+		}
+		if strings.HasPrefix(tok, ".") {
+			exts = append(exts, tok)
+		} else {
+			mimePrefixes = append(mimePrefixes, tok)
+		}
+	}
+	if len(mimePrefixes) == 0 && len(exts) == 0 {
+		return selected, nil
+	}
+	var out []Item
+	for _, it := range selected {
+		lowMIME := strings.ToLower(it.MIMEType)
+		lowName := strings.ToLower(it.Filename)
+		matched := false
+		for _, p := range mimePrefixes {
+			if strings.HasPrefix(lowMIME, p) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			for _, ext := range exts {
+				if strings.HasSuffix(lowName, ext) {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
+			out = append(out, it)
+		}
+	}
+	return out, nil
+}
+
+// DownloadAll downloads items into opts.Dir with at most 4 concurrent workers.
+// If any item fails, returns the partial DownloadResult alongside an ExitPartial (8) error.
+func DownloadAll(ctx context.Context, client *httpx.Client, items []Item, opts DownloadOptions) (DownloadResult, error) {
+	res := DownloadResult{Dir: opts.Dir, Files: make([]FileResult, len(items))}
+	if len(items) == 0 {
+		return res, nil
+	}
+
+	base := opts.BaseDir
+	if base == "" {
+		base = opts.Dir
+	}
+	if err := ValidateTargetDir(base, opts.Dir); err != nil {
+		return res, err
+	}
+	if err := os.MkdirAll(opts.Dir, 0o755); err != nil {
+		return res, output.WrapError(output.ExitError, "mkdir_failed", fmt.Sprintf("create directory %s: %v", opts.Dir, err), "", err)
+	}
+
+	windows := opts.Windows || runtime.GOOS == "windows"
+	foldNames := opts.FoldNames || windows || runtime.GOOS == "darwin"
+
+	taken := make(map[string]struct{}, len(items)*2)
+	dests := make([]string, len(items))
+	for i, it := range items {
+		dests[i] = UniquePath(opts.Dir, it.Filename, it.ID, taken, foldNames, windows)
+	}
+
+	workers := opts.Concurrency
+	if workers <= 0 || workers > maxDownloadWorkers {
+		workers = maxDownloadWorkers
+	}
+	if workers > len(items) {
+		workers = len(items)
+	}
+
+	type job struct {
+		idx  int
+		item Item
+		dest string
+	}
+	jobs := make(chan job, len(items))
+	for i, it := range items {
+		jobs <- job{idx: i, item: it, dest: dests[i]}
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := range jobs {
+				res.Files[j.idx] = downloadOne(ctx, client, j.item, j.dest, opts.Force)
+			}
+		}()
+	}
+	wg.Wait()
+
+	failed := 0
+	for _, f := range res.Files {
+		if f.Status == "failed" {
+			failed++
+		}
+	}
+	if failed > 0 {
+		return res, output.NewError(output.ExitPartial, "partial_download",
+			fmt.Sprintf("%d of %d attachment(s) failed to download", failed, len(res.Files)),
+			"check the table for per-file errors")
+	}
+	return res, nil
+}
+
+func downloadOne(ctx context.Context, client *httpx.Client, item Item, dest string, force bool) FileResult {
+	fr := FileResult{
+		ID:       item.ID,
+		Filename: item.Filename,
+		Path:     dest,
+		Size:     item.Size,
+		MIMEType: item.MIMEType,
+	}
+	if strings.TrimSpace(item.URL) == "" {
+		fr.Status = "failed"
+		fr.Error = "server did not provide a download URL"
+		return fr
+	}
+
+	if fi, err := os.Lstat(dest); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			fr.Status = "failed"
+			fr.Error = "destination path is a symlink"
+			return fr
+		}
+		if fi.IsDir() {
+			fr.Status = "failed"
+			fr.Error = "destination path is a directory"
+			return fr
+		}
+		if !force && item.Size > 0 && fi.Size() == item.Size {
+			fr.Status = "skipped"
+			return fr
+		}
+	}
+
+	partialPath := filepath.Join(filepath.Dir(dest), PartialName(filepath.Base(dest)))
+	sr, err := client.OpenStream(ctx, item.URL)
+	if err != nil {
+		fr.Status = "failed"
+		fr.Error = err.Error()
+		return fr
+	}
+	defer func() { _ = sr.Body.Close() }()
+
+	if isUnexpectedHTML(sr.ContentType, item.MIMEType) {
+		fr.Status = "failed"
+		fr.Error = "server returned HTML (login page?)"
+		return fr
+	}
+
+	pf, err := openPartialFile(partialPath)
+	if err != nil {
+		fr.Status = "failed"
+		fr.Error = err.Error()
+		return fr
+	}
+	removePartial := true
+	defer func() {
+		if removePartial {
+			_ = os.Remove(partialPath)
+		}
+	}()
+
+	written, copyErr := io.Copy(pf, sr.Body)
+	closeErr := pf.Close()
+	if copyErr != nil {
+		fr.Status = "failed"
+		fr.Error = fmt.Sprintf("stream failed after %d bytes: %v", written, copyErr)
+		return fr
+	}
+	if closeErr != nil {
+		fr.Status = "failed"
+		fr.Error = fmt.Sprintf("close file: %v", closeErr)
+		return fr
+	}
+
+	status := "downloaded"
+	if item.Size > 0 && written != item.Size {
+		rebuiltOnTheFly := item.IsWiki && strings.HasPrefix(strings.ToLower(item.MIMEType), "image/") && sr.ContentLength < 0 && sr.Chunked
+		if !rebuiltOnTheFly {
+			fr.Status = "failed"
+			fr.Error = fmt.Sprintf("received %d bytes, expected %d", written, item.Size)
+			return fr
+		}
+		status = "rebuilt"
+	}
+
+	if err := os.Rename(partialPath, dest); err != nil {
+		fr.Status = "failed"
+		fr.Error = fmt.Sprintf("move partial file into place: %v", err)
+		return fr
+	}
+	removePartial = false
+	fr.Size = written
+	fr.Status = status
+	return fr
+}
+
+func isUnexpectedHTML(respCT, itemMIME string) bool {
+	ct := strings.ToLower(strings.TrimSpace(respCT))
+	if !strings.HasPrefix(ct, "text/html") {
+		return false
+	}
+	m := strings.ToLower(strings.TrimSpace(itemMIME))
+	return !strings.HasPrefix(m, "text/html") && !strings.Contains(m, "xhtml")
+}
+
+// DetectMIME determines an attachment Content-Type from filename extension, defaulting to application/octet-stream.
+func DetectMIME(filename string) string {
+	ext := strings.ToLower(filepath.Ext(filename))
+	if ext != "" {
+		if ct := mime.TypeByExtension(ext); ct != "" {
+			if semi := strings.IndexByte(ct, ';'); semi >= 0 {
+				ct = strings.TrimSpace(ct[:semi])
+			}
+			return ct
+		}
+		switch ext {
+		case ".log", ".md", ".yaml", ".yml", ".toml":
+			return "text/plain"
+		case ".json":
+			return "application/json"
+		}
+	}
+	return "application/octet-stream"
+}
