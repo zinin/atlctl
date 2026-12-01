@@ -1,0 +1,6 @@
+[
+  {"id": "summary", "name": "Summary", "custom": false, "schema": {"type": "string"}},
+  {"id": "customfield_10100", "name": "Epic Link", "custom": true, "schema": {"type": "any"}},
+  {"id": "customfield_10200", "name": "Severity", "custom": true, "schema": {"type": "option"}},
+  {"id": "customfield_10300", "name": "Reviewer", "custom": true, "schema": {"type": "user"}}
+]

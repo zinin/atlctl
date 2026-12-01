@@ -1,0 +1,61 @@
+{
+  "id": "10001",
+  "key": "PROJ-123",
+  "names": {
+    "summary": "Summary",
+    "customfield_10100": "Epic Link",
+    "customfield_10200": "Severity",
+    "customfield_10300": "Reviewer"
+  },
+  "fields": {
+    "summary": "Upload fails for files with spaces",
+    "issuetype": {"name": "Bug"},
+    "status": {"name": "In Progress", "statusCategory": {"name": "In Progress"}},
+    "priority": {"name": "Major"},
+    "resolution": null,
+    "assignee": {"name": "ipetrov", "key": "JIRAUSER1001", "displayName": "Ivan Petrov", "active": true},
+    "reporter": {"name": "asmirnova", "key": "JIRAUSER1002", "displayName": "Anna Smirnova", "active": true},
+    "creator": {"name": "asmirnova", "key": "JIRAUSER1002", "displayName": "Anna Smirnova", "active": true},
+    "created": "2026-11-28T10:02:00.000+0300",
+    "updated": "2026-11-30T13:31:00.000+0300",
+    "duedate": "2026-12-15",
+    "labels": ["upload"],
+    "components": [{"name": "backend"}],
+    "fixVersions": [{"name": "1.4"}],
+    "versions": [{"name": "1.3"}],
+    "parent": {"key": "PROJ-100", "fields": {"summary": "File uploads"}},
+    "subtasks": [{"key": "PROJ-125", "fields": {"summary": "Add unit test", "status": {"name": "Open"}}}],
+    "issuelinks": [
+      {
+        "id": "30001",
+        "type": {"name": "Blocks", "inward": "is blocked by", "outward": "blocks"},
+        "outwardIssue": {"key": "PROJ-124", "fields": {"summary": "Retry upload on 502", "status": {"name": "Open"}}}
+      }
+    ],
+    "attachment": [
+      {
+        "id": "10500",
+        "filename": "screen 1.jpg",
+        "size": 1258291,
+        "mimeType": "image/jpeg",
+        "created": "2026-11-30T13:31:00.000+0300",
+        "author": {"name": "ipetrov", "key": "JIRAUSER1001", "displayName": "Ivan Petrov", "active": true},
+        "content": "http://internal-jira:8080/secure/attachment/10500/screen%201.jpg"
+      },
+      {
+        "id": "10501",
+        "filename": "upload.log",
+        "size": 4096,
+        "mimeType": "text/plain",
+        "created": "2026-11-30T13:32:00.000+0300",
+        "author": {"name": "ipetrov", "key": "JIRAUSER1001", "displayName": "Ivan Petrov", "active": true},
+        "content": "http://internal-jira:8080/secure/attachment/10501/upload.log"
+      }
+    ],
+    "description": "Reproduced on *develop* with {{a b.txt}}.",
+    "environment": "staging",
+    "customfield_10100": "PROJ-50",
+    "customfield_10200": {"value": "High"},
+    "customfield_10300": {"name": "mvolkov", "displayName": "Max Volkov"}
+  }
+}
