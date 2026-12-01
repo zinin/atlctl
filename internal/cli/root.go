@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -208,6 +209,8 @@ func NewRootCmd(rt *Runtime) *cobra.Command {
 		newAuthCmd(a),
 		newConfigCmd(a),
 		newDoctorCmd(a),
+		newJiraCmd(a),
+		newWikiCmd(a),
 	)
 	root.InitDefaultCompletionCmd()
 	return root
@@ -229,8 +232,30 @@ func ExecuteWithRuntime(rt *Runtime, args []string) int {
 	if err == nil {
 		return output.ExitOK
 	}
+	var ce *output.CLIError
+	if !errors.As(err, &ce) && isCobraUsageError(err) {
+		err = output.WrapError(output.ExitUsage, "invalid_usage", err.Error(), "run with --help to see usage", err)
+	}
 	jsonFlag, _ := cmd.PersistentFlags().GetBool("json")
 	w := &output.Writer{Out: rt.Out, Err: rt.Err, JSON: jsonFlag}
 	w.WriteError(err)
 	return output.ExitCodeOf(err)
+}
+
+func isCobraUsageError(err error) bool {
+	msg := err.Error()
+	for _, prefix := range []string{
+		"unknown command ",
+		"unknown flag:",
+		"unknown shorthand flag:",
+		"accepts ",
+		"requires at least ",
+		"required flag(s)",
+		"invalid argument ",
+	} {
+		if strings.Contains(msg, prefix) {
+			return true
+		}
+	}
+	return false
 }

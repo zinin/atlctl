@@ -102,6 +102,12 @@ func TestValidateTargetDirRejectsSymlinks(t *testing.T) {
 	if err := ValidateTargetDir(base, okDir); err != nil {
 		t.Fatalf("expected valid target dir, got %v", err)
 	}
+
+	// Non-existent explicit --dir where base == target must pass.
+	explicitNew := filepath.Join(base, "explicit-new-dir")
+	if err := ValidateTargetDir(explicitNew, explicitNew); err != nil {
+		t.Fatalf("expected non-existent base==target dir to pass, got %v", err)
+	}
 }
 
 func TestDefaultWikiDirReusesRenamedPageDir(t *testing.T) {

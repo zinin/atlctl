@@ -131,7 +131,7 @@ func Filter(items []Item, selectors []string, only string) ([]Item, error) {
 // DownloadAll downloads items into opts.Dir with at most 4 concurrent workers.
 // If any item fails, returns the partial DownloadResult alongside an ExitPartial (8) error.
 func DownloadAll(ctx context.Context, client *httpx.Client, items []Item, opts DownloadOptions) (DownloadResult, error) {
-	res := DownloadResult{Dir: opts.Dir, Files: make([]FileResult, len(items))}
+	res := DownloadResult{Dir: opts.Dir, Files: []FileResult{}}
 	if len(items) == 0 {
 		return res, nil
 	}
@@ -146,6 +146,7 @@ func DownloadAll(ctx context.Context, client *httpx.Client, items []Item, opts D
 	if err := os.MkdirAll(opts.Dir, 0o755); err != nil {
 		return res, output.WrapError(output.ExitError, "mkdir_failed", fmt.Sprintf("create directory %s: %v", opts.Dir, err), "", err)
 	}
+	res.Files = make([]FileResult, len(items))
 
 	windows := opts.Windows || runtime.GOOS == "windows"
 	foldNames := opts.FoldNames || windows || runtime.GOOS == "darwin"

@@ -1,0 +1,9 @@
+[personal · <HOST>]
+Page 123456: Cameras
+Space: ~user (Personal Wiki) | Version: 12 (2026-11-30 13:31+03:00 by Ivan Petrov (ipetrov))
+Created: 2025-09-20 23:47+03:00 by Ivan Petrov (ipetrov)
+Parent: 360001 Home › Video
+Labels: cameras | Children: 0 | Attachments: 3
+URL: http://<HOST>/pages/viewpage.action?pageId=123456
+---
+Camera setup guide.

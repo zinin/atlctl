@@ -276,30 +276,39 @@ func ValidateTargetDir(base, target string) error {
 		}
 	}
 
-	// Verify deepest existing ancestor resolves inside real baseAbs.
-	baseReal, err := filepath.EvalSymlinks(baseAbs)
-	if err != nil {
-		baseReal = filepath.Clean(baseAbs)
-	}
-	existing := targetAbs
-	for {
-		if _, err := os.Lstat(existing); err == nil {
-			break
-		}
-		parent := filepath.Dir(existing)
-		if parent == existing {
-			break
-		}
-		existing = parent
-	}
-	existingReal, err := filepath.EvalSymlinks(existing)
-	if err != nil {
-		existingReal = filepath.Clean(existing)
-	}
-	relReal, err := filepath.Rel(baseReal, existingReal)
+	// Resolve both base and target through their deepest existing ancestors so
+	// symlinks on macOS (/var -> /private/var) and non-existent --dir targets
+	// are compared consistently while catching any symlink escape.
+	baseReal := resolvePathWithSymlinks(baseAbs)
+	targetReal := resolvePathWithSymlinks(targetAbs)
+	relReal, err := filepath.Rel(baseReal, targetReal)
 	if err != nil || relReal == ".." || strings.HasPrefix(relReal, ".."+string(filepath.Separator)) {
 		return output.NewError(output.ExitError, "symlink_rejected",
 			fmt.Sprintf("target directory %s escapes base directory %s", target, baseReal), "")
 	}
 	return nil
+}
+
+func resolvePathWithSymlinks(absPath string) string {
+	cur := filepath.Clean(absPath)
+	var tail []string
+	for {
+		if _, err := os.Lstat(cur); err == nil {
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+	resolved, err := filepath.EvalSymlinks(cur)
+	if err != nil {
+		resolved = cur
+	}
+	for i := len(tail) - 1; i >= 0; i-- {
+		resolved = filepath.Join(resolved, tail[i])
+	}
+	return filepath.Clean(resolved)
 }
