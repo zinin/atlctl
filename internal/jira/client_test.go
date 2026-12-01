@@ -3,11 +3,13 @@ package jira
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -320,5 +322,103 @@ func TestGetIssueSurfacesRemoteLinksError(t *testing.T) {
 	}
 	if !strings.Contains(issue.RemoteLinksError, "403") || !strings.Contains(issue.RemoteLinksError, "remote links disabled") {
 		t.Fatalf("unexpected RemoteLinksError = %q", issue.RemoteLinksError)
+	}
+}
+
+func TestDuplicateCustomFieldNamesAmbiguityAndDisambiguation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/rest/api/2/field":
+			_, _ = w.Write([]byte(`[
+				{"id":"customfield_B","name":"Team","custom":true},
+				{"id":"customfield_A","name":"Team","custom":true},
+				{"id":"customfield_U","name":"Unique Field","custom":true}
+			]`))
+		case "/rest/api/2/issue/PROJ-1":
+			_, _ = w.Write([]byte(`{
+				"id":"1",
+				"key":"PROJ-1",
+				"names":{
+					"customfield_A":"Team",
+					"customfield_B":"Team",
+					"customfield_U":"Unique Field"
+				},
+				"fields":{
+					"summary":"Duplicate fields",
+					"issuetype":{"name":"Task"},
+					"status":{"name":"Open"},
+					"customfield_A":"Platform",
+					"customfield_B":"Payments",
+					"customfield_U":"Solo"
+				}
+			}`))
+		case "/rest/api/2/issue/PROJ-1/remotelink":
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	c := New(hc)
+	ctx := context.Background()
+
+	// 1. --fields with a duplicate name returns ExitUsage (2) ambiguous_field listing both IDs sorted ascending.
+	_, err := c.GetIssue(ctx, "PROJ-1", GetIssueOptions{ExtraFields: []string{"Team"}, CommentLimit: 0})
+	var ce *output.CLIError
+	if !errors.As(err, &ce) || ce.ExitCode != output.ExitUsage || ce.Code != "ambiguous_field" {
+		t.Fatalf("expected ExitUsage ambiguous_field, got err=%v", err)
+	}
+	if !strings.Contains(ce.Message, "customfield_A, customfield_B") || !strings.Contains(ce.Hint, "field ID") {
+		t.Fatalf("unexpected ambiguous_field error: msg=%q hint=%q", ce.Message, ce.Hint)
+	}
+
+	// 2. --fields with a specific ID works and uses the plain name when only one is included.
+	single, err := c.GetIssue(ctx, "PROJ-1", GetIssueOptions{ExtraFields: []string{"customfield_A"}, CommentLimit: 0})
+	if err != nil {
+		t.Fatalf("GetIssue with explicit ID failed: %v", err)
+	}
+	if single.CustomFields["Team"] != "Platform" || len(single.CustomFields) != 1 {
+		t.Fatalf("unexpected single custom fields: %+v", single.CustomFields)
+	}
+
+	// 3. --fields with both IDs sharing a name disambiguates both with (<id>) while unique keeps plain name.
+	both, err := c.GetIssue(ctx, "PROJ-1", GetIssueOptions{
+		ExtraFields:  []string{"customfield_A", "customfield_B", "Unique Field"},
+		CommentLimit: 0,
+	})
+	if err != nil {
+		t.Fatalf("GetIssue with both IDs failed: %v", err)
+	}
+	if both.CustomFields["Team (customfield_A)"] != "Platform" ||
+		both.CustomFields["Team (customfield_B)"] != "Payments" ||
+		both.CustomFields["Unique Field"] != "Solo" ||
+		len(both.CustomFields) != 3 {
+		t.Fatalf("unexpected requested custom fields: %+v", both.CustomFields)
+	}
+
+	// 4. --all-fields returns both values under "Team (customfield_A)" and "Team (customfield_B)"
+	// and keeps "Unique Field" plain, deterministically across repeated runs.
+	var wantKeys = []string{"Team (customfield_A)", "Team (customfield_B)", "Unique Field"}
+	for run := 0; run < 10; run++ {
+		all, err := c.GetIssue(ctx, "PROJ-1", GetIssueOptions{AllFields: true, CommentLimit: 0})
+		if err != nil {
+			t.Fatalf("run %d AllFields failed: %v", run, err)
+		}
+		gotKeys := make([]string, 0, len(all.CustomFields))
+		for k := range all.CustomFields {
+			gotKeys = append(gotKeys, k)
+		}
+		slices.Sort(gotKeys)
+		if !slices.Equal(gotKeys, wantKeys) {
+			t.Fatalf("run %d keys = %v, want %v", run, gotKeys, wantKeys)
+		}
+		if all.CustomFields["Team (customfield_A)"] != "Platform" ||
+			all.CustomFields["Team (customfield_B)"] != "Payments" ||
+			all.CustomFields["Unique Field"] != "Solo" {
+			t.Fatalf("run %d values mismatch: %+v", run, all.CustomFields)
+		}
 	}
 }

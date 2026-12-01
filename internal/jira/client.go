@@ -380,14 +380,19 @@ func (c *Client) Search(ctx context.Context, opts SearchOptions) (*SearchResult,
 				Updated:  normalizeRFC3339(stringField(ri.Fields["updated"])),
 			}
 			if len(extraIDs) > 0 {
-				item.ExtraFields = make(map[string]string, len(extraIDs))
+				entries := make([]customFieldEntry, 0, len(extraIDs))
 				for _, fid := range extraIDs {
 					label := idToLabel[fid]
 					if label == "" {
 						label = fid
 					}
-					item.ExtraFields[label] = FormatFieldValue(ri.Fields[fid])
+					entries = append(entries, customFieldEntry{
+						id:    fid,
+						label: label,
+						value: FormatFieldValue(ri.Fields[fid]),
+					})
 				}
+				item.ExtraFields = buildCustomFieldsMap(entries)
 			}
 			out.Issues = append(out.Issues, item)
 			if len(out.Issues) >= limit {
@@ -425,19 +430,33 @@ func (c *Client) resolveFieldSpecs(ctx context.Context, specs []string) ([]strin
 			}
 		}
 		if matched == nil {
+			var nameMatches []*Field
 			for i := range fields {
 				if strings.EqualFold(fields[i].Name, spec) {
-					matched = &fields[i]
-					break
+					nameMatches = append(nameMatches, &fields[i])
 				}
 			}
+			switch len(nameMatches) {
+			case 0:
+				return nil, nil, output.NewError(output.ExitUsage, "unknown_field",
+					fmt.Sprintf("unknown Jira field %q", spec),
+					"use 'atlctl jira field search' to find exact field names or IDs")
+			case 1:
+				matched = nameMatches[0]
+			default:
+				matchedIDs := make([]string, 0, len(nameMatches))
+				for _, f := range nameMatches {
+					matchedIDs = append(matchedIDs, f.ID)
+				}
+				slices.Sort(matchedIDs)
+				return nil, nil, output.NewError(output.ExitUsage, "ambiguous_field",
+					fmt.Sprintf("Jira field name %q matches several fields: %s", spec, strings.Join(matchedIDs, ", ")),
+					"pass the field ID instead of the name")
+			}
 		}
-		if matched == nil {
-			return nil, nil, output.NewError(output.ExitUsage, "unknown_field",
-				fmt.Sprintf("unknown Jira field %q", spec),
-				"use 'atlctl jira field search' to find exact field names or IDs")
+		if !slices.Contains(ids, matched.ID) {
+			ids = append(ids, matched.ID)
 		}
-		ids = append(ids, matched.ID)
 		labels[matched.ID] = matched.Name
 	}
 	return ids, labels, nil
@@ -534,12 +553,18 @@ func (c *Client) parseIssue(raw *rawIssue, extraIDs []string, idToLabel map[stri
 	}
 	defaultSet["comment"] = struct{}{}
 
+	var customEntries []customFieldEntry
 	if allFields {
-		for k, v := range f {
+		keys := make([]string, 0, len(f))
+		for k := range f {
 			if _, std := defaultSet[k]; std {
 				continue
 			}
-			formatted := FormatFieldValue(v)
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			formatted := FormatFieldValue(f[k])
 			if formatted == "" {
 				continue
 			}
@@ -547,7 +572,11 @@ func (c *Client) parseIssue(raw *rawIssue, extraIDs []string, idToLabel map[stri
 			if label == "" {
 				label = k
 			}
-			issue.CustomFields[label] = formatted
+			customEntries = append(customEntries, customFieldEntry{
+				id:    k,
+				label: label,
+				value: formatted,
+			})
 		}
 	} else {
 		for _, fid := range extraIDs {
@@ -563,10 +592,37 @@ func (c *Client) parseIssue(raw *rawIssue, extraIDs []string, idToLabel map[stri
 			if label == "" {
 				label = fid
 			}
-			issue.CustomFields[label] = formatted
+			customEntries = append(customEntries, customFieldEntry{
+				id:    fid,
+				label: label,
+				value: formatted,
+			})
 		}
 	}
+	issue.CustomFields = buildCustomFieldsMap(customEntries)
 	return issue
+}
+
+type customFieldEntry struct {
+	id    string
+	label string
+	value string
+}
+
+func buildCustomFieldsMap(entries []customFieldEntry) map[string]string {
+	counts := make(map[string]int, len(entries))
+	for _, e := range entries {
+		counts[e.label]++
+	}
+	out := make(map[string]string, len(entries))
+	for _, e := range entries {
+		key := e.label
+		if counts[e.label] > 1 {
+			key = fmt.Sprintf("%s (%s)", e.label, e.id)
+		}
+		out[key] = e.value
+	}
+	return out
 }
 
 func (c *Client) parseAttachments(v any) []Attachment {
