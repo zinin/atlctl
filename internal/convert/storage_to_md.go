@@ -31,27 +31,27 @@ type StorageToMarkdownOptions struct {
 }
 
 var (
-	blankLinesRe = regexp.MustCompile(`\n{3,}`)
+	blankLinesRe  = regexp.MustCompile(`\n{3,}`)
 	dynamicMacros = map[string]bool{
-		"toc":                 true,
-		"children":            true,
-		"pagetree":            true,
-		"recently-updated":    true,
-		"contentbylabel":      true,
-		"livesearch":          true,
-		"attachments":         true,
-		"contributors":        true,
-		"gallery":             true,
-		"blog-posts":          true,
-		"space-details":       true,
+		"toc":                  true,
+		"children":             true,
+		"pagetree":             true,
+		"recently-updated":     true,
+		"contentbylabel":       true,
+		"livesearch":           true,
+		"attachments":          true,
+		"contributors":         true,
+		"gallery":              true,
+		"blog-posts":           true,
+		"space-details":        true,
 		"recently-used-labels": true,
-		"popular-labels":      true,
-		"pagetreesearch":      true,
-		"profile-picture":     true,
-		"viewdoc":             true,
-		"viewpdf":             true,
-		"viewxls":             true,
-		"viewppt":             true,
+		"popular-labels":       true,
+		"pagetreesearch":       true,
+		"profile-picture":      true,
+		"viewdoc":              true,
+		"viewpdf":              true,
+		"viewxls":              true,
+		"viewppt":              true,
 	}
 	calloutMacros = map[string]bool{
 		"info":    true,
@@ -62,10 +62,10 @@ var (
 		"expand":  true,
 	}
 	diagramMacros = map[string]bool{
-		"drawio":    true,
-		"gliffy":    true,
-		"plantuml":  true,
-		"mermaid":   true,
+		"drawio":     true,
+		"gliffy":     true,
+		"plantuml":   true,
+		"mermaid":    true,
 		"lucidchart": true,
 	}
 )

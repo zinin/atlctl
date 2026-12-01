@@ -45,8 +45,8 @@ func TestStorageToMarkdownGoldenTable(t *testing.T) {
 			forbid:    []string{"<table", "<tr", "<td"},
 		},
 		{
-			name:      "code_noformat_panels_expand_status_jira",
-			xml:       `<ac:structured-macro ac:name="code"><ac:parameter ac:name="language">go</ac:parameter><ac:parameter ac:name="title">main.go</ac:parameter><ac:plain-text-body><![CDATA[fmt.Println("hi")]]></ac:plain-text-body></ac:structured-macro>` +
+			name: "code_noformat_panels_expand_status_jira",
+			xml: `<ac:structured-macro ac:name="code"><ac:parameter ac:name="language">go</ac:parameter><ac:parameter ac:name="title">main.go</ac:parameter><ac:plain-text-body><![CDATA[fmt.Println("hi")]]></ac:plain-text-body></ac:structured-macro>` +
 				`<ac:structured-macro ac:name="noformat"><ac:plain-text-body><![CDATA[raw > text]]></ac:plain-text-body></ac:structured-macro>` +
 				`<ac:structured-macro ac:name="warning"><ac:parameter ac:name="title">Watch out</ac:parameter><ac:rich-text-body><p>Careful now.</p></ac:rich-text-body></ac:structured-macro>` +
 				`<ac:structured-macro ac:name="expand"><ac:parameter ac:name="title">Details</ac:parameter><ac:rich-text-body><p>Hidden body.</p></ac:rich-text-body></ac:structured-macro>` +
@@ -67,8 +67,8 @@ func TestStorageToMarkdownGoldenTable(t *testing.T) {
 			},
 		},
 		{
-			name:      "dynamic_anchor_excerpt_include_diagram_unknown",
-			xml:       `<ac:structured-macro ac:name="toc"/><ac:structured-macro ac:name="anchor"><ac:parameter ac:name="">top</ac:parameter></ac:structured-macro><ac:placeholder>Type here</ac:placeholder>` +
+			name: "dynamic_anchor_excerpt_include_diagram_unknown",
+			xml: `<ac:structured-macro ac:name="toc"/><ac:structured-macro ac:name="anchor"><ac:parameter ac:name="">top</ac:parameter></ac:structured-macro><ac:placeholder>Type here</ac:placeholder>` +
 				`<ac:structured-macro ac:name="excerpt"><ac:rich-text-body><p>Keep me</p></ac:rich-text-body></ac:structured-macro>` +
 				`<ac:structured-macro ac:name="include"><ac:parameter ac:name=""><ac:link><ri:page ri:content-title="Shared Doc"/></ac:link></ac:parameter></ac:structured-macro>` +
 				`<ac:structured-macro ac:name="drawio"><ac:parameter ac:name="diagramName">arch.drawio</ac:parameter></ac:structured-macro>` +
@@ -83,8 +83,8 @@ func TestStorageToMarkdownGoldenTable(t *testing.T) {
 			forbid: []string{"Type here", "top"},
 		},
 		{
-			name:      "links_images_emoticon_time_comment_layout",
-			xml:       `<ac:layout><ac:layout-section><ac:layout-cell><p>` +
+			name: "links_images_emoticon_time_comment_layout",
+			xml: `<ac:layout><ac:layout-section><ac:layout-cell><p>` +
 				`<ac:link><ri:user ri:userkey="userkey-1"/></ac:link> ` +
 				`<ac:link><ri:user ri:userkey="unknown-key"/></ac:link> ` +
 				`<ac:link><ri:page ri:content-title="API Guide"/></ac:link> ` +

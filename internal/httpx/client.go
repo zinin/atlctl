@@ -24,13 +24,13 @@ import (
 )
 
 const (
-	defaultAPITimeout    = 60 * time.Second
-	defaultIdleTimeout   = 60 * time.Second
-	defaultMaxJSONBytes  = 64 * 1024 * 1024
-	maxRedirects         = 5
-	maxGetRetries        = 3
-	maxRetryAfter        = 30 * time.Second
-	maxDebugQueryLen     = 300
+	defaultAPITimeout   = 60 * time.Second
+	defaultIdleTimeout  = 60 * time.Second
+	defaultMaxJSONBytes = 64 * 1024 * 1024
+	maxRedirects        = 5
+	maxGetRetries       = 3
+	maxRetryAfter       = 30 * time.Second
+	maxDebugQueryLen    = 300
 )
 
 // Options configures an httpx.Client for a single Atlassian DC instance.

@@ -23,11 +23,11 @@ var (
 	jiraProjectsRe  = regexp.MustCompile(`/projects/[^/]+/issues/([A-Za-z][A-Za-z0-9_]+-[0-9]+)(?:/|$)`)
 	jiraRestIssueRe = regexp.MustCompile(`/rest/api/2/issue/([A-Za-z][A-Za-z0-9_]+-[0-9]+)(?:/|$)`)
 
-	asciiDigitsRe   = regexp.MustCompile(`^[0-9]+$`)
-	spaceKeyRe      = regexp.MustCompile(`^~?[A-Za-z0-9_.-]+$`)
-	confSpacesIDRe  = regexp.MustCompile(`/spaces/[^/]+/pages/([0-9]+)(?:/|$)`)
-	confTinyRe      = regexp.MustCompile(`/x/([A-Za-z0-9_-]+)(?:/|$)`)
-	confDownloadRe  = regexp.MustCompile(`/download/attachments/([0-9]+)/([^/?#]+)`)
+	asciiDigitsRe  = regexp.MustCompile(`^[0-9]+$`)
+	spaceKeyRe     = regexp.MustCompile(`^~?[A-Za-z0-9_.-]+$`)
+	confSpacesIDRe = regexp.MustCompile(`/spaces/[^/]+/pages/([0-9]+)(?:/|$)`)
+	confTinyRe     = regexp.MustCompile(`/x/([A-Za-z0-9_-]+)(?:/|$)`)
+	confDownloadRe = regexp.MustCompile(`/download/attachments/([0-9]+)/([^/?#]+)`)
 )
 
 // JiraTarget holds the parsed Jira issue key, project prefix, and optional source URL.

@@ -1,20 +1,146 @@
 # atlctl
 
-Command-line tool and agent skills for Jira and Confluence Data Center.
+Single-binary CLI and multi-agent skills for **Jira and Confluence Data Center** — no MCP server required.
 
-**Status:** early design, nothing to install yet.
+Built for coding agents (Claude Code, Codex CLI, Google Antigravity, Grok) and humans working across multiple unrelated Jira and Confluence Data Center instances.
 
-## Goals
+## Highlights
 
-- Give coding agents (Claude Code, Codex, Google Antigravity and others) what they need from Jira and Confluence Data Center through a shell command, without an MCP server.
-- Work with several unrelated Jira and Confluence instances and pick the right one for each project.
-- Download attachments straight to disk, keeping file contents out of the model's context; upload and delete them too.
-- Ship as one self-contained binary for Linux, macOS and Windows.
+- **Multi-instance profile resolution:** Store all profiles and Personal Access Tokens (PATs) in one `0600` config file. `atlctl` picks the right instance from `--profile`, URL (including aliases), Jira project key cache, working directory, or default profile — and asks instead of guessing when ambiguous.
+- **Attachments stay out of LLM context:** Downloads stream directly to disk (`docs/jira-attachments/<KEY>/`, `docs/wiki-attachments/<pageId>-<slug>/`) with symlink and path-traversal guards. Only metadata tables enter stdout.
+- **Data Center REST only:** Jira `/rest/api/2/*` (`POST /rest/api/2/search`, `username=` user search), Confluence DC `/rest/api/*`, `/rest/experimental/content/{id}/version`, `/rest/applinks/1.0/manifest`.
+- **Clean Confluence Markdown:** Lenient XML parsing (`encoding/xml`) + `html-to-markdown/v2` with custom rules for Confluence macros, GFM tables, task lists, mentions, and links — no HTML metadata comments or raw HTML tables.
+- **Safe writes (Stages 2–3):** Every mutating operation previews without `--yes` (exit code `10`), enforces `read_only`, restricts deletions to your own objects, and appends to `journal.jsonl` without bodies or tokens.
+- **Single static binary:** Zero CGO, cross-compiled for Linux, macOS, and Windows (`amd64`/`arm64`).
 
-atlctl takes [mcp-atlassian](https://github.com/sooperset/mcp-atlassian) (MIT) as its reference implementation.
+## Installation
 
-Jira and Confluence are trademarks of Atlassian. atlctl is not affiliated with or endorsed by Atlassian.
+### Via Plugin Setup Skill (Recommended for Agents)
 
-## License
+Install the `atlctl` plugin in Claude Code, Codex, Grok, or Antigravity (`agy plugin install https://github.com/zinin/atlctl`) and invoke `/atlctl:setup`.
 
-[MIT](LICENSE)
+### Via Install Scripts
+
+Linux / macOS (installs to `~/.local/bin/atlctl`):
+
+```sh
+sh scripts/install.sh --add-to-path
+```
+
+Windows PowerShell 5.1+ (installs to `%USERPROFILE%\.local\bin\atlctl.exe`):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1 -AddToPath
+```
+
+Or download a release archive and `checksums.txt` directly from GitHub Releases.
+
+## Configuration & Profiles
+
+Config file locations:
+- **Linux & macOS:** `$XDG_CONFIG_HOME/atlctl/config.yaml` (default `~/.config/atlctl/config.yaml`, must be mode `0600`)
+- **Windows:** `%APPDATA%\atlctl\config.yaml` (*Note: POSIX file permissions are not checked on Windows; rely on your Windows user profile ACLs.*)
+
+Override with `--config PATH` or `ATLCTL_CONFIG`.
+
+Example `config.yaml`:
+
+```yaml
+version: 1
+default_profile: personal
+profiles:
+  personal:
+    description: "Personal Jira and Confluence"
+    jira: https://jira.example.com
+    confluence: https://wiki.example.com
+    paths:
+      - ~/src/home-lab
+  work:
+    description: "Work project A"
+    jira: https://jira.work.example.com
+    confluence: https://wiki.work.example.com
+    paths:
+      - /srv/src/project-a
+instances:
+  https://jira.example.com:
+    token: "<PAT>"
+  https://wiki.work.example.com:
+    token: "<PAT>"
+    read_only: false
+    ca_file: ~/.config/atlctl/work-ca.pem
+    aliases:
+      - https://confluence.work.example.com
+```
+
+Create profiles and log in (tokens are prompted without echo and never passed as CLI arguments):
+
+```bash
+atlctl profile add personal --description "Personal" \
+  --jira https://jira.example.com --confluence https://wiki.example.com --default
+atlctl auth login https://jira.example.com
+atlctl auth login https://wiki.example.com
+atlctl doctor
+```
+
+### Profile Resolution Order
+
+1. Explicit `--profile NAME` or `ATLCTL_PROFILE`
+2. Target URL matching an instance's primary URL or `aliases` (tokens are never sent to aliases)
+3. Jira project key prefix via local project cache (`projects.json`, 7-day TTL)
+4. Working directory matching `profiles.<name>.paths` (symlink-resolved, longest component-wise prefix)
+5. `default_profile`
+6. Exit code `3` listing configured profiles
+
+## Commands Summary
+
+### Setup, Profiles & Diagnostics
+
+- `atlctl version [--json]`
+- `atlctl profile list | resolve [TARGET] | add | remove | use | unuse | default`
+- `atlctl auth login URL | logout URL | status`
+- `atlctl config show | path | alias add|remove`
+- `atlctl doctor`
+- `atlctl completion bash|zsh|fish|powershell`
+
+### Jira (Stage 1 — Read)
+
+- `atlctl jira issue get TARGET [--fields LIST] [--all-fields] [--comments N|all] [-o FILE]`
+- `atlctl jira search JQL [--limit N] [--start N] [--fields LIST] [-o FILE]`
+- `atlctl jira attachment list TARGET`
+- `atlctl jira attachment download TARGET [ID|NAME...] [--dir DIR] [--only FILTERS] [--force]`
+
+### Confluence (Stage 1 — Read)
+
+- `atlctl wiki page get TARGET [--format md|storage] [-o FILE] [--version N]`
+- `atlctl wiki search [CQL] [--text WORDS] [--title WORDS] [--space S] [--type TYPE] [--limit N] [--start N] [-o FILE]`
+- `atlctl wiki page children TARGET [--limit N | --all]`
+- `atlctl wiki comment list TARGET [--limit N]`
+- `atlctl wiki attachment list TARGET`
+- `atlctl wiki attachment download TARGET [ID|NAME...] [--dir DIR] [--only FILTERS] [--force]`
+
+Global flags: `--profile`, `--config`, `--json`, `-o/--output`, `-y/--yes`, `--debug`, `--timeout`.
+
+## Write Safety & Host Permissions
+
+`atlctl` runs as the same OS user as the agent, so enforce final write approval in your agent host:
+- **Claude Code:** allow read commands in `~/.claude/settings.json` and add `"ask": ["Bash(*atlctl*--yes*)", "Bash(*atlctl*-y*)"]` (lexical-matching caveat: this is an accidental-write guard, not a hard security boundary).
+- **Antigravity:** list only read command prefixes (`command(atlctl jira issue get)`, etc.) in `~/.gemini/antigravity-cli/settings.json` under `permissions.allow`.
+- **Codex CLI:** configure Starlark `prefix_rule` entries in `~/.codex/rules/default.rules` with `decision="allow"` for reads and `decision="prompt"` for writes.
+
+Full copy-pasteable configs live in [skills/cli/references/safety.md](skills/cli/references/safety.md).
+
+## Agent Skills
+
+- [skills/cli/SKILL.md](skills/cli/SKILL.md) — core agent workflow, safety rules, exit codes, and links to domain references
+- [skills/setup/SKILL.md](skills/setup/SKILL.md) — binary installation, profile setup, PAT login guidance, and `atlctl doctor`
+
+## Releasing (Maintainers)
+
+1. Update version in `.claude-plugin/plugin.json`, `.antigravity-plugin/plugin.json`, minimum version in `skills/cli/SKILL.md` and `skills/setup/SKILL.md`, and `CHANGELOG.md`.
+2. Commit and tag `vX.Y.Z`, then push the tag — `.github/workflows/release.yml` runs GoReleaser to publish archives and `checksums.txt`.
+
+## License & Acknowledgments
+
+[MIT](LICENSE). See [NOTICE](NOTICE) for third-party attributions (`mcp-atlassian` and `atlassian-scout`).
+
+Jira and Confluence are trademarks of Atlassian. `atlctl` is not affiliated with or endorsed by Atlassian.

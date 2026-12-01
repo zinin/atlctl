@@ -56,10 +56,10 @@ func TestResolveAllSixRules(t *testing.T) {
 		},
 		ProfileOrder: []string{"personal", "work-a", "work-b"},
 		Instances: map[string]config.Instance{
-			"https://jira.home.example.com":      {Token: config.NewSecret("th")},
-			"https://wiki.home.example.com":      {Token: config.NewSecret("tw")},
-			"https://jira-a.work.example.com":    {Token: config.NewSecret("ta")},
-			"https://jira-b.work.example.com":    {Token: config.NewSecret("tb")},
+			"https://jira.home.example.com":       {Token: config.NewSecret("th")},
+			"https://wiki.home.example.com":       {Token: config.NewSecret("tw")},
+			"https://jira-a.work.example.com":     {Token: config.NewSecret("ta")},
+			"https://jira-b.work.example.com":     {Token: config.NewSecret("tb")},
 			"https://corp.example.com/confluence": {Token: config.NewSecret("tc"), Aliases: []string{"https://old-wiki.work.example.com"}},
 		},
 		InstanceOrder: []string{
