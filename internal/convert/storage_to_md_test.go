@@ -259,6 +259,50 @@ func TestChooseFenceLinear(t *testing.T) {
 	}
 }
 
+func TestRenderTableBoundsColumnsAndCells(t *testing.T) {
+	opts := StorageToMarkdownOptions{BaseURL: "https://wiki.example.com", SpaceKey: "DEV", PageID: "1"}
+
+	// 1. Wide table with repeated colspan="100" exceeding 200 columns caps at 200 columns + truncation notice.
+	wideXML := `<table><tr><th colspan="100">A</th><th colspan="100">B</th><th colspan="100">C</th></tr><tr><td>1</td><td>2</td></tr></table>`
+	gotWide, err := StorageToMarkdown(wideXML, opts)
+	if err != nil {
+		t.Fatalf("wide table convert: %v", err)
+	}
+	lines := strings.Split(gotWide, "\n")
+	if len(lines) < 3 {
+		t.Fatalf("unexpected wide table output:\n%s", gotWide)
+	}
+	// Header row has maxTableColumns+1 pipes.
+	if cols := strings.Count(lines[0], "|") - 1; cols != maxTableColumns {
+		t.Fatalf("wide table column count = %d, want %d", cols, maxTableColumns)
+	}
+	if !strings.Contains(gotWide, "*[table truncated: showing 2 of 2 rows, 200 of more columns]*") {
+		t.Fatalf("expected column truncation line in output:\n%s", gotWide)
+	}
+
+	// 2. Table exceeding maxTableCells (5010 rows x 200 expanded cols = 1,002,000 cells) caps at 5000 rows.
+	var sb strings.Builder
+	sb.WriteString("<table>")
+	row := `<tr><td colspan="100">x</td><td colspan="100">y</td></tr>`
+	for i := 0; i < 5010; i++ {
+		sb.WriteString(row)
+	}
+	sb.WriteString("</table>")
+
+	gotBig, err := StorageToMarkdown(sb.String(), opts)
+	if err != nil {
+		t.Fatalf("big table convert: %v", err)
+	}
+	if !strings.Contains(gotBig, "*[table truncated: showing 5000 of 5010 rows, 200 of 200 columns]*") {
+		t.Fatalf("expected row/cell truncation line; tail:\n%s", gotBig[max(0, len(gotBig)-200):])
+	}
+	// 5000 data rows + 1 separator row = 5001 table rows, plus blank line + truncation notice = 5003 lines.
+	bigLines := strings.Split(gotBig, "\n")
+	if len(bigLines) != 5003 {
+		t.Fatalf("big table line count = %d, want 5003", len(bigLines))
+	}
+}
+
 func FuzzStorageToMarkdown(f *testing.F) {
 	f.Add(`<p>Hello <strong>world</strong></p>`)
 	f.Add(`<ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[x > y]]></ac:plain-text-body></ac:structured-macro>`)

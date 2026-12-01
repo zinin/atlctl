@@ -723,21 +723,34 @@ func (p *confluencePlugin) renderTime(_ converter.Context, w converter.Writer, n
 
 // --- GFM Table Renderer (§12.2) ---
 
+const (
+	maxTableColumns = 200
+	maxTableCells   = 1_000_000
+)
+
 func (p *confluencePlugin) renderTable(ctx converter.Context, w converter.Writer, tbl *html.Node) converter.RenderStatus {
 	rows := collectDirectTableRows(tbl)
 	if len(rows) == 0 {
 		return converter.RenderSuccess
 	}
 
-	// Build normalized grid expanding colspan and rowspan (content in first cell, empty in spanned cells).
+	// Build normalized grid expanding colspan and rowspan (content in first cell, empty in spanned cells)
+	// while enforcing column and total expanded cell limits during expansion.
 	type spanTracker struct {
 		remaining int
 	}
 	var grid [][]string
 	var activeRowspans []spanTracker
 	maxCols := 0
+	colsTruncated := false
+	rowsTruncated := false
 
 	for _, tr := range rows {
+		if (maxCols > 0 && (len(grid)+1)*maxCols > maxTableCells) || (maxCols == 0 && len(grid) >= maxTableCells) {
+			rowsTruncated = true
+			break
+		}
+
 		var rowCells []string
 		col := 0
 
@@ -755,10 +768,19 @@ func (p *confluencePlugin) renderTable(ctx converter.Context, w converter.Writer
 			}
 			consumeRowspans()
 
+			if col >= maxTableColumns {
+				colsTruncated = true
+				break
+			}
+
 			colspan := parseSpan(htmlAttr(cell, "colspan"))
 			rowspan := parseSpan(htmlAttr(cell, "rowspan"))
 			text := p.renderTableCell(ctx, cell)
 
+			if col+colspan > maxTableColumns {
+				colsTruncated = true
+				colspan = maxTableColumns - col
+			}
 			for c := 0; c < colspan; c++ {
 				if c == 0 {
 					rowCells = append(rowCells, text)
@@ -776,9 +798,15 @@ func (p *confluencePlugin) renderTable(ctx converter.Context, w converter.Writer
 		}
 		consumeRowspans()
 
-		if len(rowCells) > maxCols {
-			maxCols = len(rowCells)
+		candCols := maxCols
+		if len(rowCells) > candCols {
+			candCols = len(rowCells)
 		}
+		if candCols > 0 && (len(grid)+1)*candCols > maxTableCells {
+			rowsTruncated = true
+			break
+		}
+		maxCols = candCols
 		grid = append(grid, rowCells)
 	}
 
@@ -808,6 +836,13 @@ func (p *confluencePlugin) renderTable(ctx converter.Context, w converter.Writer
 			}
 			b.WriteByte('\n')
 		}
+	}
+	if rowsTruncated || colsTruncated {
+		colPart := fmt.Sprintf("%d of %d columns", maxCols, maxCols)
+		if colsTruncated {
+			colPart = fmt.Sprintf("%d of more columns", maxCols)
+		}
+		fmt.Fprintf(&b, "\n*[table truncated: showing %d of %d rows, %s]*\n", len(grid), len(rows), colPart)
 	}
 	b.WriteByte('\n')
 	_, _ = w.WriteString(b.String())
