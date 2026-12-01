@@ -749,3 +749,64 @@ func TestAuthLoginPreservesConcurrentConfigChanges(t *testing.T) {
 		t.Fatalf("concurrent alias was overwritten by auth login: %v", aliases)
 	}
 }
+
+func TestAuthLogoutAndProfileUnuseWithYAMLMergeKeys(t *testing.T) {
+	tmp := t.TempDir()
+	dirA := filepath.Join(tmp, "dir-a")
+	dirB := filepath.Join(tmp, "dir-b")
+	_ = os.MkdirAll(dirA, 0o755)
+	_ = os.MkdirAll(dirB, 0o755)
+
+	cfgPath := filepath.Join(tmp, "config.yaml")
+	yamlBody := "version: 1\n" +
+		"profiles:\n" +
+		"  a: &baseprof\n" +
+		"    jira: https://a.example.com\n" +
+		"    paths:\n" +
+		"      - " + dirA + "\n" +
+		"  b:\n" +
+		"    <<: *baseprof\n" +
+		"    jira: https://b.example.com\n" +
+		"    paths:\n" +
+		"      - " + dirB + "\n" +
+		"instances:\n" +
+		"  https://a.example.com: &baseinst\n" +
+		"    token: X\n" +
+		"  https://b.example.com:\n" +
+		"    <<: *baseinst\n"
+	if err := os.WriteFile(cfgPath, []byte(yamlBody), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	// auth logout on b removes b's inherited token without affecting a.
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", nil, "auth", "logout", "https://b.example.com")
+	if code != 0 || !strings.Contains(out, "Removed token for https://b.example.com.") {
+		t.Fatalf("auth logout b failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("reload after logout: %v", err)
+	}
+	if !cfg.Instances["https://b.example.com"].Token.IsEmpty() {
+		t.Fatalf("b still has token after logout: %q", cfg.Instances["https://b.example.com"].Token.Value())
+	}
+	if cfg.Instances["https://a.example.com"].Token.Value() != "X" {
+		t.Fatalf("a token changed: %q", cfg.Instances["https://a.example.com"].Token.Value())
+	}
+
+	// profile unuse on b's path removes it permanently without resurrecting a's inherited path.
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil, "profile", "unuse", "--path", dirB)
+	if code != 0 {
+		t.Fatalf("profile unuse failed: code=%d err=%q", code, errOut)
+	}
+	cfg2, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("reload after unuse: %v", err)
+	}
+	if len(cfg2.Profiles["b"].Paths) != 0 {
+		t.Fatalf("b paths resurrected after unuse: %v", cfg2.Profiles["b"].Paths)
+	}
+	if len(cfg2.Profiles["a"].Paths) != 1 || cfg2.Profiles["a"].Paths[0] != dirA {
+		t.Fatalf("a paths altered: %v", cfg2.Profiles["a"].Paths)
+	}
+}

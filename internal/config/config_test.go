@@ -250,3 +250,125 @@ func TestValidateRejectsSymlinkedDuplicatePaths(t *testing.T) {
 		t.Fatalf("expected ExitConfig (3) for symlinked duplicate paths, got err=%v", err)
 	}
 }
+
+func TestSaveWithMergeKeyWritesExplicitEmptyValuesAndPreservesNonMergedOutput(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	initial := `version: 1
+profiles:
+  a: &baseprof
+    description: "Shared"
+    jira: https://a.example.com
+    paths:
+      - /tmp/dir-a
+  b:
+    <<: *baseprof
+    jira: https://b.example.com
+    paths:
+      - /tmp/dir-b
+instances:
+  https://a.example.com: &baseinst
+    token: "secret-X"
+    read_only: true
+    ca_file: /etc/ca.pem
+    insecure: true
+  https://b.example.com:
+    <<: *baseinst
+`
+	if err := os.WriteFile(path, []byte(initial), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Instances["https://b.example.com"].Token.Value() != "secret-X" {
+		t.Fatalf("expected b to inherit token secret-X")
+	}
+
+	// Clear token, read_only, ca_file, insecure on b, and clear paths & description on profile b.
+	bInst := cfg.Instances["https://b.example.com"]
+	bInst.Token = Secret{}
+	bInst.ReadOnly = false
+	bInst.CAFile = ""
+	bInst.Insecure = false
+	cfg.Instances["https://b.example.com"] = bInst
+
+	bProf := cfg.Profiles["b"]
+	bProf.Description = ""
+	bProf.Paths = nil
+	cfg.Profiles["b"] = bProf
+
+	if err := cfg.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read saved: %v", err)
+	}
+	if !strings.Contains(string(raw), "&baseinst") || !strings.Contains(string(raw), "<<: *baseinst") {
+		t.Fatalf("merge key or anchor lost:\n%s", string(raw))
+	}
+
+	reloaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("reload after save: %v\nYAML:\n%s", err, string(raw))
+	}
+	if !reloaded.Instances["https://b.example.com"].Token.IsEmpty() {
+		t.Fatalf("b token resurrected after reload: %q", reloaded.Instances["https://b.example.com"].Token.Value())
+	}
+	if reloaded.Instances["https://b.example.com"].ReadOnly || reloaded.Instances["https://b.example.com"].Insecure || reloaded.Instances["https://b.example.com"].CAFile != "" {
+		t.Fatalf("b inherited fields resurrected after reload: %+v", reloaded.Instances["https://b.example.com"])
+	}
+	if reloaded.Instances["https://a.example.com"].Token.Value() != "secret-X" || !reloaded.Instances["https://a.example.com"].ReadOnly {
+		t.Fatalf("a base instance was altered: %+v", reloaded.Instances["https://a.example.com"])
+	}
+	if len(reloaded.Profiles["b"].Paths) != 0 || reloaded.Profiles["b"].Description != "" {
+		t.Fatalf("b profile inherited fields resurrected: %+v", reloaded.Profiles["b"])
+	}
+	if len(reloaded.Profiles["a"].Paths) != 1 || reloaded.Profiles["a"].Paths[0] != "/tmp/dir-a" {
+		t.Fatalf("a profile was altered: %+v", reloaded.Profiles["a"])
+	}
+
+	// Non-merged config keeps exact omission behavior (no token: "", read_only: false, paths: []).
+	plainPath := filepath.Join(dir, "plain.yaml")
+	plainInit := `version: 1
+profiles:
+  p:
+    jira: https://p.example.com
+    paths:
+      - /tmp/dir-p
+instances:
+  https://p.example.com:
+    token: "tok"
+`
+	if err := os.WriteFile(plainPath, []byte(plainInit), 0o600); err != nil {
+		t.Fatalf("write plain: %v", err)
+	}
+	pcfg, err := Load(plainPath)
+	if err != nil {
+		t.Fatalf("Load plain: %v", err)
+	}
+	pInst := pcfg.Instances["https://p.example.com"]
+	pInst.Token = Secret{}
+	pcfg.Instances["https://p.example.com"] = pInst
+	pp := pcfg.Profiles["p"]
+	pp.Paths = nil
+	pcfg.Profiles["p"] = pp
+	if err := pcfg.Save(); err != nil {
+		t.Fatalf("Save plain: %v", err)
+	}
+	plainSaved, _ := os.ReadFile(plainPath)
+	wantPlain := `version: 1
+profiles:
+  p:
+    jira: https://p.example.com
+instances:
+  https://p.example.com: {}
+`
+	if string(plainSaved) != wantPlain {
+		t.Fatalf("non-merged saved YAML mismatch:\n--- got ---\n%s--- want ---\n%s", string(plainSaved), wantPlain)
+	}
+}

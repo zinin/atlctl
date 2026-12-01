@@ -557,10 +557,11 @@ func syncProfilesNode(pMap *yaml.Node, order []string, profiles map[string]Profi
 	for _, name := range order {
 		p := profiles[name]
 		node := ensureSubMap(pMap, name)
-		setOrDeleteString(node, "description", p.Description)
-		setOrDeleteString(node, "jira", p.Jira)
-		setOrDeleteString(node, "confluence", p.Confluence)
-		setOrDeleteStringSlice(node, "paths", p.Paths)
+		merged := hasMergeKey(node)
+		setStringField(node, "description", p.Description, merged)
+		setStringField(node, "jira", p.Jira, merged)
+		setStringField(node, "confluence", p.Confluence, merged)
+		setStringSliceField(node, "paths", p.Paths, merged)
 	}
 }
 
@@ -582,23 +583,41 @@ func syncInstancesNode(iMap *yaml.Node, order []string, instances map[string]Ins
 	for _, u := range order {
 		inst := instances[u]
 		node := ensureSubMap(iMap, u)
-		setOrDeleteString(node, "token", inst.Token.Value())
+		merged := hasMergeKey(node)
+		setStringField(node, "token", inst.Token.Value(), merged)
 		if inst.ReadOnly {
 			setMapScalar(node, "read_only", "true", "!!bool")
+		} else if merged {
+			setMapScalar(node, "read_only", "false", "!!bool")
 		} else {
 			// Preserve explicit false if already written, otherwise omit.
 			if existing := findMapValue(node, "read_only"); existing != nil {
 				existing.Value = "false"
 			}
 		}
-		setOrDeleteString(node, "ca_file", inst.CAFile)
+		setStringField(node, "ca_file", inst.CAFile, merged)
 		if inst.Insecure {
 			setMapScalar(node, "insecure", "true", "!!bool")
+		} else if merged {
+			setMapScalar(node, "insecure", "false", "!!bool")
 		} else if existing := findMapValue(node, "insecure"); existing != nil {
 			existing.Value = "false"
 		}
-		setOrDeleteStringSlice(node, "aliases", inst.Aliases)
+		setStringSliceField(node, "aliases", inst.Aliases, merged)
 	}
+}
+
+func hasMergeKey(m *yaml.Node) bool {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		k := m.Content[i]
+		if k.Kind == yaml.ScalarNode && (k.Tag == "!!merge" || k.Value == "<<") {
+			return true
+		}
+	}
+	return false
 }
 
 func rootMapping(doc *yaml.Node) *yaml.Node {
@@ -647,6 +666,7 @@ func setMapScalar(m *yaml.Node, key, val, tag string) {
 			m.Content[i+1].Kind = yaml.ScalarNode
 			m.Content[i+1].Tag = tag
 			m.Content[i+1].Value = val
+			m.Content[i+1].Alias = nil
 			return
 		}
 	}
@@ -656,16 +676,16 @@ func setMapScalar(m *yaml.Node, key, val, tag string) {
 	)
 }
 
-func setOrDeleteString(m *yaml.Node, key, val string) {
-	if val == "" {
+func setStringField(m *yaml.Node, key, val string, keepEmpty bool) {
+	if val == "" && !keepEmpty {
 		deleteMapKey(m, key)
 		return
 	}
 	setMapScalar(m, key, val, "!!str")
 }
 
-func setOrDeleteStringSlice(m *yaml.Node, key string, vals []string) {
-	if len(vals) == 0 {
+func setStringSliceField(m *yaml.Node, key string, vals []string, keepEmpty bool) {
+	if len(vals) == 0 && !keepEmpty {
 		deleteMapKey(m, key)
 		return
 	}
