@@ -1,0 +1,13 @@
+{
+  "results": [
+    {
+      "id": "att2",
+      "title": "notes.txt",
+      "version": {"number": 1, "when": "2026-11-30T11:00:00+03:00", "by": {"username": "asmirnova", "displayName": "Anna Smirnova"}},
+      "history": {"createdBy": {"username": "asmirnova", "displayName": "Anna Smirnova"}},
+      "extensions": {"mediaType": "text/plain", "fileSize": 256},
+      "_links": {"download": "/download/attachments/123456/notes.txt?version=1"}
+    }
+  ],
+  "_links": {"next": "/confluence/rest/api/content/123456/child/attachment?start=1&limit=200"}
+}

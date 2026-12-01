@@ -1,0 +1,224 @@
+package confluence
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/zinin/atlctl/internal/config"
+	"github.com/zinin/atlctl/internal/httpx"
+	"github.com/zinin/atlctl/internal/output"
+)
+
+func readFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "testdata", "confluence", name))
+	if err != nil {
+		t.Fatalf("read fixture %s: %v", name, err)
+	}
+	return b
+}
+
+func TestGetPageByIDHistoricalAndByTitle(t *testing.T) {
+	var seenHistorical bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/rest/api/content/123456":
+			if r.URL.Query().Get("status") == "historical" && r.URL.Query().Get("version") == "5" {
+				seenHistorical = true
+			}
+			_, _ = w.Write(readFixture(t, "page.json"))
+		case r.URL.Path == "/rest/api/content" && r.URL.Query().Get("title") == "Cameras":
+			_, _ = w.Write([]byte(`{"results":[` + string(readFixture(t, "page.json")) + `],"_links":{"base":"https://wiki.example.com"}}`))
+		case r.URL.Path == "/rest/api/content" && r.URL.Query().Get("title") == "Missing":
+			_, _ = w.Write([]byte(`{"results":[]}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	c := New(hc)
+	ctx := context.Background()
+
+	p, base, err := c.GetPageByID(ctx, "123456", 0)
+	if err != nil || p.Title != "Cameras" || p.Version.Number != 12 || base != "https://wiki.example.com" {
+		t.Fatalf("GetPageByID = %+v base=%q err=%v", p, base, err)
+	}
+	if len(p.Ancestors) != 2 || p.Parent == nil || p.Parent.ID != "360001" {
+		t.Fatalf("ancestors/parent mismatch: %+v %+v", p.Ancestors, p.Parent)
+	}
+
+	if _, _, err := c.GetPageByID(ctx, "123456", 5); err != nil || !seenHistorical {
+		t.Fatalf("historical GetPageByID failed: err=%v seen=%v", err, seenHistorical)
+	}
+
+	p2, _, err := c.GetPageByTitle(ctx, "~user", "Cameras")
+	if err != nil || p2.ID != "123456" {
+		t.Fatalf("GetPageByTitle = %+v err=%v", p2, err)
+	}
+	_, _, err = c.GetPageByTitle(ctx, "~user", "Missing")
+	if output.ExitCodeOf(err) != output.ExitNotFound {
+		t.Fatalf("missing title exit = %d, want 4", output.ExitCodeOf(err))
+	}
+}
+
+func TestSearchCQLBuilderAndHighlightConversion(t *testing.T) {
+	var seenCQL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenCQL = r.URL.Query().Get("cql")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(readFixture(t, "search.json"))
+	}))
+	defer srv.Close()
+
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	c := New(hc)
+	res, err := c.Search(context.Background(), SearchOptions{
+		Text:  `my "camera"`,
+		Space: "~user",
+		Type:  "page",
+	})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if !strings.Contains(seenCQL, `siteSearch ~ "my \"camera\""`) || !strings.Contains(seenCQL, `space = "~user"`) || !strings.Contains(seenCQL, `type = page`) {
+		t.Fatalf("unexpected CQL: %q", seenCQL)
+	}
+	if len(res.Results) != 1 || res.Results[0].Excerpt != "Setup **camera** stream" {
+		t.Fatalf("highlight conversion failed: %+v", res.Results)
+	}
+}
+
+func TestGetChildrenPaginationAndAllCap(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("start") == "2" {
+			_, _ = w.Write(readFixture(t, "children_page2.json"))
+		} else {
+			_, _ = w.Write(readFixture(t, "children_page1.json"))
+		}
+	}))
+	defer srv.Close()
+
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	c := New(hc)
+	c.childrenPageSize = 2
+	items, err := c.GetChildren(context.Background(), "123456", 0, true)
+	if err != nil || len(items) != 3 || items[2].ID != "103" {
+		t.Fatalf("GetChildren = %+v err=%v", items, err)
+	}
+}
+
+func TestGetAttachmentsFollowsNextWithContextPathAndLoopGuard(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if strings.Contains(r.URL.Path, "/confluence/confluence") {
+			t.Errorf("duplicated context path in request: %s", r.URL.String())
+			w.WriteHeader(404)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("start") == "1" {
+			_, _ = w.Write(readFixture(t, "attachments_page2.json"))
+		} else {
+			_, _ = w.Write(readFixture(t, "attachments_page1.json"))
+		}
+	}))
+	defer srv.Close()
+
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL + "/confluence", Token: config.NewSecret("tok")})
+	c := New(hc)
+	atts, err := c.GetAttachments(context.Background(), "123456")
+	if err != nil {
+		t.Fatalf("GetAttachments: %v", err)
+	}
+	if len(atts) != 2 || hits.Load() != 2 {
+		t.Fatalf("expected 2 attachments in 2 hits (loop broken), got len=%d hits=%d", len(atts), hits.Load())
+	}
+	if !strings.HasPrefix(atts[0].DownloadURL, srv.URL+"/confluence/download/attachments/") {
+		t.Fatalf("DownloadURL = %q", atts[0].DownloadURL)
+	}
+}
+
+func TestGetUserByKeyCacheAndFiftyCallCap(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		k := r.URL.Query().Get("key")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"username":"u_%s","userKey":"%s","displayName":"User %s"}`, k, k, k)
+	}))
+	defer srv.Close()
+
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	c := New(hc)
+	ctx := context.Background()
+
+	// Cache hit avoids repeat request.
+	u1, err := c.GetUserByKey(ctx, "k0")
+	u2, err2 := c.GetUserByKey(ctx, "k0")
+	if err != nil || err2 != nil || u1.Username != "u_k0" || u2.Username != "u_k0" || hits.Load() != 1 {
+		t.Fatalf("cache failed: u1=%+v u2=%+v hits=%d", u1, u2, hits.Load())
+	}
+
+	// Query 60 more distinct keys -> total network hits capped at 50.
+	for i := 1; i <= 60; i++ {
+		_, _ = c.GetUserByKey(ctx, fmt.Sprintf("k%d", i))
+	}
+	if hits.Load() != 50 {
+		t.Fatalf("expected network hits capped at 50, got %d", hits.Load())
+	}
+}
+
+func TestServerInfoManifestAndShortLinkRedirect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rest/applinks/1.0/manifest":
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = w.Write(readFixture(t, "manifest.xml"))
+		case "/rest/api/user/current":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"username":"ipetrov","userKey":"uk1","displayName":"Ivan Petrov","_links":{"base":"https://wiki.example.com"}}`))
+		case "/x/AbCd":
+			w.Header().Set("Location", "https://wiki.example.com/pages/viewpage.action?pageId=123456")
+			w.WriteHeader(http.StatusFound)
+		case "/rest/api/content/123456/child/comment":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(readFixture(t, "comments.json"))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	c := New(hc)
+	ctx := context.Background()
+
+	si, err := c.ServerInfo(ctx)
+	if err != nil || si.Version != "10.2.1" || si.TypeID != "confluence" {
+		t.Fatalf("ServerInfo = %+v err=%v", si, err)
+	}
+	me, base, err := c.CurrentUser(ctx)
+	if err != nil || me.Username != "ipetrov" || base != "https://wiki.example.com" {
+		t.Fatalf("CurrentUser = %+v base=%q err=%v", me, base, err)
+	}
+	loc, err := c.ResolveShortLink(ctx, "AbCd")
+	if err != nil || !strings.Contains(loc, "pageId=123456") {
+		t.Fatalf("ResolveShortLink = %q err=%v", loc, err)
+	}
+	comments, err := c.GetComments(ctx, "123456", 100)
+	if err != nil || len(comments) != 2 || comments[0].Location != "footer" || comments[1].Location != "inline" || comments[1].ParentID != "501" {
+		t.Fatalf("GetComments = %+v err=%v", comments, err)
+	}
+}

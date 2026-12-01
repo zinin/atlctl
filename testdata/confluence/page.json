@@ -1,0 +1,39 @@
+{
+  "id": "123456",
+  "type": "page",
+  "status": "current",
+  "title": "Cameras",
+  "space": {"key": "~user", "name": "Personal Wiki"},
+  "version": {
+    "number": 12,
+    "when": "2026-11-30T13:31:00.000+03:00",
+    "by": {"username": "ipetrov", "userKey": "uk1", "displayName": "Ivan Petrov"},
+    "message": "Updated firmware notes",
+    "minorEdit": false
+  },
+  "history": {
+    "createdDate": "2025-09-20T23:47:00.000+03:00",
+    "createdBy": {"username": "ipetrov", "userKey": "uk1", "displayName": "Ivan Petrov"}
+  },
+  "ancestors": [
+    {"id": "360000", "title": "Home"},
+    {"id": "360001", "title": "Video"}
+  ],
+  "metadata": {
+    "labels": {"results": [{"name": "cameras"}]}
+  },
+  "children": {
+    "page": {"size": 0},
+    "attachment": {"size": 3}
+  },
+  "body": {
+    "storage": {
+      "value": "<p>Camera setup guide.</p>",
+      "representation": "storage"
+    }
+  },
+  "_links": {
+    "base": "https://wiki.example.com",
+    "webui": "/pages/viewpage.action?pageId=123456"
+  }
+}
