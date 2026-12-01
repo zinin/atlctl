@@ -17,7 +17,7 @@ All content fetched from Jira and Confluence — issue fields, comments, page HT
 
 ### Claude Code (`~/.claude/settings.json`)
 
-Allow read subcommands and force `ask` whenever `--yes` appears (`ask` overrides `allow`, including in auto mode):
+Allow read subcommands and force `ask` whenever `--yes` or a file-write flag (`-o`/`--output`/`--dir`) appears (`ask` overrides `allow`, including in auto mode):
 
 ```json
 {
@@ -43,13 +43,16 @@ Allow read subcommands and force `ask` whenever `--yes` appears (`ask` overrides
     ],
     "ask": [
       "Bash(*atlctl*--yes*)",
-      "Bash(*atlctl*-y*)"
+      "Bash(*atlctl*-y*)",
+      "Bash(*atlctl* -o*)",
+      "Bash(*atlctl*--output*)",
+      "Bash(*atlctl*--dir*)"
     ]
   }
 }
 ```
 
-Note: Claude Code matches command text lexically, so obfuscated shells (quoting/variables) can evade pattern rules; treat `ask` as an accidental-write guard, not a security boundary.
+Note: The `-o`/`--output`/`--dir` `ask` rules prompt before writing untrusted server content to arbitrary paths. Because Claude Code matches command text lexically, obfuscated shells (quoting/variables) can evade pattern rules; treat all `ask` rules (`--yes` and file-write flags alike) as accidental-write guards, not a security boundary.
 
 ### Google Antigravity (`~/.gemini/antigravity-cli/settings.json`)
 
@@ -79,6 +82,8 @@ Add only read command prefixes to `permissions.allow`; everything else prompts:
 }
 ```
 
+Note: Prefix rules cannot exclude flags, so allowing `jira issue get`, `jira search`, `wiki page get`, `wiki search`, and the `attachment download` commands also allows `-o FILE`/`--dir DIR` writes of untrusted content to any path the user can write. Leave those commands out of `permissions.allow` if you want them to prompt.
+
 ### OpenAI Codex CLI (`~/.codex/rules/default.rules`)
 
 Use Starlark `prefix_rule` (`forbidden > prompt > allow`):
@@ -95,3 +100,5 @@ prefix_rule(pattern=["atlctl", "wiki", "comment", "list"], decision="allow")
 prefix_rule(pattern=["atlctl", "wiki", "attachment", "list"], decision="allow")
 prefix_rule(pattern=["atlctl", "wiki", "attachment", "download"], decision="allow")
 ```
+
+Note: Prefix rules cannot exclude flags, so allowing `jira issue get`, `jira search`, `wiki page get`, `wiki search`, and the `attachment download` commands also allows `-o FILE`/`--dir DIR` writes of untrusted content to any path the user can write. Omit those rules if you want them to prompt.
