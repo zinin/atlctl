@@ -102,17 +102,17 @@ func (r rawFieldMeta) toFieldMeta(fallbackID string) FieldMeta {
 }
 
 // MyPermissions queries GET /rest/api/2/mypermissions for projectKey and perms (§10.3, Appendix A).
-func (c *Client) MyPermissions(ctx context.Context, projectKey string, perms ...string) (map[string]bool, error) {
+func (c *Client) MyPermissions(ctx context.Context, projectKey string, perms ...string) (Permissions, error) {
 	return c.myPermissions(ctx, "projectKey", projectKey, perms...)
 }
 
 // MyIssuePermissions queries GET /rest/api/2/mypermissions scoped to a specific issueKey
 // so issue-level grants (reporter/assignee/security level) are evaluated accurately.
-func (c *Client) MyIssuePermissions(ctx context.Context, issueKey string, perms ...string) (map[string]bool, error) {
+func (c *Client) MyIssuePermissions(ctx context.Context, issueKey string, perms ...string) (Permissions, error) {
 	return c.myPermissions(ctx, "issueKey", issueKey, perms...)
 }
 
-func (c *Client) myPermissions(ctx context.Context, scopeParam, scopeVal string, perms ...string) (map[string]bool, error) {
+func (c *Client) myPermissions(ctx context.Context, scopeParam, scopeVal string, perms ...string) (Permissions, error) {
 	q := url.Values{}
 	if strings.TrimSpace(scopeVal) != "" {
 		q.Set(scopeParam, strings.TrimSpace(scopeVal))
@@ -133,7 +133,7 @@ func (c *Client) myPermissions(ctx context.Context, scopeParam, scopeVal string,
 	if _, err := c.http.GetJSON(ctx, path, &raw); err != nil {
 		return nil, err
 	}
-	out := make(map[string]bool, len(raw.Permissions))
+	out := make(Permissions, len(raw.Permissions))
 	for k, v := range raw.Permissions {
 		if k != "" {
 			out[k] = v.HavePermission
