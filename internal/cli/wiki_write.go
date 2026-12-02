@@ -772,11 +772,12 @@ func newWikiPageDeleteCmd(a *app) *cobra.Command {
 func newWikiPageRestoreCmd(a *app) *cobra.Command {
 	var versionFlag int
 	var messageFlag string
+	var allowDuplicateTitle bool
 
 	cmd := &cobra.Command{
 		Use:     "restore TARGET",
 		Short:   "Restore a Confluence page to historical version N as a new version (preview unless --yes)",
-		Long:    "Fetch historical version N of TARGET and publish its title and storage body as the next version, previewing a canonicalized storage diff first. Default version message: 'Restored from version N'.",
+		Long:    "Fetch historical version N of TARGET and publish its title and storage body as the next version, previewing a canonicalized storage diff first. Default version message: 'Restored from version N'. Checks case-insensitive title uniqueness in the space when the historical title differs unless --allow-duplicate-title is set (exit 6 on duplicate).",
 		Example: "  atlctl wiki page restore 123456 --version 10\n  atlctl wiki page restore 123456 --version 10 --yes",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -815,6 +816,18 @@ func newWikiPageRestoreCmd(a *app) *cobra.Command {
 					})
 				}
 				return w.WriteText(output.FormatHeader(res.ProfileName, config.DisplayHost(res.InstanceURL)) + "\nNo changes.\n")
+			}
+
+			if hist.Title != cur.Title && !allowDuplicateTitle {
+				dup, err := cc.FindDuplicateTitle(cmd.Context(), cur.Space.Key, hist.Title, cur.ID)
+				if err != nil {
+					return err
+				}
+				if dup != nil {
+					return output.NewError(output.ExitConflict, "duplicate_title",
+						fmt.Sprintf("page with title %q already exists in space %s (id %s)", dup.Title, cur.Space.Key, dup.ID),
+						"rename the other page first or pass --allow-duplicate-title")
+				}
 			}
 
 			msg := strings.TrimSpace(messageFlag)
@@ -895,6 +908,7 @@ func newWikiPageRestoreCmd(a *app) *cobra.Command {
 	}
 	cmd.Flags().IntVar(&versionFlag, "version", 0, "Historical version number N to restore (required)")
 	cmd.Flags().StringVar(&messageFlag, "message", "", "Version comment (default: 'Restored from version N')")
+	cmd.Flags().BoolVar(&allowDuplicateTitle, "allow-duplicate-title", false, "Allow restoring a title that already exists in the space (case-insensitive)")
 	return cmd
 }
 

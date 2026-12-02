@@ -22,6 +22,7 @@ type wikiWriteTestServer struct {
 	failMutate            bool
 	failWriteStatus       int
 	requests              int
+	dupCheckCalls         int
 	mutations             []recordedReq
 	currentUser           string
 	currentUserKey        string
@@ -193,9 +194,15 @@ func newWikiWriteTestServer(t *testing.T) *wikiWriteTestServer {
 			_ = json.NewEncoder(w).Encode(cmObj)
 
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/content":
+			ws.mu.Lock()
+			ws.dupCheckCalls++
+			ws.mu.Unlock()
 			_, _ = w.Write([]byte(`{"results":[]}`))
 
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/search":
+			ws.mu.Lock()
+			ws.dupCheckCalls++
+			ws.mu.Unlock()
 			if dupTitle != "" {
 				id := dupID
 				if id == "" {
@@ -1024,5 +1031,51 @@ func TestWikiStorageWhitespaceOnlyDiffQuotedPreview(t *testing.T) {
 	}
 	if add, _ := rstChanges["added_lines"].(float64); add < 1 {
 		t.Fatalf("expected added_lines >= 1 in restore JSON preview, got %#v", rstChanges)
+	}
+}
+
+func TestWikiPageRestoreDuplicateTitleCheck(t *testing.T) {
+	ws := newWikiWriteTestServer(t)
+	defer ws.srv.Close()
+	cfgPath := writeWikiTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+	env := map[string]string{"XDG_STATE_HOME": filepath.Join(tmp, "state")}
+
+	// 1. Historical title ("Old Architecture") collides case-insensitively with another page -> exit 6, duplicate_title, no PUT.
+	ws.dupTitleInSpace = "old architecture"
+	ws.dupIDInSpace = "888"
+	ws.mutations = nil
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "restore", "100", "--version", "2", "--yes", "--json")
+	if code != output.ExitConflict || len(ws.mutations) != 0 {
+		t.Fatalf("duplicate restore: code=%d mutations=%d out=%s err=%s", code, len(ws.mutations), out, errOut)
+	}
+	var errEnv map[string]any
+	if err := json.Unmarshal([]byte(errOut), &errEnv); err != nil {
+		t.Fatalf("unmarshal duplicate restore JSON error: %v\nstderr=%s", err, errOut)
+	}
+	if errObj := errEnv["error"].(map[string]any); errObj["code"] != "duplicate_title" {
+		t.Fatalf("duplicate restore error.code = %#v, want duplicate_title", errObj["code"])
+	}
+
+	// 2. With --allow-duplicate-title --yes -> PUT sent.
+	ws.mutations = nil
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "restore", "100", "--version", "2", "--allow-duplicate-title", "--yes")
+	if code != 0 || len(ws.mutations) != 1 || ws.mutations[0].Method != http.MethodPut {
+		t.Fatalf("restore with --allow-duplicate-title: code=%d err=%s mutations=%+v", code, errOut, ws.mutations)
+	}
+
+	// 3. Restoring a version with the same title as current does not invoke the duplicate check.
+	ws.histVersion2Title = ws.pageTitle
+	ws.histVersion2Storage = "<p>Different historical body.</p>"
+	ws.mu.Lock()
+	ws.dupCheckCalls = 0
+	ws.mutations = nil
+	ws.mu.Unlock()
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "restore", "100", "--version", "2", "--yes")
+	ws.mu.Lock()
+	dupCalls := ws.dupCheckCalls
+	ws.mu.Unlock()
+	if code != 0 || dupCalls != 0 {
+		t.Fatalf("same-title restore: code=%d dupCheckCalls=%d err=%s", code, dupCalls, errOut)
 	}
 }

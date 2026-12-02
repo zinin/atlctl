@@ -95,6 +95,7 @@ atlctl wiki page move 123456 --parent 654321 --position append
 atlctl wiki page move 123456 --parent 654321 --yes
 
 # Restore historical version N as a new version (default message: "Restored from version N")
+# Refuses a case-insensitive duplicate title in the same space (exit 6) unless --allow-duplicate-title is passed
 atlctl wiki page restore 123456 --version 10
 atlctl wiki page restore 123456 --version 10 --yes
 
