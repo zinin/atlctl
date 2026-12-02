@@ -159,3 +159,62 @@ func TestUnifiedDiffExactOutput(t *testing.T) {
 		}
 	})
 }
+
+func TestUnifiedDiffFallbackCap(t *testing.T) {
+	const fallbackNote = "(line diff skipped: more than 1000 changed lines; showing full replacement)"
+
+	t.Run("600 dissimilar lines trigger fallback note after truncation", func(t *testing.T) {
+		var oldB, newB strings.Builder
+		for i := 1; i <= 600; i++ {
+			fmt.Fprintf(&oldB, "old %04d\n", i)
+			fmt.Fprintf(&newB, "new %04d\n", i)
+		}
+		d, add, rem, trunc := UnifiedDiff("old", "new", oldB.String(), newB.String(), 400)
+		if add != 600 || rem != 600 || !trunc {
+			t.Fatalf("got add=%d rem=%d trunc=%v, want 600, 600, true", add, rem, trunc)
+		}
+		lines := strings.Split(strings.TrimSuffix(d, "\n"), "\n")
+		if len(lines) < 2 {
+			t.Fatalf("unexpected short diff:\n%s", d)
+		}
+		if lines[len(lines)-2] != "... (truncated; +600 -600 lines)" {
+			t.Fatalf("penultimate line = %q, want truncation summary", lines[len(lines)-2])
+		}
+		if lines[len(lines)-1] != fallbackNote {
+			t.Fatalf("final line = %q, want %q", lines[len(lines)-1], fallbackNote)
+		}
+
+		// Without truncation, fallback note is still appended as the final line.
+		dFull, addFull, remFull, truncFull := UnifiedDiff("old", "new", oldB.String(), newB.String(), 2000)
+		if addFull != 600 || remFull != 600 || truncFull {
+			t.Fatalf("full got add=%d rem=%d trunc=%v, want 600, 600, false", addFull, remFull, truncFull)
+		}
+		fullLines := strings.Split(strings.TrimSuffix(dFull, "\n"), "\n")
+		if fullLines[len(fullLines)-1] != fallbackNote {
+			t.Fatalf("untruncated final line = %q, want %q", fullLines[len(fullLines)-1], fallbackNote)
+		}
+	})
+
+	t.Run("few hundred changed lines stay below cap with minimal diff and no note", func(t *testing.T) {
+		var oldB, newB strings.Builder
+		for i := 1; i <= 500; i++ {
+			if i <= 200 {
+				fmt.Fprintf(&oldB, "before %04d\n", i)
+				fmt.Fprintf(&newB, "after %04d\n", i)
+			} else {
+				fmt.Fprintf(&oldB, "same %04d\n", i)
+				fmt.Fprintf(&newB, "same %04d\n", i)
+			}
+		}
+		d, add, rem, trunc := UnifiedDiff("old", "new", oldB.String(), newB.String(), 1000)
+		if add != 200 || rem != 200 || trunc {
+			t.Fatalf("got add=%d rem=%d trunc=%v, want 200, 200, false", add, rem, trunc)
+		}
+		if strings.Contains(d, fallbackNote) {
+			t.Fatalf("diff below cap must not contain fallback note:\n%s", d)
+		}
+		if strings.Contains(d, "-same 0201") || strings.Contains(d, "+same 0201") || !strings.Contains(d, " same 0201\n") {
+			t.Fatalf("expected minimal diff keeping unchanged line 201 as context")
+		}
+	})
+}

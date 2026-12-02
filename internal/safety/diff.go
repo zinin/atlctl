@@ -35,7 +35,7 @@ func UnifiedDiff(oldLabel, newLabel, oldText, newText string, maxLines int) (dif
 
 	a := splitDiffLines(oldNorm)
 	b := splitDiffLines(newNorm)
-	ops := myersDiff(a, b)
+	ops, fallback := myersDiff(a, b)
 
 	for _, op := range ops {
 		switch op.kind {
@@ -51,6 +51,9 @@ func UnifiedDiff(oldLabel, newLabel, oldText, newText string, maxLines int) (dif
 		truncated = true
 		lines = append(lines[:maxLines], fmt.Sprintf("... (truncated; +%d -%d lines)", added, removed))
 	}
+	if fallback {
+		lines = append(lines, "(line diff skipped: more than 1000 changed lines; showing full replacement)")
+	}
 	return strings.Join(lines, "\n") + "\n", added, removed, truncated
 }
 
@@ -63,11 +66,12 @@ func splitDiffLines(s string) []string {
 }
 
 // myersDiff computes a shortest edit script between line slices a and b.
-// Falls back to delete-all/insert-all if edit distance exceeds maxD to bound memory on huge dissimilar inputs.
-func myersDiff(a, b []string) []diffOp {
+// Edit distance above 1000 lines falls back to a full replacement (delete-all/insert-all),
+// bounding snapshot memory to ~16 MiB (1001 × 2001 ints), and reports fallback=true.
+func myersDiff(a, b []string) ([]diffOp, bool) {
 	n, m := len(a), len(b)
 	maxD := n + m
-	const capD = 4096
+	const capD = 1000
 	if maxD > capD {
 		maxD = capD
 	}
@@ -111,7 +115,7 @@ func myersDiff(a, b []string) []diffOp {
 		for _, line := range b {
 			ops = append(ops, diffOp{kind: opInsert, line: line})
 		}
-		return ops
+		return ops, true
 	}
 
 	// Backtrack to construct edit operations.
@@ -148,7 +152,7 @@ func myersDiff(a, b []string) []diffOp {
 	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
 		rev[i], rev[j] = rev[j], rev[i]
 	}
-	return rev
+	return rev, false
 }
 
 func formatUnifiedHunks(oldLabel, newLabel string, ops []diffOp, context int) []string {
