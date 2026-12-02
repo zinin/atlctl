@@ -229,6 +229,38 @@ func TestCanonicalEqualAndFormatCanonical(t *testing.T) {
 	}
 }
 
+func TestFormatCanonicalPreservesPreAndQuotedShowsInlineWhitespace(t *testing.T) {
+	preIndented, err := FormatCanonical(`<pre>  x</pre>`)
+	if err != nil {
+		t.Fatalf("FormatCanonical(pre indented): %v", err)
+	}
+	prePlain, err := FormatCanonical(`<pre>x</pre>`)
+	if err != nil {
+		t.Fatalf("FormatCanonical(pre plain): %v", err)
+	}
+	if preIndented == prePlain || preIndented != "<pre>  x</pre>\n" || prePlain != "<pre>x</pre>\n" {
+		t.Fatalf("expected distinct untrimmed pre output, got indented=%q plain=%q", preIndented, prePlain)
+	}
+
+	qWithSpace, err := FormatCanonicalQuoted(`<p><b>A</b> <i>B</i></p>`)
+	if err != nil {
+		t.Fatalf("FormatCanonicalQuoted(with space): %v", err)
+	}
+	qNoSpace, err := FormatCanonicalQuoted(`<p><b>A</b><i>B</i></p>`)
+	if err != nil {
+		t.Fatalf("FormatCanonicalQuoted(no space): %v", err)
+	}
+	if !strings.Contains(qWithSpace, "  \" \"\n") {
+		t.Fatalf("expected quoted space line in FormatCanonicalQuoted:\n%s", qWithSpace)
+	}
+	if strings.Contains(qNoSpace, "\" \"") {
+		t.Fatalf("unexpected space line in FormatCanonicalQuoted without space:\n%s", qNoSpace)
+	}
+	if !strings.Contains(qWithSpace, `<b>"A"</b>`) {
+		t.Fatalf("expected quoted single text child in FormatCanonicalQuoted:\n%s", qWithSpace)
+	}
+}
+
 func TestCanonicalizeLinearMergeAdjacentText(t *testing.T) {
 	const count = 100000
 	children := make([]*Node, 0, count*2)

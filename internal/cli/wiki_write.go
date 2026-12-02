@@ -474,6 +474,7 @@ func newWikiPageUpdateCmd(a *app) *cobra.Command {
 
 			var diffText string
 			var added, removed int
+			quotedDiff := false
 			if format == "md" {
 				curMD, merr := convert.StorageToMarkdown(cur.StorageBody, convOpts)
 				if merr != nil {
@@ -487,6 +488,17 @@ func newWikiPageUpdateCmd(a *app) *cobra.Command {
 					diffText, added, removed, _ = safety.UnifiedDiff("current (storage)", "new (storage)", cur.StorageBody, newStorage, safety.DefaultDiffMaxLines)
 				} else {
 					diffText, added, removed, _ = safety.UnifiedDiff("current (storage)", "new (storage)", curFmt, newFmt, safety.DefaultDiffMaxLines)
+					if diffText == "" && !same {
+						curQ, qerr1 := convert.FormatCanonicalQuoted(cur.StorageBody)
+						newQ, qerr2 := convert.FormatCanonicalQuoted(newStorage)
+						if qerr1 == nil && qerr2 == nil {
+							qDiff, qAdd, qRem, _ := safety.UnifiedDiff("current (storage)", "new (storage)", curQ, newQ, safety.DefaultDiffMaxLines)
+							if qDiff != "" {
+								diffText, added, removed = qDiff, qAdd, qRem
+								quotedDiff = true
+							}
+						}
+					}
 				}
 			}
 
@@ -499,6 +511,9 @@ func newWikiPageUpdateCmd(a *app) *cobra.Command {
 				fmt.Fprintf(&previewBody, "Message: %q | Minor: %t\n", messageFlag, minorFlag)
 			}
 			if diffText != "" {
+				if quotedDiff {
+					previewBody.WriteString("(whitespace-only changes; text is shown quoted)\n")
+				}
 				previewBody.WriteString(diffText)
 			} else if newTitle != cur.Title {
 				previewBody.WriteString("(title change only)\n")
@@ -811,10 +826,23 @@ func newWikiPageRestoreCmd(a *app) *cobra.Command {
 			histFmt, err2 := convert.FormatCanonical(hist.StorageBody)
 			var diffText string
 			var added, removed int
+			quotedDiff := false
+			histLabel := fmt.Sprintf("version %d", versionFlag)
 			if err1 != nil || err2 != nil {
-				diffText, added, removed, _ = safety.UnifiedDiff("current", fmt.Sprintf("version %d", versionFlag), cur.StorageBody, hist.StorageBody, safety.DefaultDiffMaxLines)
+				diffText, added, removed, _ = safety.UnifiedDiff("current", histLabel, cur.StorageBody, hist.StorageBody, safety.DefaultDiffMaxLines)
 			} else {
-				diffText, added, removed, _ = safety.UnifiedDiff("current", fmt.Sprintf("version %d", versionFlag), curFmt, histFmt, safety.DefaultDiffMaxLines)
+				diffText, added, removed, _ = safety.UnifiedDiff("current", histLabel, curFmt, histFmt, safety.DefaultDiffMaxLines)
+				if diffText == "" && !same {
+					curQ, qerr1 := convert.FormatCanonicalQuoted(cur.StorageBody)
+					histQ, qerr2 := convert.FormatCanonicalQuoted(hist.StorageBody)
+					if qerr1 == nil && qerr2 == nil {
+						qDiff, qAdd, qRem, _ := safety.UnifiedDiff("current", histLabel, curQ, histQ, safety.DefaultDiffMaxLines)
+						if qDiff != "" {
+							diffText, added, removed = qDiff, qAdd, qRem
+							quotedDiff = true
+						}
+					}
+				}
 			}
 
 			op := fmt.Sprintf("restore page %s (%s) from version %d -> v%d", cur.ID, cur.Title, versionFlag, cur.Version.Number+1)
@@ -824,6 +852,9 @@ func newWikiPageRestoreCmd(a *app) *cobra.Command {
 			}
 			fmt.Fprintf(&previewBody, "Message: %s\n", msg)
 			if diffText != "" {
+				if quotedDiff {
+					previewBody.WriteString("(whitespace-only changes; text is shown quoted)\n")
+				}
 				previewBody.WriteString(diffText)
 			} else if eqErr == nil && same {
 				previewBody.WriteString("(no body changes)\n")

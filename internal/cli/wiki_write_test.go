@@ -636,13 +636,13 @@ func TestWikiPageUpdateSameSpaceRoundTripNoOpAndHappyPathMD(t *testing.T) {
 		t.Fatalf("unchanged export round-trip: code=%d mutations=%d out=%q err=%q", code, len(ws.mutations), out, errOut)
 	}
 
-	// 2. Empty diff with unchanged title prints whitespace/markup notice instead of "(title change only)".
+	// 2. Whitespace-only storage diff with unchanged title shows quoted diff (not "(title change only)").
 	ws.pageStorage = `<p><span style="color:red"> </span></p>`
 	xmlPath := filepath.Join(tmp, "empty_diff.xml")
 	_ = os.WriteFile(xmlPath, []byte(`<p><span style="color:red"/></p>`), 0o600)
 	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "update", "100", "--base-version", "5", "--body-file", xmlPath)
-	if code != output.ExitPreview || strings.Contains(out, "(title change only)") || !strings.Contains(out, "body differs only in whitespace or markup that this diff does not show") {
-		t.Fatalf("empty diff unchanged title: code=%d err=%s out=\n%s", code, errOut, out)
+	if code != output.ExitPreview || strings.Contains(out, "(title change only)") || !strings.Contains(out, "(whitespace-only changes; text is shown quoted)") {
+		t.Fatalf("whitespace-only storage diff unchanged title: code=%d err=%s out=\n%s", code, errOut, out)
 	}
 
 	// 3. wiki page update --format md --yes happy path asserts PUT body storage.
@@ -964,5 +964,65 @@ func TestWikiPageMoveSameParentUnconfirmedReporting(t *testing.T) {
 	details = lastEntry["details"].(map[string]any)
 	if details["move_confirmed"] != true {
 		t.Fatalf("different-parent move journal details.move_confirmed = %#v, want true", details["move_confirmed"])
+	}
+}
+
+func TestWikiStorageWhitespaceOnlyDiffQuotedPreview(t *testing.T) {
+	ws := newWikiWriteTestServer(t)
+	defer ws.srv.Close()
+	cfgPath := writeWikiTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+	env := map[string]string{"XDG_STATE_HOME": filepath.Join(tmp, "state")}
+
+	const wantNotice = "(whitespace-only changes; text is shown quoted)"
+
+	// 1. wiki page update --format storage removing only the space between <b>A</b> and <i>B</i>.
+	ws.pageStorage = `<p><b>A</b> <i>B</i></p>`
+	noSpaceFile := filepath.Join(tmp, "nospace.xml")
+	_ = os.WriteFile(noSpaceFile, []byte(`<p><b>A</b><i>B</i></p>`), 0o600)
+
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "update", "100", "--base-version", "5", "--body-file", noSpaceFile, "--format", "storage")
+	if code != output.ExitPreview || !strings.Contains(out, wantNotice) || !strings.Contains(out, `-  " "`) {
+		t.Fatalf("update whitespace-only text preview: code=%d err=%s out=\n%s", code, errOut, out)
+	}
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "update", "100", "--base-version", "5", "--body-file", noSpaceFile, "--format", "storage", "--json")
+	if code != output.ExitPreview {
+		t.Fatalf("update whitespace-only json preview: code=%d err=%s", code, errOut)
+	}
+	var updEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &updEnv); err != nil {
+		t.Fatalf("unmarshal update preview json: %v\n%s", err, out)
+	}
+	updChanges := updEnv["data"].(map[string]any)["changes"].(map[string]any)
+	if diffStr, _ := updChanges["diff"].(string); !strings.Contains(diffStr, `-  " "`) {
+		t.Fatalf("expected quoted diff in update JSON preview, got %#v", updChanges)
+	}
+	if rem, _ := updChanges["removed_lines"].(float64); rem < 1 {
+		t.Fatalf("expected removed_lines >= 1 in update JSON preview, got %#v", updChanges)
+	}
+
+	// 2. wiki page restore when historical body differs only by inline whitespace.
+	ws.pageStorage = `<p><b>A</b><i>B</i></p>`
+	ws.histVersion2Title = ws.pageTitle
+	ws.histVersion2Storage = `<p><b>A</b> <i>B</i></p>`
+
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "restore", "100", "--version", "2")
+	if code != output.ExitPreview || !strings.Contains(out, wantNotice) || !strings.Contains(out, `+  " "`) {
+		t.Fatalf("restore whitespace-only text preview: code=%d err=%s out=\n%s", code, errOut, out)
+	}
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "restore", "100", "--version", "2", "--json")
+	if code != output.ExitPreview {
+		t.Fatalf("restore whitespace-only json preview: code=%d err=%s", code, errOut)
+	}
+	var rstEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &rstEnv); err != nil {
+		t.Fatalf("unmarshal restore preview json: %v\n%s", err, out)
+	}
+	rstChanges := rstEnv["data"].(map[string]any)["changes"].(map[string]any)
+	if diffStr, _ := rstChanges["diff"].(string); !strings.Contains(diffStr, `+  " "`) {
+		t.Fatalf("expected quoted diff in restore JSON preview, got %#v", rstChanges)
+	}
+	if add, _ := rstChanges["added_lines"].(float64); add < 1 {
+		t.Fatalf("expected added_lines >= 1 in restore JSON preview, got %#v", rstChanges)
 	}
 }

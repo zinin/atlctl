@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/zinin/atlctl/internal/output"
@@ -708,6 +709,17 @@ func collectLossyReasons(root *Node) []string {
 // FormatCanonical formats Confluence storage XHTML deterministically (one element per line,
 // sorted attributes) so unified diffs on --format storage edits remain human-readable (§11.6).
 func FormatCanonical(storage string) (string, error) {
+	return formatCanonical(storage, false)
+}
+
+// FormatCanonicalQuoted is like FormatCanonical, except outside preserved-whitespace contexts
+// (pre, ac:plain-text-body) text nodes are kept untrimmed and rendered via strconv.Quote so
+// whitespace-only differences remain visible in storage diffs.
+func FormatCanonicalQuoted(storage string) (string, error) {
+	return formatCanonical(storage, true)
+}
+
+func formatCanonical(storage string, quoteText bool) (string, error) {
 	if strings.TrimSpace(storage) == "" {
 		return "", nil
 	}
@@ -717,12 +729,12 @@ func FormatCanonical(storage string) (string, error) {
 	}
 	var b strings.Builder
 	for _, ch := range root.Children {
-		writeFormattedNode(&b, ch, 0, false)
+		writeFormattedNode(&b, ch, 0, false, quoteText)
 	}
 	return b.String(), nil
 }
 
-func writeFormattedNode(b *strings.Builder, n *Node, depth int, preserveWS bool) {
+func writeFormattedNode(b *strings.Builder, n *Node, depth int, preserveWS, quoteText bool) {
 	indent := strings.Repeat("  ", depth)
 	if n.Kind == TextNode {
 		if preserveWS {
@@ -736,6 +748,12 @@ func writeFormattedNode(b *strings.Builder, n *Node, depth int, preserveWS bool)
 				b.WriteString(xmlEscapeText(n.Text))
 				b.WriteByte('\n')
 			}
+			return
+		}
+		if quoteText {
+			b.WriteString(indent)
+			b.WriteString(strconv.Quote(n.Text))
+			b.WriteByte('\n')
 			return
 		}
 		trimmed := strings.TrimSpace(n.Text)
@@ -782,9 +800,10 @@ func writeFormattedNode(b *strings.Builder, n *Node, depth int, preserveWS bool)
 		return
 	}
 
+	childPreserve := preserveWS || strings.EqualFold(n.Name, "pre")
+
 	// Single short text child stays on the same line for concise, readable storage diffs.
 	if len(n.Children) == 1 && n.Children[0].Kind == TextNode && !strings.Contains(n.Children[0].Text, "\n") {
-		txt := strings.TrimSpace(n.Children[0].Text)
 		if n.Children[0].IsCDATA {
 			b.WriteString("><![CDATA[")
 			b.WriteString(escapeCDATA(n.Children[0].Text))
@@ -793,6 +812,32 @@ func writeFormattedNode(b *strings.Builder, n *Node, depth int, preserveWS bool)
 			b.WriteString(">\n")
 			return
 		}
+		raw := n.Children[0].Text
+		if childPreserve {
+			if raw == "" {
+				b.WriteString("/>\n")
+				return
+			}
+			b.WriteByte('>')
+			b.WriteString(xmlEscapeText(raw))
+			b.WriteString("</")
+			b.WriteString(n.Name)
+			b.WriteString(">\n")
+			return
+		}
+		if quoteText {
+			if raw == "" {
+				b.WriteString("/>\n")
+				return
+			}
+			b.WriteByte('>')
+			b.WriteString(strconv.Quote(raw))
+			b.WriteString("</")
+			b.WriteString(n.Name)
+			b.WriteString(">\n")
+			return
+		}
+		txt := strings.TrimSpace(raw)
 		if txt == "" {
 			b.WriteString("/>\n")
 			return
@@ -806,9 +851,8 @@ func writeFormattedNode(b *strings.Builder, n *Node, depth int, preserveWS bool)
 	}
 
 	b.WriteString(">\n")
-	childPreserve := preserveWS || strings.EqualFold(n.Name, "pre")
 	for _, ch := range n.Children {
-		writeFormattedNode(b, ch, depth+1, childPreserve)
+		writeFormattedNode(b, ch, depth+1, childPreserve, quoteText)
 	}
 	b.WriteString(indent)
 	b.WriteString("</")
