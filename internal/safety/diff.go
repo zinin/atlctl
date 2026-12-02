@@ -22,6 +22,7 @@ type diffOp struct {
 }
 
 // UnifiedDiff computes a standard unified diff with 3 lines of context between oldText and newText.
+// Texts that are identical or differ only by a trailing newline return an empty diff with zero counts.
 // If the rendered diff exceeds maxLines (default 400), output is truncated with a "+N -M lines" summary.
 func UnifiedDiff(oldLabel, newLabel, oldText, newText string, maxLines int) (diff string, added int, removed int, truncated bool) {
 	oldNorm := strings.ReplaceAll(oldText, "\r\n", "\n")
@@ -44,6 +45,9 @@ func UnifiedDiff(oldLabel, newLabel, oldText, newText string, maxLines int) (dif
 		case opDelete:
 			removed++
 		}
+	}
+	if added == 0 && removed == 0 {
+		return "", 0, 0, false
 	}
 
 	lines := formatUnifiedHunks(oldLabel, newLabel, ops, 3)

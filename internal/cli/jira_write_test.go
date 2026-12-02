@@ -1591,3 +1591,102 @@ func TestJiraIssueCreateParentFlagKeyOnly(t *testing.T) {
 		t.Fatalf("fields.parent = %#v, want {\"key\":\"PROJ-1\"}", fields["parent"])
 	}
 }
+
+func TestJiraCommentEditNoOpAndTrailingNewlineDiff(t *testing.T) {
+	ws := newWriteTestServer(t)
+	defer ws.srv.Close()
+	ws.editMetaJSON = `{
+		"fields": {
+			"description": {"required":false,"name":"Description","schema":{"type":"string","system":"description"},"operations":["set"]}
+		}
+	}`
+	cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+	stateDir := filepath.Join(tmp, "state")
+	env := map[string]string{"XDG_STATE_HOME": stateDir}
+	const curBody = "*Bold* and {{mono}} text."
+
+	// 1. Exact current body in preview mode -> exit 0, "No changes", no PUT, no journal.
+	ws.mutations = nil
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", env,
+		"jira", "comment", "edit", "PROJ-123", "20001", "--body", curBody)
+	if code != 0 {
+		t.Fatalf("comment edit unchanged exit=%d err=%s out=%s", code, errOut, out)
+	}
+	if !strings.Contains(out, "No changes: comment 20001 on PROJ-123 already has this text") {
+		t.Fatalf("expected No changes message, got:\n%s", out)
+	}
+	if len(ws.mutations) != 0 {
+		t.Fatalf("unchanged comment edit must send 0 PUTs, got %+v", ws.mutations)
+	}
+
+	// 2. Exact current body with --yes --json -> exit 0, result.changed == false, journal == false, no PUT, no journal file.
+	ws.mutations = nil
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env,
+		"jira", "comment", "edit", "PROJ-123", "20001", "--body", curBody, "--yes", "--json")
+	if code != 0 {
+		t.Fatalf("comment edit unchanged --yes --json exit=%d err=%s out=%s", code, errOut, out)
+	}
+	if len(ws.mutations) != 0 {
+		t.Fatalf("unchanged comment edit --yes must send 0 PUTs, got %+v", ws.mutations)
+	}
+	var resEnv struct {
+		Data struct {
+			Operation string         `json:"operation"`
+			Target    map[string]any `json:"target"`
+			Result    map[string]any `json:"result"`
+			Journal   bool           `json:"journal"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &resEnv); err != nil {
+		t.Fatalf("unmarshal no-op json: %v\n%s", err, out)
+	}
+	if resEnv.Data.Result["changed"] != false || resEnv.Data.Result["id"] != "20001" || resEnv.Data.Result["issue"] != "PROJ-123" || resEnv.Data.Journal {
+		t.Fatalf("unexpected no-op json result: %+v", resEnv.Data)
+	}
+	if resEnv.Data.Target["summary"] != "Upload fails" || resEnv.Data.Target["comment_id"] != "20001" {
+		t.Fatalf("unexpected no-op json target: %+v", resEnv.Data.Target)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "atlctl", "journal.jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("no-op comment edit must not write journal.jsonl, stat err=%v", err)
+	}
+
+	// 3. Body differing only by trailing newline behaves identically (no-op, exit 0, no PUT).
+	ws.mutations = nil
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env,
+		"jira", "comment", "edit", "PROJ-123", "20001", "--body", curBody+"\n")
+	if code != 0 || !strings.Contains(out, "No changes: comment 20001 on PROJ-123 already has this text") {
+		t.Fatalf("trailing newline comment edit text: code=%d out=%s err=%s", code, out, errOut)
+	}
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env,
+		"jira", "comment", "edit", "PROJ-123", "20001", "--body", curBody+"\n", "--yes", "--json")
+	if code != 0 || !strings.Contains(out, `"changed":false`) {
+		t.Fatalf("trailing newline comment edit --yes --json: code=%d out=%s err=%s", code, out, errOut)
+	}
+	if len(ws.mutations) != 0 {
+		t.Fatalf("trailing newline comment edit must send 0 PUTs, got %+v", ws.mutations)
+	}
+
+	// 4. Real change still shows diff in preview (exit 10) and sends PUT with --yes.
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env,
+		"jira", "comment", "edit", "PROJ-123", "20001", "--body", "Changed text")
+	if code != output.ExitPreview || !strings.Contains(out, "+Changed text") {
+		t.Fatalf("real comment edit preview: code=%d out=%s err=%s", code, out, errOut)
+	}
+	ws.mutations = nil
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", env,
+		"jira", "comment", "edit", "PROJ-123", "20001", "--body", "Changed text", "--yes")
+	if code != 0 || len(ws.mutations) != 1 || ws.mutations[0].Method != http.MethodPut {
+		t.Fatalf("real comment edit --yes: code=%d err=%s mutations=%+v", code, errOut, ws.mutations)
+	}
+
+	// 5. issue update with description differing only by trailing newline shows "Description: (no changes)".
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env,
+		"jira", "issue", "update", "PROJ-123", "--description", "See !screen.png|thumbnail! for error\n")
+	if code != output.ExitPreview {
+		t.Fatalf("issue update trailing newline preview exit=%d err=%s", code, errOut)
+	}
+	if !strings.Contains(out, "Description: (no changes)") {
+		t.Fatalf("expected 'Description: (no changes)' in preview:\n%s", out)
+	}
+}

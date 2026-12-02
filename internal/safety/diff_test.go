@@ -218,3 +218,17 @@ func TestUnifiedDiffFallbackCap(t *testing.T) {
 		}
 	})
 }
+
+func TestUnifiedDiffTrailingNewlineOnlyIsEmpty(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"x\ny", "x\ny\n"},
+		{"x\ny\n", "x\ny"},
+		{"single", "single\n"},
+	} {
+		d, add, rem, trunc := UnifiedDiff("a", "b", pair[0], pair[1], 0)
+		if d != "" || add != 0 || rem != 0 || trunc {
+			t.Fatalf("UnifiedDiff(%q, %q) = (%q, %d, %d, %v), want empty diff and zero counts",
+				pair[0], pair[1], d, add, rem, trunc)
+		}
+	}
+}

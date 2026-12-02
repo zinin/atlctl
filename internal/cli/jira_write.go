@@ -335,7 +335,7 @@ func newJiraCommentEditCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "edit TARGET COMMENT_ID",
 		Short:   "Edit an existing Jira comment (preview diff unless --yes)",
-		Long:    "Replace the body of COMMENT_ID on TARGET via --body or --body-file ('-' for stdin). Without --yes, prints a unified diff and Markdown trap warnings and exits with code 10.",
+		Long:    "Replace the body of COMMENT_ID on TARGET via --body or --body-file ('-' for stdin). Without --yes, prints a unified diff and Markdown trap warnings and exits with code 10. Identical text (ignoring a final newline) is reported as \"No changes\" with exit code 0 and nothing is sent.",
 		Example: "  atlctl jira comment edit PROJ-123 20001 --body-file updated.wiki\n  atlctl jira comment edit PROJ-123 20001 --body 'Updated note.' --yes",
 		Args:    cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -363,11 +363,22 @@ func newJiraCommentEditCmd(a *app) *cobra.Command {
 				return err
 			}
 			diffText, added, removed, _ := safety.UnifiedDiff("current", "new", existing.Body, newBody, safety.DefaultDiffMaxLines)
-			if diffText == "" {
-				diffText = "(no text changes)\n"
+			op := fmt.Sprintf("edit comment %s on %s (%s)", commentID, target.Key, issue.Summary)
+			previewTarget := map[string]any{"issue": target.Key, "summary": issue.Summary, "comment_id": commentID}
+			if added == 0 && removed == 0 {
+				w := a.writer()
+				if w.JSON {
+					return w.WriteJSON(res.ProfileName, res.InstanceURL, safety.WriteResult{
+						Operation: op,
+						Target:    previewTarget,
+						Result:    map[string]any{"changed": false, "id": commentID, "issue": target.Key},
+						Journal:   false,
+					})
+				}
+				return w.WriteText(output.FormatHeader(res.ProfileName, config.DisplayHost(res.InstanceURL)) + "\n" +
+					fmt.Sprintf("No changes: comment %s on %s already has this text\n", commentID, target.Key))
 			}
 			warnings := safety.CheckJiraWikiWarnings(newBody)
-			op := fmt.Sprintf("edit comment %s on %s (%s)", commentID, target.Key, issue.Summary)
 
 			var previewBody strings.Builder
 			if existing.Visibility != nil {
@@ -389,7 +400,7 @@ func newJiraCommentEditCmd(a *app) *cobra.Command {
 				Yes:         a.flags.Yes,
 				Preview: output.PreviewData{
 					Operation: op,
-					Target:    map[string]any{"issue": target.Key, "summary": issue.Summary, "comment_id": commentID},
+					Target:    previewTarget,
 					Changes:   changes,
 					Warnings:  warnings,
 				},
