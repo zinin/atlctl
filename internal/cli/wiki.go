@@ -137,7 +137,9 @@ func (a *app) fetchWikiPage(ctx context.Context, cc *confluence.Client, target p
 	}
 	p, _, err := cc.GetPageByTitle(ctx, target.SpaceKey, target.Title)
 	if err != nil {
-		return nil, err
+		return nil, withHint(err,
+			fmt.Sprintf("try searching with: atlctl wiki search --title %q --space %s", target.Title, target.SpaceKey),
+			"page_not_found")
 	}
 	if ver > 0 {
 		p, _, err = cc.GetPageByID(ctx, p.ID, ver)
@@ -224,7 +226,7 @@ func newWikiPageGetCmd(a *app) *cobra.Command {
 			if format == "md" {
 				bodyStr, err = convert.StorageToMarkdown(page.StorageBody, convOpts)
 				if err != nil {
-					return err
+					return withStorageInspectHint(err)
 				}
 			}
 			editability, edErr := convert.CheckMarkdownEditable(page.StorageBody, convOpts, convert.MarkdownToStorageOptions{
@@ -393,6 +395,10 @@ func newWikiSearchCmd(a *app) *cobra.Command {
 					return output.NewError(output.ExitUsage, "invalid_type",
 						fmt.Sprintf("invalid --type %q (use page, blogpost, comment, or attachment)", typeFlag), "")
 				}
+			}
+			if strings.TrimSpace(cql) == "" && strings.TrimSpace(textFlag) == "" && strings.TrimSpace(titleFlag) == "" {
+				return output.NewError(output.ExitUsage, "missing_search_query",
+					"wiki search requires a CQL query, --text, or --title", "")
 			}
 			res, _, cc, _, err := a.resolveWiki(cmd.Context(), "")
 			if err != nil {
@@ -701,7 +707,9 @@ func newWikiAttachmentDownloadCmd(a *app) *cobra.Command {
 			}
 			filtered, err := attach.Filter(items, selectors, onlyFlag)
 			if err != nil {
-				return err
+				return withHint(err,
+					fmt.Sprintf("list attachments with 'atlctl wiki attachment list %s' and use an exact ID or file name", pageID),
+					"attachment_not_found")
 			}
 
 			cwd := a.cwd()

@@ -80,8 +80,7 @@ func (c *Client) Myself(ctx context.Context) (*User, error) {
 	u := raw.toUser()
 	if u == nil {
 		return nil, output.NewError(output.ExitPermission, "unauthorized",
-			"Jira returned no user identity (token not accepted)",
-			fmt.Sprintf("ask the user to run: atlctl auth login %s", c.http.BaseURL()))
+			"Jira returned no user identity (token not accepted)", "")
 	}
 	return u, nil
 }
@@ -439,8 +438,7 @@ func (c *Client) resolveFieldSpecs(ctx context.Context, specs []string) ([]strin
 			switch len(nameMatches) {
 			case 0:
 				return nil, nil, output.NewError(output.ExitUsage, "unknown_field",
-					fmt.Sprintf("unknown Jira field %q", spec),
-					"use 'atlctl jira field search' to find exact field names or IDs")
+					fmt.Sprintf("unknown Jira field %q", spec), "")
 			case 1:
 				matched = nameMatches[0]
 			default:

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/zinin/atlctl/internal/config"
+	"github.com/zinin/atlctl/internal/convert"
 	"github.com/zinin/atlctl/internal/output"
 )
 
@@ -588,5 +589,58 @@ func TestWikiPageGetPartialCountsTextAndJSON(t *testing.T) {
 	if data["children_count"] != float64(25) || data["children_count_partial"] != true ||
 		data["attachments_count"] != float64(2) || data["attachments_count_partial"] != false {
 		t.Fatalf("unexpected partial count JSON fields: %+v", data)
+	}
+}
+
+func TestCLIErrorHintsAttachedAtCLILayer(t *testing.T) {
+	deepBody := strings.Repeat("<div>", convert.MaxDepth+1) + "x" + strings.Repeat("</div>", convert.MaxDepth+1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/rest/api/content/777":
+			bodyJSON, _ := json.Marshal(deepBody)
+			_, _ = w.Write([]byte(`{"id":"777","title":"Deep","status":"current","space":{"key":"DEV"},"version":{"number":1},"body":{"storage":{"value":` + string(bodyJSON) + `}}}`))
+		case "/rest/api/content":
+			_, _ = w.Write([]byte(`{"results":[]}`))
+		case "/rest/api/content/777/child/attachment":
+			_, _ = w.Write([]byte(`{"results":[{"id":"att1","title":"keep.txt","extensions":{"mediaType":"text/plain","fileSize":4},"_links":{"download":"/download/attachments/777/keep.txt"}}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "hints.yaml")
+	cfg := config.Empty(cfgPath)
+	cfg.DefaultProfile = "p"
+	cfg.Profiles["p"] = config.Profile{Confluence: srv.URL}
+	cfg.ProfileOrder = []string{"p"}
+	cfg.Instances[srv.URL] = config.Instance{Token: config.NewSecret("tok")}
+	cfg.InstanceOrder = []string{srv.URL}
+	_ = cfg.Save()
+
+	// wiki page get adds --format storage hint when storage conversion fails.
+	code, _, errOut := runCLI(t, cfgPath, tmp, "", nil, "wiki", "page", "get", "777")
+	if code != output.ExitError || !strings.Contains(errOut, "use --format storage to inspect raw XHTML") {
+		t.Fatalf("expected --format storage hint on deep storage, got code=%d err=%q", code, errOut)
+	}
+
+	// wiki page get SPACE:Title adds wiki search hint when not found.
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil, "wiki", "page", "get", "DEV:Missing")
+	if code != output.ExitNotFound || !strings.Contains(errOut, `atlctl wiki search --title "Missing" --space DEV`) {
+		t.Fatalf("expected wiki search hint on page_not_found, got code=%d err=%q", code, errOut)
+	}
+
+	// wiki search without query or flags reports CLI flag usage message.
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil, "wiki", "search")
+	if code != output.ExitUsage || !strings.Contains(errOut, "wiki search requires a CQL query, --text, or --title") {
+		t.Fatalf("expected CLI search usage message, got code=%d err=%q", code, errOut)
+	}
+
+	// wiki attachment download adds wiki attachment list hint on unmatched selector.
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil, "wiki", "attachment", "download", "777", "missing.txt", "--dir", filepath.Join(tmp, "dl"))
+	if code != output.ExitNotFound || !strings.Contains(errOut, "atlctl wiki attachment list 777") {
+		t.Fatalf("expected wiki attachment list hint, got code=%d err=%q", code, errOut)
 	}
 }

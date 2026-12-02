@@ -203,7 +203,7 @@ func newJiraProjectMetaCmd(a *app) *cobra.Command {
 
 			it, err := jc.ResolveIssueType(cmd.Context(), projectKey, typeFlag)
 			if err != nil {
-				return err
+				return withHint(err, fmt.Sprintf("run 'atlctl jira project meta %s' to list issue types", projectKey), "unknown_issue_type")
 			}
 			fields, err := jc.CreateMetaFields(cmd.Context(), projectKey, it.ID)
 			if err != nil {
@@ -376,6 +376,10 @@ func newJiraFieldOptionsCmd(a *app) *cobra.Command {
 			}
 			fm, err := jc.GetFieldOptions(cmd.Context(), args[0], projKey, typeFlag, issueKey)
 			if err != nil {
+				err = withHint(err, "use 'atlctl jira field search' or 'atlctl jira project meta' to find exact field names or IDs", "unknown_field")
+				if projKey != "" {
+					err = withHint(err, fmt.Sprintf("run 'atlctl jira project meta %s' to list issue types", projKey), "unknown_issue_type")
+				}
 				return err
 			}
 			w := a.writer()

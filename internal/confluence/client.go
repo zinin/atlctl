@@ -88,8 +88,7 @@ func (c *Client) CurrentUser(ctx context.Context) (*User, string, error) {
 	}
 	if raw.Type == "anonymous" || (raw.Username == "" && raw.UserKey == "") {
 		return nil, raw.Links.Base, output.NewError(output.ExitPermission, "unauthorized",
-			"Confluence returned anonymous user (token not accepted)",
-			fmt.Sprintf("ask the user to run: atlctl auth login %s", c.http.BaseURL()))
+			"Confluence returned anonymous user (token not accepted)", "")
 	}
 	return &User{
 		Username:    raw.Username,
@@ -191,7 +190,7 @@ func (c *Client) GetPageByTitle(ctx context.Context, spaceKey, title string) (*P
 			output.ExitNotFound,
 			"page_not_found",
 			fmt.Sprintf("page not found: %s:%s", spaceKey, title),
-			fmt.Sprintf("try searching with: atlctl wiki search --title %q --space %s", title, spaceKey),
+			"",
 		)
 	}
 	p := c.parsePage(&resp.Results[0])
@@ -241,7 +240,7 @@ func BuildCQL(opts SearchOptions) (string, error) {
 	}
 	if len(clauses) == 0 {
 		return "", output.NewError(output.ExitUsage, "missing_search_query",
-			"wiki search requires a CQL query, --text, or --title", "")
+			"search requires a CQL query, text, or title", "")
 	}
 	if sp := strings.TrimSpace(opts.Space); sp != "" {
 		clauses = append(clauses, fmt.Sprintf(`space = "%s"`, escapeCQLString(sp)))

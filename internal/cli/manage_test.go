@@ -46,6 +46,11 @@ func runCLI(t *testing.T, cfgPath, cwd, stdin string, env map[string]string, arg
 			case "XDG_STATE_HOME":
 				return defaultState, true
 			case "LOCALAPPDATA":
+				if env != nil {
+					if v, ok := env["XDG_STATE_HOME"]; ok {
+						return v, true
+					}
+				}
 				return defaultLocalAppData, true
 			}
 			return "", false

@@ -108,7 +108,7 @@ func Filter(items []Item, selectors []string, only string) ([]Item, error) {
 					output.ExitNotFound,
 					"attachment_not_found",
 					fmt.Sprintf("no attachment matches: %s", strings.Join(unmatched, ", ")),
-					"list attachments with the corresponding 'attachment list' command and use an exact ID or file name",
+					"",
 				)
 			}
 			selected = filtered

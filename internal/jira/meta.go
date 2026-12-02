@@ -373,9 +373,9 @@ func (c *Client) ResolveIssueType(ctx context.Context, projectKey, typeSpec stri
 	for _, t := range types {
 		names = append(names, t.Name)
 	}
-	hint := fmt.Sprintf("available issue types in %s: %s", projectKey, strings.Join(names, ", "))
-	if len(names) == 0 {
-		hint = fmt.Sprintf("run 'atlctl jira project meta %s' to list issue types", projectKey)
+	var hint string
+	if len(names) > 0 {
+		hint = fmt.Sprintf("available issue types in %s: %s", projectKey, strings.Join(names, ", "))
 	}
 	return nil, output.NewError(output.ExitNotFound, "unknown_issue_type",
 		fmt.Sprintf("issue type %q not found in project %s", typeSpec, projectKey), hint)
@@ -399,8 +399,7 @@ func MatchFieldMeta(fields []FieldMeta, spec string) (*FieldMeta, error) {
 	switch len(nameMatches) {
 	case 0:
 		return nil, output.NewError(output.ExitNotFound, "unknown_field",
-			fmt.Sprintf("field %q not found in metadata", spec),
-			"use 'atlctl jira field search' or 'atlctl jira project meta' to find exact field names or IDs")
+			fmt.Sprintf("field %q not found in metadata", spec), "")
 	case 1:
 		fm := nameMatches[0]
 		return &fm, nil

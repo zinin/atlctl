@@ -254,27 +254,28 @@ func TestValidateRejectsSymlinkedDuplicatePaths(t *testing.T) {
 func TestSaveWithMergeKeyWritesExplicitEmptyValuesAndPreservesNonMergedOutput(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
-	initial := `version: 1
-profiles:
-  a: &baseprof
-    description: "Shared"
-    jira: https://a.example.com
-    paths:
-      - /tmp/dir-a
-  b:
-    <<: *baseprof
-    jira: https://b.example.com
-    paths:
-      - /tmp/dir-b
-instances:
-  https://a.example.com: &baseinst
-    token: "secret-X"
-    read_only: true
-    ca_file: /etc/ca.pem
-    insecure: true
-  https://b.example.com:
-    <<: *baseinst
-`
+	dirA := filepath.Join(dir, "dir-a")
+	dirB := filepath.Join(dir, "dir-b")
+	initial := "version: 1\n" +
+		"profiles:\n" +
+		"  a: &baseprof\n" +
+		"    description: \"Shared\"\n" +
+		"    jira: https://a.example.com\n" +
+		"    paths:\n" +
+		"      - '" + dirA + "'\n" +
+		"  b:\n" +
+		"    <<: *baseprof\n" +
+		"    jira: https://b.example.com\n" +
+		"    paths:\n" +
+		"      - '" + dirB + "'\n" +
+		"instances:\n" +
+		"  https://a.example.com: &baseinst\n" +
+		"    token: \"secret-X\"\n" +
+		"    read_only: true\n" +
+		"    ca_file: /etc/ca.pem\n" +
+		"    insecure: true\n" +
+		"  https://b.example.com:\n" +
+		"    <<: *baseinst\n"
 	if err := os.WriteFile(path, []byte(initial), 0o600); err != nil {
 		t.Fatalf("write: %v", err)
 	}
@@ -328,22 +329,22 @@ instances:
 	if len(reloaded.Profiles["b"].Paths) != 0 || reloaded.Profiles["b"].Description != "" {
 		t.Fatalf("b profile inherited fields resurrected: %+v", reloaded.Profiles["b"])
 	}
-	if len(reloaded.Profiles["a"].Paths) != 1 || reloaded.Profiles["a"].Paths[0] != "/tmp/dir-a" {
+	if len(reloaded.Profiles["a"].Paths) != 1 || reloaded.Profiles["a"].Paths[0] != dirA {
 		t.Fatalf("a profile was altered: %+v", reloaded.Profiles["a"])
 	}
 
 	// Non-merged config keeps exact omission behavior (no token: "", read_only: false, paths: []).
 	plainPath := filepath.Join(dir, "plain.yaml")
-	plainInit := `version: 1
-profiles:
-  p:
-    jira: https://p.example.com
-    paths:
-      - /tmp/dir-p
-instances:
-  https://p.example.com:
-    token: "tok"
-`
+	dirP := filepath.Join(dir, "dir-p")
+	plainInit := "version: 1\n" +
+		"profiles:\n" +
+		"  p:\n" +
+		"    jira: https://p.example.com\n" +
+		"    paths:\n" +
+		"      - '" + dirP + "'\n" +
+		"instances:\n" +
+		"  https://p.example.com:\n" +
+		"    token: \"tok\"\n"
 	if err := os.WriteFile(plainPath, []byte(plainInit), 0o600); err != nil {
 		t.Fatalf("write plain: %v", err)
 	}

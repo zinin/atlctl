@@ -136,7 +136,7 @@ func (a *app) verifyToken(ctx context.Context, prod profile.Product, hc *httpx.C
 		jc := a.jiraClient(hc)
 		me, err := jc.Myself(ctx)
 		if err != nil {
-			return "", "", "", err
+			return "", "", "", withAuthHint(err, hc.BaseURL())
 		}
 		ver := fallbackVersion
 		if si, serr := jc.ServerInfo(ctx, true); serr == nil && si.Version != "" {
@@ -147,7 +147,7 @@ func (a *app) verifyToken(ctx context.Context, prod profile.Product, hc *httpx.C
 		cc := a.confluenceClient(hc)
 		me, _, err := cc.CurrentUser(ctx)
 		if err != nil {
-			return "", "", "", err
+			return "", "", "", withAuthHint(err, hc.BaseURL())
 		}
 		ver := fallbackVersion
 		if ver == "" {

@@ -49,13 +49,18 @@ func TestParseStorageDepthAndSizeLimits(t *testing.T) {
 		t.Fatalf("expected ExitError (1) on depth > %d, got %v", MaxDepth, err)
 	}
 	ce, ok := err.(*output.CLIError)
-	if !ok || !strings.Contains(ce.Hint, "--format storage") {
-		t.Fatalf("expected --format storage hint, got %+v", err)
+	if !ok || ce.Code != "storage_too_deep" {
+		t.Fatalf("expected storage_too_deep CLIError, got %+v", err)
+	}
+	if strings.Contains(ce.Hint, "--") || strings.Contains(ce.Hint, "atlctl") {
+		t.Fatalf("domain package internal/convert must not emit CLI flags in hint, got %q", ce.Hint)
 	}
 
 	oversized := strings.Repeat("a", MaxStorageBytes+1)
 	if _, err := ParseStorage(oversized); output.ExitCodeOf(err) != output.ExitError {
 		t.Fatalf("expected ExitError (1) on oversized storage, got %v", err)
+	} else if oce, ok := err.(*output.CLIError); !ok || strings.Contains(oce.Hint, "--") {
+		t.Fatalf("oversized storage must not emit CLI flags in hint, got %+v", err)
 	}
 }
 
@@ -121,10 +126,16 @@ func TestValidateStorageStrictWellFormedness(t *testing.T) {
 		if !errors.As(err, &ce) || ce.Code != "storage_too_deep" {
 			t.Fatalf("expected storage_too_deep, got %#v (%v)", err, err)
 		}
+		if strings.Contains(ce.Hint, "--") || strings.Contains(ce.Hint, "atlctl") {
+			t.Fatalf("ValidateStorage must not emit CLI flags in hint, got %q", ce.Hint)
+		}
 		oversized := strings.Repeat("a", MaxStorageBytes+1)
 		err = ValidateStorage(oversized)
 		if !errors.As(err, &ce) || ce.Code != "storage_too_large" {
 			t.Fatalf("expected storage_too_large, got %#v (%v)", err, err)
+		}
+		if strings.Contains(ce.Hint, "--") || strings.Contains(ce.Hint, "atlctl") {
+			t.Fatalf("ValidateStorage must not emit CLI flags in hint, got %q", ce.Hint)
 		}
 	})
 }

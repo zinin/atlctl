@@ -116,8 +116,17 @@ func resolveWikiInputFormat(explicitFlag, filePath string) (string, error) {
 
 func validateStorageInput(raw string) error {
 	if err := convert.ValidateStorage(raw); err != nil {
-		return output.WrapError(output.ExitUsage, "invalid_storage_xhtml", err.Error(),
-			"fix the XHTML syntax error before uploading", err)
+		hint := "fix the XHTML syntax error before uploading"
+		var ce *output.CLIError
+		if errors.As(err, &ce) {
+			switch ce.Code {
+			case "storage_too_large":
+				hint = "reduce the storage XHTML size before uploading"
+			case "storage_too_deep":
+				hint = "flatten deeply nested XHTML elements before uploading"
+			}
+		}
+		return output.WrapError(output.ExitUsage, "invalid_storage_xhtml", err.Error(), hint, err)
 	}
 	return nil
 }
@@ -436,7 +445,9 @@ func newWikiPageUpdateCmd(a *app) *cobra.Command {
 			if format == "md" {
 				ed, err := convert.CheckMarkdownEditable(cur.StorageBody, convOpts, toStorageOpts)
 				if err != nil {
-					return err
+					return withHint(err,
+						fmt.Sprintf("inspect or edit storage instead: atlctl wiki page get %s --format storage -o page.xml", cur.ID),
+						"storage_too_large", "storage_parse_error", "storage_too_deep")
 				}
 				if !ed.Editable {
 					return output.NewError(output.ExitConflict, "not_markdown_editable",
@@ -485,7 +496,9 @@ func newWikiPageUpdateCmd(a *app) *cobra.Command {
 			if format == "md" {
 				curMD, merr := convert.StorageToMarkdown(cur.StorageBody, convOpts)
 				if merr != nil {
-					return merr
+					return withHint(merr,
+						fmt.Sprintf("inspect or edit storage instead: atlctl wiki page get %s --format storage -o page.xml", cur.ID),
+						"storage_too_large", "storage_parse_error", "storage_too_deep")
 				}
 				diffText, added, removed, _ = safety.UnifiedDiff("current (md)", "new (md)", curMD, rawBody, safety.DefaultDiffMaxLines)
 			} else {
@@ -725,7 +738,7 @@ func newWikiPageDeleteCmd(a *app) *cobra.Command {
 			}
 			me, _, err := cc.CurrentUser(cmd.Context())
 			if err != nil {
-				return err
+				return withAuthHint(err, res.InstanceURL)
 			}
 			var creatorUser, creatorKey string
 			if page.Created.By != nil {
@@ -1075,7 +1088,7 @@ func newWikiCommentDeleteCmd(a *app) *cobra.Command {
 			}
 			me, _, err := cc.CurrentUser(cmd.Context())
 			if err != nil {
-				return err
+				return withAuthHint(err, res.InstanceURL)
 			}
 			var authorUser, authorKey string
 			if cm.Author != nil {
@@ -1497,7 +1510,7 @@ func newWikiAttachmentDeleteCmd(a *app) *cobra.Command {
 
 			me, _, err := cc.CurrentUser(cmd.Context())
 			if err != nil {
-				return err
+				return withAuthHint(err, res.InstanceURL)
 			}
 			var creatorUser, creatorKey string
 			if found.Creator != nil {

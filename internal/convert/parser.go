@@ -120,7 +120,7 @@ func ParseStorage(raw string) (*Node, error) {
 			output.ExitError,
 			"storage_too_large",
 			fmt.Sprintf("cannot parse page storage: body size %d exceeds %d byte limit", len(raw), MaxStorageBytes),
-			"use --format storage to inspect raw XHTML",
+			"",
 		)
 	}
 	root := &Node{Kind: ElementNode, Name: syntheticRootTag}
@@ -154,7 +154,7 @@ func ParseStorage(raw string) (*Node, error) {
 				output.ExitError,
 				"storage_parse_error",
 				fmt.Sprintf("cannot parse page storage (line %d): %v", line, err),
-				"use --format storage to inspect raw XHTML",
+				"",
 				err,
 			)
 		}
@@ -172,7 +172,7 @@ func ParseStorage(raw string) (*Node, error) {
 					output.ExitError,
 					"storage_too_deep",
 					fmt.Sprintf("cannot parse page storage: element nesting exceeds limit of %d", MaxDepth),
-					"use --format storage to inspect raw XHTML",
+					"",
 				)
 			}
 			attrs := make([]Attr, 0, len(t.Attr))
@@ -238,7 +238,7 @@ func ValidateStorage(raw string) error {
 			output.ExitError,
 			"storage_too_large",
 			fmt.Sprintf("cannot parse page storage: body size %d exceeds %d byte limit", len(raw), MaxStorageBytes),
-			"use --format storage to inspect raw XHTML",
+			"",
 		)
 	}
 	if strings.TrimSpace(raw) == "" {
@@ -267,7 +267,7 @@ func ValidateStorage(raw string) error {
 				output.ExitError,
 				"storage_parse_error",
 				fmt.Sprintf("cannot parse page storage (line %d): %v", line, err),
-				"fix the XHTML syntax error before uploading",
+				"",
 				err,
 			)
 		}
@@ -284,7 +284,7 @@ func ValidateStorage(raw string) error {
 					output.ExitError,
 					"storage_too_deep",
 					fmt.Sprintf("cannot parse page storage: element nesting exceeds limit of %d", MaxDepth),
-					"use --format storage to inspect raw XHTML",
+					"",
 				)
 			}
 		case xml.EndElement:

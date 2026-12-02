@@ -466,7 +466,7 @@ func newJiraCommentDeleteCmd(a *app) *cobra.Command {
 			}
 			me, err := jc.Myself(cmd.Context())
 			if err != nil {
-				return err
+				return withAuthHint(err, res.InstanceURL)
 			}
 			var authorUser, authorKey string
 			if existing.Author != nil {
@@ -591,7 +591,7 @@ func newJiraIssueCreateCmd(a *app) *cobra.Command {
 
 			it, err := jc.ResolveIssueType(cmd.Context(), projectKey, typeFlag)
 			if err != nil {
-				return err
+				return withHint(err, fmt.Sprintf("run 'atlctl jira project meta %s' to list issue types", projectKey), "unknown_issue_type")
 			}
 			metaFields, err := jc.CreateMetaFields(cmd.Context(), projectKey, it.ID)
 			if err != nil {
@@ -650,7 +650,9 @@ func newJiraIssueCreateCmd(a *app) *cobra.Command {
 			for _, fa := range assigns {
 				fm, err := jira.MatchFieldMeta(metaFields, fa.key)
 				if err != nil {
-					return err
+					return withHint(err,
+						fmt.Sprintf("use 'atlctl jira project meta %s --type %q' or 'atlctl jira field search' to find exact field names or IDs", projectKey, it.Name),
+						"unknown_field")
 				}
 				if fm.ID == "project" || fm.ID == "issuetype" {
 					return output.NewError(output.ExitUsage, "conflicting_fields",
@@ -1102,7 +1104,7 @@ func newJiraIssueDeleteCmd(a *app) *cobra.Command {
 			}
 			me, err := jc.Myself(cmd.Context())
 			if err != nil {
-				return err
+				return withAuthHint(err, res.InstanceURL)
 			}
 			var creatorUser, creatorKey string
 			if issue.Creator != nil {
@@ -1352,7 +1354,9 @@ func newJiraIssueTransitionCmd(a *app) *cobra.Command {
 			for _, fa := range assigns {
 				fm, err := jira.MatchFieldMeta(trMeta, fa.key)
 				if err != nil {
-					return err
+					return withHint(err,
+						fmt.Sprintf("inspect fields with: atlctl jira issue transitions %s", target.Key),
+						"unknown_field")
 				}
 				val, err := jira.CoerceFieldValue(*fm, fa.val)
 				if err != nil {
@@ -1859,7 +1863,7 @@ func newJiraAttachmentDeleteCmd(a *app) *cobra.Command {
 
 			me, err := jc.Myself(cmd.Context())
 			if err != nil {
-				return err
+				return withAuthHint(err, res.InstanceURL)
 			}
 			var authorUser, authorKey string
 			if found.Author != nil {

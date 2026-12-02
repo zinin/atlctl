@@ -175,7 +175,7 @@ func newJiraIssueGetCmd(a *app) *cobra.Command {
 				AllComments:  allComments,
 			})
 			if err != nil {
-				return err
+				return withHint(err, "use 'atlctl jira field search' to find exact field names or IDs", "unknown_field")
 			}
 			if issue.RemoteLinksError != "" && a.rt != nil && a.rt.Err != nil {
 				issueKey := issue.Key
@@ -382,7 +382,7 @@ func newJiraSearchCmd(a *app) *cobra.Command {
 				ExtraFields: extra,
 			})
 			if err != nil {
-				return err
+				return withHint(err, "use 'atlctl jira field search' to find exact field names or IDs", "unknown_field")
 			}
 			w := a.writer()
 			if a.flags.Output != "" {
@@ -539,7 +539,9 @@ func newJiraAttachmentDownloadCmd(a *app) *cobra.Command {
 			}
 			filtered, err := attach.Filter(items, args[1:], onlyFlag)
 			if err != nil {
-				return err
+				return withHint(err,
+					fmt.Sprintf("list attachments with 'atlctl jira attachment list %s' and use an exact ID or file name", target.Key),
+					"attachment_not_found")
 			}
 
 			cwd := a.cwd()

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -291,4 +292,34 @@ func isCobraUsageError(err error) bool {
 		}
 	}
 	return false
+}
+
+// withHint attaches a CLI-specific remediation hint to a *output.CLIError when
+// it does not already carry one and (if codes are provided) its Code matches.
+func withHint(err error, hint string, codes ...string) error {
+	if err == nil || hint == "" {
+		return err
+	}
+	var ce *output.CLIError
+	if !errors.As(err, &ce) || ce.Hint != "" {
+		return err
+	}
+	if len(codes) > 0 && !slices.Contains(codes, ce.Code) {
+		return err
+	}
+	clone := *ce
+	clone.Hint = hint
+	return &clone
+}
+
+func withAuthHint(err error, instanceURL string) error {
+	if instanceURL == "" {
+		return err
+	}
+	return withHint(err, fmt.Sprintf("ask the user to run: atlctl auth login %s", instanceURL), "unauthorized")
+}
+
+func withStorageInspectHint(err error) error {
+	return withHint(err, "use --format storage to inspect raw XHTML",
+		"storage_too_large", "storage_parse_error", "storage_too_deep")
 }

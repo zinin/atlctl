@@ -1004,6 +1004,7 @@ func TestJiraWriteJournalPathErrorWarnsAndExitsZero(t *testing.T) {
 	tmp := t.TempDir()
 
 	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
 	env := map[string]string{
 		"XDG_STATE_HOME": "",
 		"LOCALAPPDATA":   "",

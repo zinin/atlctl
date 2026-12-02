@@ -3,6 +3,7 @@ package confluence
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -362,4 +363,44 @@ func TestGetPagePartialChildrenAndAttachmentCounts(t *testing.T) {
 		t.Fatalf("expected exact counts on small page, got children=%d(%v) att=%d(%v)",
 			small.ChildrenCount, small.ChildrenCountPartial, small.AttachmentsCount, small.AttachmentsCountPartial)
 	}
+}
+
+func TestDomainErrorsHaveNoCLIFlagsOrCommands(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/rest/api/user/current":
+			_, _ = w.Write([]byte(`{"type":"anonymous"}`))
+		case "/rest/api/content":
+			_, _ = w.Write([]byte(`{"results":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	c := New(hc)
+
+	checkNoCLI := func(label string, err error) {
+		t.Helper()
+		var ce *output.CLIError
+		if !errors.As(err, &ce) {
+			t.Fatalf("%s: expected *output.CLIError, got %#v", label, err)
+		}
+		for _, field := range []string{ce.Message, ce.Hint} {
+			if strings.Contains(field, "--") || strings.Contains(field, "atlctl") {
+				t.Fatalf("%s: domain error must not reference CLI flags or commands: msg=%q hint=%q", label, ce.Message, ce.Hint)
+			}
+		}
+	}
+
+	_, err := BuildCQL(SearchOptions{})
+	checkNoCLI("BuildCQL", err)
+
+	_, _, err = c.GetPageByTitle(context.Background(), "DEV", "Missing")
+	checkNoCLI("GetPageByTitle", err)
+
+	_, _, err = c.CurrentUser(context.Background())
+	checkNoCLI("CurrentUser", err)
 }
