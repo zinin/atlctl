@@ -21,6 +21,10 @@ import (
 
 func runCLI(t *testing.T, cfgPath, cwd, stdin string, env map[string]string, args ...string) (int, string, string) {
 	t.Helper()
+	defaultTmp := t.TempDir()
+	defaultCache := filepath.Join(defaultTmp, "cache")
+	defaultState := filepath.Join(defaultTmp, "state")
+	defaultLocalAppData := filepath.Join(defaultTmp, "localappdata")
 	var out, errBuf bytes.Buffer
 	rt := &Runtime{
 		In:    strings.NewReader(stdin),
@@ -32,8 +36,17 @@ func runCLI(t *testing.T, cfgPath, cwd, stdin string, env map[string]string, arg
 				return cfgPath, true
 			}
 			if env != nil {
-				v, ok := env[k]
-				return v, ok
+				if v, ok := env[k]; ok {
+					return v, true
+				}
+			}
+			switch k {
+			case "XDG_CACHE_HOME":
+				return defaultCache, true
+			case "XDG_STATE_HOME":
+				return defaultState, true
+			case "LOCALAPPDATA":
+				return defaultLocalAppData, true
 			}
 			return "", false
 		},

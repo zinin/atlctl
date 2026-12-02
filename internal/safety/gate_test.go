@@ -258,6 +258,78 @@ func TestWriteGatePreviewVsExecuteAndJournal(t *testing.T) {
 			t.Fatal("expected data.journal=false when journal append fails")
 		}
 	})
+
+	// 7. Journal PathErr or empty Path warns on --yes only, not in preview mode.
+	t.Run("journal path error warns on yes only", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			journal *Journal
+			wantMsg string
+		}{
+			{
+				name:    "with PathErr",
+				journal: &Journal{PathErr: errors.New("HOME is not set")},
+				wantMsg: "warning: failed to write journal: HOME is not set\n",
+			},
+			{
+				name:    "empty Path without PathErr",
+				journal: &Journal{Path: ""},
+				wantMsg: "warning: failed to write journal: journal path is not set\n",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				// Preview mode must not emit warning.
+				var prevOut, prevErr bytes.Buffer
+				perr := ExecuteWrite(WriteRequest{
+					Profile:     "personal",
+					InstanceURL: "https://jira.example.com",
+					Command:     "jira comment add",
+					Target:      "PROJ-123",
+					Yes:         false,
+					Preview:     output.PreviewData{Operation: "add comment"},
+					Writer:      &output.Writer{Out: &prevOut, Err: &prevErr},
+					Journal:     tc.journal,
+				})
+				if output.ExitCodeOf(perr) != output.ExitPreview {
+					t.Fatalf("preview exit = %d, want %d", output.ExitCodeOf(perr), output.ExitPreview)
+				}
+				if prevErr.Len() != 0 {
+					t.Fatalf("preview must not warn on journal path error, got %q", prevErr.String())
+				}
+
+				// --yes mode emits warning, leaves journal=false, exits 0.
+				var out, errBuf bytes.Buffer
+				err := ExecuteWrite(WriteRequest{
+					Profile:     "personal",
+					InstanceURL: "https://jira.example.com",
+					Command:     "jira comment add",
+					Target:      "PROJ-123",
+					Yes:         true,
+					Execute: func() (any, map[string]any, func() string, error) {
+						return map[string]any{"ok": true}, nil, func() string { return "ok\n" }, nil
+					},
+					Writer:  &output.Writer{Out: &out, Err: &errBuf, JSON: true},
+					Journal: tc.journal,
+				})
+				if err != nil {
+					t.Fatalf("ExecuteWrite = %v, want nil", err)
+				}
+				if errBuf.String() != tc.wantMsg {
+					t.Fatalf("stderr = %q, want %q", errBuf.String(), tc.wantMsg)
+				}
+				var env struct {
+					Data WriteResult `json:"data"`
+				}
+				if uerr := json.Unmarshal(out.Bytes(), &env); uerr != nil {
+					t.Fatalf("unmarshal: %v", uerr)
+				}
+				if env.Data.Journal {
+					t.Fatal("expected data.journal=false")
+				}
+			})
+		}
+	})
 }
 
 func TestCheckOwnerAndVersion(t *testing.T) {

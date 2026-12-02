@@ -939,6 +939,13 @@ func TestEmpty204And201WithHTMLContentTypeSucceeds(t *testing.T) {
 			w.Header().Set("Content-Type", "text/html;charset=UTF-8")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("<html><body>Sign in</body></html>"))
+		case "/get-200-empty-html":
+			w.Header().Set("Content-Type", "text/html;charset=UTF-8")
+			w.WriteHeader(http.StatusOK)
+		case "/post-201-nonempty-html":
+			w.Header().Set("Content-Type", "text/html;charset=UTF-8")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte("<html><body>Sign in</body></html>"))
 		}
 	}))
 	defer srv.Close()
@@ -960,5 +967,12 @@ func TestEmpty204And201WithHTMLContentTypeSucceeds(t *testing.T) {
 	}
 	if _, err := c.PostJSON(ctx, "/post-200-login-html", map[string]any{"a": 1}, nil); output.ExitCodeOf(err) != output.ExitPermission {
 		t.Fatalf("POST 200 with HTML login body must fail with ExitPermission (5), got %d (%v)", output.ExitCodeOf(err), err)
+	}
+	var dst map[string]any
+	if _, err := c.GetJSON(ctx, "/get-200-empty-html", &dst); output.ExitCodeOf(err) != output.ExitPermission {
+		t.Fatalf("GET 200 with empty HTML content-type must fail with ExitPermission (5), got %d (%v)", output.ExitCodeOf(err), err)
+	}
+	if _, err := c.PostJSON(ctx, "/post-201-nonempty-html", map[string]any{"a": 1}, nil); output.ExitCodeOf(err) != output.ExitPermission {
+		t.Fatalf("POST 201 with non-empty HTML body must fail with ExitPermission (5), got %d (%v)", output.ExitCodeOf(err), err)
 	}
 }

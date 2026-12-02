@@ -147,4 +147,86 @@ func TestTokenCanaryStage2WritesAndJournal(t *testing.T) {
 			t.Fatalf("SECRET %q LEAKED INTO journal.jsonl!\n%s", secret, jText)
 		}
 	}
+
+	// Successful attachment upload with --yes --debug --json must not leak file content or token.
+	attachSecret := "PRIVATE_ATTACHMENT_CONTENT_MARKER_5521"
+	attFile := filepath.Join(tmp, "canary.txt")
+	if err := os.WriteFile(attFile, []byte(attachSecret), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws.mu.Lock()
+	ws.uploadRespJSON = `[{"id":"10699","filename":"canary.txt","size":38,"mimeType":"text/plain"}]`
+	ws.mu.Unlock()
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", env,
+		"jira", "attachment", "upload", "PROJ-123", attFile, "--yes", "--debug", "--json")
+	if code != 0 {
+		t.Fatalf("attachment upload canary failed (code %d):\nstdout: %s\nstderr: %s", code, out, errOut)
+	}
+	rawJournal, err = os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatalf("re-read journal: %v", err)
+	}
+	for _, secret := range []string{canary, attachSecret} {
+		if strings.Contains(out, secret) || strings.Contains(errOut, secret) || strings.Contains(string(rawJournal), secret) {
+			t.Fatalf("ATTACHMENT SECRET %q LEAKED!\nstdout: %s\nstderr: %s\njournal: %s", secret, out, errOut, string(rawJournal))
+		}
+	}
+
+	// Failed --yes writes (HTTP 400 and HTTP 500) must never leak PAT or body/description markers
+	// and must record "result":"error" entries in journal.jsonl.
+	for _, status := range []int{http.StatusBadRequest, http.StatusInternalServerError} {
+		fws := newWriteTestServer(t)
+		fws.failWriteStatus = status
+		fws.editMetaJSON = `{
+			"fields": {
+				"summary": {"required":false,"name":"Summary","schema":{"type":"string","system":"summary"},"operations":["set"]},
+				"description": {"required":false,"name":"Description","schema":{"type":"string","system":"description"},"operations":["set"]}
+			}
+		}`
+		fCfg := writeTestConfig(t, fws.srv.URL, false, canary)
+		fTmp := t.TempDir()
+		fState := filepath.Join(fTmp, "state")
+		fEnv := map[string]string{
+			"XDG_CACHE_HOME": filepath.Join(fTmp, "cache"),
+			"XDG_STATE_HOME": fState,
+		}
+
+		failedInvocations := [][]string{
+			{"jira", "comment", "add", "PROJ-123", "--body", bodySecret, "--yes", "--debug"},
+			{"jira", "comment", "add", "PROJ-123", "--body", bodySecret, "--yes", "--debug", "--json"},
+			{"jira", "comment", "edit", "PROJ-123", "20001", "--body", bodySecret, "--yes", "--debug"},
+			{"jira", "comment", "edit", "PROJ-123", "20001", "--body", bodySecret, "--yes", "--debug", "--json"},
+			{"jira", "issue", "create", "--project", "PROJ", "--type", "Bug", "--summary", "Fail canary", "--description", descSecret, "--field", "Environment Type=Staging", "--yes", "--debug"},
+			{"jira", "issue", "create", "--project", "PROJ", "--type", "Bug", "--summary", "Fail canary", "--description", descSecret, "--field", "Environment Type=Staging", "--yes", "--debug", "--json"},
+			{"jira", "issue", "update", "PROJ-123", "--description", descSecret, "--yes", "--debug"},
+			{"jira", "issue", "update", "PROJ-123", "--description", descSecret, "--yes", "--debug", "--json"},
+		}
+		for _, args := range failedInvocations {
+			fCode, fOut, fErr := runCLI(t, fCfg, fTmp, "", fEnv, args...)
+			if fCode == 0 {
+				t.Fatalf("status %d %v unexpectedly succeeded:\nstdout: %s\nstderr: %s", status, args, fOut, fErr)
+			}
+			for _, secret := range []string{canary, bodySecret, descSecret} {
+				if strings.Contains(fOut, secret) || strings.Contains(fErr, secret) {
+					t.Fatalf("SECRET %q LEAKED on failed status %d %v!\nstdout: %s\nstderr: %s", secret, status, args, fOut, fErr)
+				}
+			}
+		}
+		fws.srv.Close()
+
+		fJournalPath := filepath.Join(fState, "atlctl", "journal.jsonl")
+		fRawJournal, err := os.ReadFile(fJournalPath)
+		if err != nil {
+			t.Fatalf("status %d read journal %s: %v", status, fJournalPath, err)
+		}
+		fJText := string(fRawJournal)
+		for _, secret := range []string{canary, bodySecret, descSecret} {
+			if strings.Contains(fJText, secret) {
+				t.Fatalf("SECRET %q LEAKED INTO failed status %d journal.jsonl!\n%s", secret, status, fJText)
+			}
+		}
+		if gotErrEntries := strings.Count(fJText, `"result":"error"`); gotErrEntries != len(failedInvocations) {
+			t.Fatalf("status %d: expected %d error journal entries, got %d:\n%s", status, len(failedInvocations), gotErrEntries, fJText)
+		}
+	}
 }

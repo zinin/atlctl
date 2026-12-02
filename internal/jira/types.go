@@ -180,12 +180,13 @@ func FormatSchemaType(s FieldSchema) string {
 
 // TransitionField describes a field shown on a Jira workflow transition screen (§9.4).
 type TransitionField struct {
-	ID            string         `json:"id"`
-	Name          string         `json:"name"`
-	Required      bool           `json:"required"`
-	Type          string         `json:"type"`
-	Schema        FieldSchema    `json:"schema,omitempty"`
-	AllowedValues []AllowedValue `json:"allowed_values"`
+	ID              string         `json:"id"`
+	Name            string         `json:"name"`
+	Required        bool           `json:"required"`
+	HasDefaultValue bool           `json:"has_default_value"`
+	Type            string         `json:"type"`
+	Schema          FieldSchema    `json:"schema,omitempty"`
+	AllowedValues   []AllowedValue `json:"allowed_values"`
 }
 
 // Transition represents an available Jira workflow transition (§9.4).
@@ -200,7 +201,7 @@ type Transition struct {
 type IssueTypeMeta struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
+	Description string `json:"description"`
 	Subtask     bool   `json:"subtask"`
 }
 
@@ -210,7 +211,7 @@ type FieldMeta struct {
 	Name            string         `json:"name"`
 	Required        bool           `json:"required"`
 	Schema          FieldSchema    `json:"schema,omitempty"`
-	Operations      []string       `json:"operations,omitempty"`
+	Operations      []string       `json:"operations"`
 	AllowedValues   []AllowedValue `json:"allowed_values"`
 	HasDefaultValue bool           `json:"has_default_value,omitempty"`
 }
@@ -227,8 +228,8 @@ type LinkType struct {
 type Component struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-	Lead        *User  `json:"lead,omitempty"`
+	Description string `json:"description"`
+	Lead        *User  `json:"lead"`
 }
 
 // Permissions maps Jira permission keys (e.g. "DELETE_ISSUES") to whether the user holds them.

@@ -2,8 +2,10 @@ package jira
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/zinin/atlctl/internal/config"
@@ -287,5 +289,86 @@ func TestLinkTypesComponentsAndPermissions(t *testing.T) {
 	}
 	if !issuePerms["DELETE_ISSUES"] {
 		t.Fatalf("unexpected issue perms map: %+v", issuePerms)
+	}
+}
+
+func TestTransitionHasDefaultValueMetaJSONKeysAndFieldOptionsMessage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/rest/api/2/issue/PROJ-123/transitions" {
+			_, _ = w.Write([]byte(`{
+				"transitions": [{
+					"id": "31",
+					"name": "Resolve Issue",
+					"to": {"id": "5", "name": "Resolved"},
+					"fields": {
+						"resolution": {
+							"required": true,
+							"hasDefaultValue": true,
+							"name": "Resolution",
+							"schema": {"type": "resolution", "system": "resolution"}
+						},
+						"customfield_10200": {
+							"required": true,
+							"hasDefaultValue": false,
+							"name": "Environment Type",
+							"schema": {"type": "option"}
+						}
+					}
+				}]
+			}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	c := New(hc)
+
+	// 1. TransitionField carries HasDefaultValue and serializes has_default_value.
+	trs, err := c.GetTransitions(context.Background(), "PROJ-123")
+	if err != nil {
+		t.Fatalf("GetTransitions: %v", err)
+	}
+	if len(trs) != 1 || len(trs[0].Fields) != 2 {
+		t.Fatalf("unexpected transitions: %+v", trs)
+	}
+	byID := map[string]TransitionField{}
+	for _, f := range trs[0].Fields {
+		byID[f.ID] = f
+	}
+	if !byID["resolution"].HasDefaultValue || byID["customfield_10200"].HasDefaultValue {
+		t.Fatalf("HasDefaultValue mismatch: %+v", byID)
+	}
+	tfJSON, err := json.Marshal(byID["customfield_10200"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(tfJSON), `"has_default_value":false`) {
+		t.Fatalf("expected has_default_value key in TransitionField JSON, got %s", tfJSON)
+	}
+
+	// 2. IssueTypeMeta, FieldMeta, and Component preserve empty keys (no omitempty).
+	itJSON, _ := json.Marshal(IssueTypeMeta{ID: "1", Name: "Task"})
+	if !strings.Contains(string(itJSON), `"description":""`) {
+		t.Fatalf("IssueTypeMeta missing description key: %s", itJSON)
+	}
+	fmJSON, _ := json.Marshal((rawFieldMeta{FieldID: "f1", Name: "F1"}).toFieldMeta(""))
+	if !strings.Contains(string(fmJSON), `"operations":[]`) {
+		t.Fatalf("FieldMeta missing operations:[] key: %s", fmJSON)
+	}
+	compJSON, _ := json.Marshal(Component{ID: "1", Name: "api"})
+	if !strings.Contains(string(compJSON), `"description":""`) || !strings.Contains(string(compJSON), `"lead":null`) {
+		t.Fatalf("Component missing description or lead keys: %s", compJSON)
+	}
+
+	// 3. GetFieldOptions invalid_usage message must not mention CLI flags.
+	_, err = c.GetFieldOptions(context.Background(), "Priority", "", "", "")
+	if output.ExitCodeOf(err) != output.ExitUsage {
+		t.Fatalf("GetFieldOptions invalid usage exit=%d, want %d (err=%v)", output.ExitCodeOf(err), output.ExitUsage, err)
+	}
+	if strings.Contains(err.Error(), "--") {
+		t.Fatalf("GetFieldOptions domain error must not name CLI flags, got %q", err.Error())
 	}
 }

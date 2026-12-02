@@ -6,27 +6,38 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/zinin/atlctl/internal/config"
+	"github.com/zinin/atlctl/internal/jira"
 	"github.com/zinin/atlctl/internal/output"
 )
 
 type writeTestServer struct {
-	srv         *httptest.Server
-	mu          sync.Mutex
-	failMutate  bool
-	mutations   []recordedReq
-	myselfUser  string
-	myselfKey   string
-	canDelete   bool
-	hasSubtasks bool
-	attDeleted  bool
-	partialUp   bool
-	ambigTrans  bool
+	srv             *httptest.Server
+	mu              sync.Mutex
+	failMutate      bool
+	failWriteStatus int
+	allReqs         []recordedReq
+	mutations       []recordedReq
+	myselfUser      string
+	myselfKey       string
+	canDelete       bool
+	hasSubtasks     bool
+	attDeleted      bool
+	keepAttAfterDel bool
+	partialUp       bool
+	ambigTrans      bool
+	editMetaJSON    string
+	createMetaJSON  string
+	transitionsJSON string
+	uploadRespJSON  string
 }
 
 type recordedReq struct {
@@ -46,17 +57,27 @@ func newWriteTestServer(t *testing.T) *writeTestServer {
 	ws.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bodyBytes, _ := io.ReadAll(r.Body)
 		ws.mu.Lock()
+		rec := recordedReq{
+			Method: r.Method,
+			Path:   r.URL.Path,
+			Query:  r.URL.RawQuery,
+			Body:   string(bodyBytes),
+		}
+		ws.allReqs = append(ws.allReqs, rec)
 		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete {
-			ws.mutations = append(ws.mutations, recordedReq{
-				Method: r.Method,
-				Path:   r.URL.Path,
-				Query:  r.URL.RawQuery,
-				Body:   string(bodyBytes),
-			})
+			ws.mutations = append(ws.mutations, rec)
 			if ws.failMutate {
 				ws.mu.Unlock()
 				t.Errorf("UNEXPECTED MUTATION WITHOUT --yes: %s %s", r.Method, r.URL.Path)
 				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			if ws.failWriteStatus != 0 {
+				status := ws.failWriteStatus
+				ws.mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"errorMessages":["Server rejected write"],"errors":{}}`))
 				return
 			}
 		}
@@ -65,8 +86,13 @@ func newWriteTestServer(t *testing.T) *writeTestServer {
 		canDelete := ws.canDelete
 		hasSubtasks := ws.hasSubtasks
 		attDeleted := ws.attDeleted
+		keepAttAfterDel := ws.keepAttAfterDel
 		partialUp := ws.partialUp
 		ambigTrans := ws.ambigTrans
+		editMetaJSON := ws.editMetaJSON
+		createMetaJSON := ws.createMetaJSON
+		transitionsJSON := ws.transitionsJSON
+		uploadRespJSON := ws.uploadRespJSON
 		ws.mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
@@ -110,11 +136,35 @@ func newWriteTestServer(t *testing.T) *writeTestServer {
 			}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/issue/PROJ-123/remotelink":
 			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/issue/PROJ-124":
+			_, _ = w.Write([]byte(`{
+				"id":"10002","key":"PROJ-124",
+				"names":{"summary":"Summary"},
+				"fields":{
+					"summary":"Follow-up task",
+					"issuetype":{"name":"Task"},
+					"status":{"name":"Open","statusCategory":{"name":"To Do"}},
+					"priority":{"name":"Minor"},
+					"creator":{"name":"ipetrov","key":"JIRAUSER100","displayName":"Ivan Petrov"},
+					"reporter":{"name":"ipetrov","key":"JIRAUSER100","displayName":"Ivan Petrov"},
+					"created":"2026-11-28T11:00:00.000+0300",
+					"updated":"2026-11-30T11:00:00.000+0300",
+					"labels":[],
+					"subtasks":[],
+					"attachment":[]
+				}
+			}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/issue/PROJ-124/remotelink":
+			_, _ = w.Write([]byte(`[]`))
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/issue/PROJ-123/comment":
 			_, _ = w.Write([]byte(`{"startAt":0,"maxResults":100,"total":1,"comments":[{"id":"20001","author":{"name":"ipetrov","key":"JIRAUSER100","displayName":"Ivan Petrov"},"created":"2026-11-29T09:00:00.000+0300","updated":"2026-11-29T09:00:00.000+0300","body":"Attached [^screen.png] here"}]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/issue/PROJ-123/comment/20001":
 			_, _ = w.Write(mustReadTestdata(t, "jira", "comment_rendered.json"))
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/issue/PROJ-123/transitions":
+			if transitionsJSON != "" {
+				_, _ = w.Write([]byte(transitionsJSON))
+				return
+			}
 			if ambigTrans {
 				_, _ = w.Write([]byte(`{"transitions":[
 					{"id":"11","name":"Close as Fixed","to":{"name":"Closed"},"fields":{}},
@@ -126,12 +176,20 @@ func newWriteTestServer(t *testing.T) *writeTestServer {
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/issue/createmeta/PROJ/issuetypes":
 			_, _ = w.Write(mustReadTestdata(t, "jira", "createmeta_types.json"))
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/issue/createmeta/PROJ/issuetypes/10001":
+			if createMetaJSON != "" {
+				_, _ = w.Write([]byte(createMetaJSON))
+				return
+			}
 			if r.URL.Query().Get("startAt") == "2" {
 				_, _ = w.Write(mustReadTestdata(t, "jira", "createmeta_fields_page2.json"))
 			} else {
 				_, _ = w.Write(mustReadTestdata(t, "jira", "createmeta_fields.json"))
 			}
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/issue/PROJ-123/editmeta":
+			if editMetaJSON != "" {
+				_, _ = w.Write([]byte(editMetaJSON))
+				return
+			}
 			_, _ = w.Write(mustReadTestdata(t, "jira", "editmeta.json"))
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/issueLinkType":
 			_, _ = w.Write(mustReadTestdata(t, "jira", "link_types.json"))
@@ -154,6 +212,10 @@ func newWriteTestServer(t *testing.T) *writeTestServer {
 		case r.Method == http.MethodPost && r.URL.Path == "/rest/api/2/issueLink":
 			w.WriteHeader(http.StatusCreated)
 		case r.Method == http.MethodPost && r.URL.Path == "/rest/api/2/issue/PROJ-123/attachments":
+			if uploadRespJSON != "" {
+				_, _ = w.Write([]byte(uploadRespJSON))
+				return
+			}
 			if partialUp {
 				_, _ = w.Write([]byte(`[{"id":"10600","filename":"a.txt","size":1,"mimeType":"text/plain"}]`))
 				return
@@ -163,9 +225,11 @@ func newWriteTestServer(t *testing.T) *writeTestServer {
 				{"id":"10601","filename":"b.txt","size":1,"mimeType":"text/plain"}
 			]`))
 		case r.Method == http.MethodDelete && r.URL.Path == "/rest/api/2/attachment/10500":
-			ws.mu.Lock()
-			ws.attDeleted = true
-			ws.mu.Unlock()
+			if !keepAttAfterDel {
+				ws.mu.Lock()
+				ws.attDeleted = true
+				ws.mu.Unlock()
+			}
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -450,5 +514,886 @@ func TestJiraLinkCreateDirectionAndCrossInstanceReject(t *testing.T) {
 		ws.srv.URL+"/browse/PROJ-123", "blocks", otherSrv.URL+"/browse/OTHER-1")
 	if code != output.ExitConfig {
 		t.Fatalf("cross-instance link exit=%d, want %d", code, output.ExitConfig)
+	}
+}
+
+func TestJiraIssueCreateAndUpdateFieldOverridesAndWarnings(t *testing.T) {
+	ws := newWriteTestServer(t)
+	defer ws.srv.Close()
+	ws.createMetaJSON = `{
+		"startAt": 0, "maxResults": 50, "total": 5, "isLast": true,
+		"values": [
+			{"fieldId":"project","name":"Project","required":true,"schema":{"type":"project","system":"project"},"operations":["set"]},
+			{"fieldId":"issuetype","name":"Issue Type","required":true,"schema":{"type":"issuetype","system":"issuetype"},"operations":["set"]},
+			{"fieldId":"summary","name":"Summary","required":true,"schema":{"type":"string","system":"summary"},"operations":["set"]},
+			{"fieldId":"description","name":"Description","required":false,"schema":{"type":"string","system":"description"},"operations":["set"]},
+			{"fieldId":"customfield_10200","name":"Environment Type","required":true,"schema":{"type":"option"},"operations":["set"],"allowedValues":[{"id":"100","value":"Staging"}]}
+		]
+	}`
+	ws.editMetaJSON = `{
+		"fields": {
+			"summary": {"required":false,"name":"Summary","schema":{"type":"string","system":"summary"},"operations":["set"]},
+			"description": {"required":false,"name":"Description","schema":{"type":"string","system":"description"},"operations":["set"]}
+		}
+	}`
+	cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+
+	// 1. issue create with --fields-json overriding summary and description shows overriding values and wiki warnings.
+	overrideFile := filepath.Join(tmp, "override.json")
+	if err := os.WriteFile(overrideFile, []byte(`{"summary":"Overridden Summary","description":"See **bold trap** here"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "create", "--profile", "personal",
+		"--project", "PROJ", "--type", "Bug", "--summary", "Original Summary",
+		"--field", "Environment Type=Staging", "--fields-json", overrideFile)
+	if code != output.ExitPreview {
+		t.Fatalf("create override preview exit=%d err=%s out=%s", code, errOut, out)
+	}
+	if !strings.Contains(out, "Summary: Overridden Summary") || strings.Contains(out, "Original Summary") {
+		t.Fatalf("expected overridden summary in preview:\n%s", out)
+	}
+	if !strings.Contains(out, "Description (Jira wiki markup") || !strings.Contains(out, "See **bold trap** here") || !strings.Contains(out, "Warnings:") {
+		t.Fatalf("expected overridden description and wiki warning in preview:\n%s", out)
+	}
+
+	// 2. issue create with non-string description (null) prints ordinary field line.
+	nullDescFile := filepath.Join(tmp, "null_desc.json")
+	if err := os.WriteFile(nullDescFile, []byte(`{"description":null}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "create", "--profile", "personal",
+		"--project", "PROJ", "--type", "Bug", "--summary", "Null desc",
+		"--field", "Environment Type=Staging", "--fields-json", nullDescFile)
+	if code != output.ExitPreview {
+		t.Fatalf("create null desc exit=%d err=%s out=%s", code, errOut, out)
+	}
+	if !strings.Contains(out, "Description (description): null") {
+		t.Fatalf("expected ordinary field line for null description:\n%s", out)
+	}
+
+	// 3. --fields-json containing "project" exits 2 with no HTTP request at all.
+	projFile := filepath.Join(tmp, "proj.json")
+	if err := os.WriteFile(projFile, []byte(`{"project":{"key":"OTHER"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws.allReqs = nil
+	ws.mutations = nil
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "create", "--profile", "personal",
+		"--project", "PROJ", "--type", "Bug", "--summary", "Bad",
+		"--field", "Environment Type=Staging", "--fields-json", projFile, "--yes", "--json")
+	if code != output.ExitUsage || !strings.Contains(errOut, `"conflicting_fields"`) {
+		t.Fatalf("--fields-json project exit=%d err=%s", code, errOut)
+	}
+	if len(ws.allReqs) != 0 {
+		t.Fatalf("--fields-json project must send 0 HTTP requests, got %+v", ws.allReqs)
+	}
+
+	// 4. --field naming the issue type field exits 2 with no mutation request.
+	ws.mutations = nil
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "create", "--profile", "personal",
+		"--project", "PROJ", "--type", "Bug", "--summary", "Bad",
+		"--field", "Issue Type=Task", "--field", "Environment Type=Staging", "--yes", "--json")
+	if code != output.ExitUsage || !strings.Contains(errOut, `"conflicting_fields"`) {
+		t.Fatalf("--field Issue Type exit=%d err=%s", code, errOut)
+	}
+	if len(ws.mutations) != 0 {
+		t.Fatalf("--field Issue Type must send 0 mutations, got %+v", ws.mutations)
+	}
+
+	// 5. issue update with description from --fields-json yields wiki warnings.
+	updDescFile := filepath.Join(tmp, "upd_desc.json")
+	if err := os.WriteFile(updDescFile, []byte(`{"description":"Check **markdown bold**"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "update", "PROJ-123", "--profile", "personal", "--fields-json", updDescFile)
+	if code != output.ExitPreview {
+		t.Fatalf("update desc json exit=%d err=%s out=%s", code, errOut, out)
+	}
+	if !strings.Contains(out, "Warnings:") {
+		t.Fatalf("expected wiki warnings on update with --fields-json description:\n%s", out)
+	}
+
+	// 6. issue update with "description": null shows no "<nil>" in diff.
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "update", "PROJ-123", "--profile", "personal", "--fields-json", nullDescFile)
+	if code != output.ExitPreview {
+		t.Fatalf("update null desc exit=%d err=%s out=%s", code, errOut, out)
+	}
+	if strings.Contains(out, "<nil>") {
+		t.Fatalf("update null description preview must not contain <nil>:\n%s", out)
+	}
+}
+
+func TestJiraCommentEditPreservesVisibilityAndDiffPreview(t *testing.T) {
+	ws := newWriteTestServer(t)
+	defer ws.srv.Close()
+	cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+
+	// Text preview shows Visibility: role:Developers (kept) and removed/added diff lines.
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "comment", "edit", "PROJ-123", "20001", "--body", "updated body")
+	if code != output.ExitPreview {
+		t.Fatalf("comment edit preview exit=%d err=%s", code, errOut)
+	}
+	if !strings.Contains(out, "Visibility: role:Developers (kept)") {
+		t.Fatalf("comment edit text preview missing kept visibility:\n%s", out)
+	}
+	if !strings.Contains(out, "-*Bold* and {{mono}} text.") || !strings.Contains(out, "+updated body") {
+		t.Fatalf("comment edit preview missing diff lines:\n%s", out)
+	}
+
+	// JSON preview changes includes visibility.
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "comment", "edit", "PROJ-123", "20001", "--body", "updated body", "--json")
+	if code != output.ExitPreview {
+		t.Fatalf("comment edit json preview exit=%d err=%s", code, errOut)
+	}
+	var env struct {
+		Data struct {
+			Changes map[string]any `json:"changes"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatalf("unmarshal: %v\n%s", err, out)
+	}
+	if env.Data.Changes["visibility"] != "role:Developers" {
+		t.Fatalf("json preview changes.visibility = %v, want role:Developers", env.Data.Changes["visibility"])
+	}
+
+	// --yes sends PUT payload with body AND visibility.
+	ws.mutations = nil
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "comment", "edit", "PROJ-123", "20001", "--body", "updated body", "--yes")
+	if code != 0 {
+		t.Fatalf("comment edit --yes exit=%d err=%s", code, errOut)
+	}
+	if len(ws.mutations) != 1 {
+		t.Fatalf("expected 1 mutation, got %d", len(ws.mutations))
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(ws.mutations[0].Body), &payload); err != nil {
+		t.Fatalf("unmarshal put body: %v", err)
+	}
+	wantPayload := map[string]any{
+		"body":       "updated body",
+		"visibility": map[string]any{"type": "role", "value": "Developers"},
+	}
+	if !reflect.DeepEqual(payload, wantPayload) {
+		t.Fatalf("comment edit PUT body = %#v, want %#v", payload, wantPayload)
+	}
+}
+
+func TestJiraIssueUpdateStandardFieldDisplay(t *testing.T) {
+	ws := newWriteTestServer(t)
+	defer ws.srv.Close()
+	ws.editMetaJSON = `{
+		"fields": {
+			"reporter": {"required":false,"name":"Reporter","schema":{"type":"user","system":"reporter"},"operations":["set"]}
+		}
+	}`
+	cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "update", "PROJ-123", "--field", "Reporter=otheruser")
+	if code != output.ExitPreview {
+		t.Fatalf("issue update reporter preview exit=%d err=%s", code, errOut)
+	}
+	if !strings.Contains(out, "Ivan Petrov (ipetrov) -> otheruser") {
+		t.Fatalf("expected current reporter in preview, not —:\n%s", out)
+	}
+
+	// Verify resolution, issuetype, parent via currentIssueFieldDisplay directly.
+	res := "Fixed"
+	issue := &jira.Issue{
+		Reporter:   &jira.User{Username: "ipetrov", DisplayName: "Ivan Petrov"},
+		Resolution: &res,
+		Type:       "Bug",
+		Parent:     &jira.IssueRef{Key: "PROJ-10"},
+	}
+	if got := currentIssueFieldDisplay(issue, jira.FieldMeta{ID: "resolution"}); got != "Fixed" {
+		t.Fatalf("resolution display = %q, want Fixed", got)
+	}
+	if got := currentIssueFieldDisplay(issue, jira.FieldMeta{ID: "issuetype"}); got != "Bug" {
+		t.Fatalf("issuetype display = %q, want Bug", got)
+	}
+	if got := currentIssueFieldDisplay(issue, jira.FieldMeta{ID: "parent"}); got != "PROJ-10" {
+		t.Fatalf("parent display = %q, want PROJ-10", got)
+	}
+	if got := currentIssueFieldDisplay(&jira.Issue{}, jira.FieldMeta{ID: "resolution"}); got != "" {
+		t.Fatalf("nil resolution display = %q, want empty", got)
+	}
+	if got := currentIssueFieldDisplay(&jira.Issue{}, jira.FieldMeta{ID: "parent"}); got != "" {
+		t.Fatalf("nil parent display = %q, want empty", got)
+	}
+}
+
+func TestJiraAttachmentDeleteStillPresent(t *testing.T) {
+	ws := newWriteTestServer(t)
+	defer ws.srv.Close()
+	ws.keepAttAfterDel = true
+	cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+
+	code, _, errOut := runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "attachment", "delete", "PROJ-123", "10500", "--yes", "--json")
+	if code != output.ExitError || !strings.Contains(errOut, `"attachment_still_present"`) {
+		t.Fatalf("expected exit 1 attachment_still_present, got code=%d err=%s", code, errOut)
+	}
+}
+
+func TestJiraAllTenWriteCommandsReadOnlyNoRequests(t *testing.T) {
+	ws := newWriteTestServer(t)
+	defer ws.srv.Close()
+	roCfg := writeTestConfig(t, ws.srv.URL, true, "tok")
+	tmp := t.TempDir()
+	uploadFile := filepath.Join(tmp, "note.txt")
+	if err := os.WriteFile(uploadFile, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	commands := [][]string{
+		{"jira", "comment", "add", "PROJ-123", "--body", "hi", "--profile", "personal"},
+		{"jira", "comment", "edit", "PROJ-123", "20001", "--body", "hi", "--profile", "personal"},
+		{"jira", "comment", "delete", "PROJ-123", "20001", "--profile", "personal"},
+		{"jira", "issue", "create", "--project", "PROJ", "--type", "Bug", "--summary", "S", "--profile", "personal"},
+		{"jira", "issue", "update", "PROJ-123", "--summary", "S", "--profile", "personal"},
+		{"jira", "issue", "delete", "PROJ-123", "--profile", "personal"},
+		{"jira", "issue", "transition", "PROJ-123", "Resolve Issue", "--profile", "personal"},
+		{"jira", "link", "create", "PROJ-123", "blocks", "PROJ-124", "--profile", "personal"},
+		{"jira", "attachment", "upload", "PROJ-123", uploadFile, "--profile", "personal"},
+		{"jira", "attachment", "delete", "PROJ-123", "10500", "--profile", "personal"},
+	}
+	for _, args := range commands {
+		ws.allReqs = nil
+		code, out, errOut := runCLI(t, roCfg, tmp, "", nil, args...)
+		if code != output.ExitPermission || out != "" {
+			t.Errorf("%v: exit=%d out=%q err=%q, want exit 5 and empty stdout", args, code, out, errOut)
+		}
+		if len(ws.allReqs) != 0 {
+			t.Errorf("%v: read_only must send 0 HTTP requests, got %+v", args, ws.allReqs)
+		}
+	}
+}
+
+func TestJiraWritePayloadsExactJSON(t *testing.T) {
+	ws := newWriteTestServer(t)
+	defer ws.srv.Close()
+	ws.createMetaJSON = `{
+		"startAt": 0, "maxResults": 50, "total": 4, "isLast": true,
+		"values": [
+			{"fieldId":"summary","name":"Summary","required":true,"schema":{"type":"string","system":"summary"},"operations":["set"]},
+			{"fieldId":"priority","name":"Priority","required":false,"schema":{"type":"priority","system":"priority"},"operations":["set"],"allowedValues":[{"id":"1","name":"Blocker"},{"id":"3","name":"Major"}]},
+			{"fieldId":"components","name":"Components","required":false,"schema":{"type":"array","items":"component","system":"components"},"operations":["set"],"allowedValues":[{"id":"10","name":"Backend"},{"id":"11","name":"API"}]},
+			{"fieldId":"customfield_10200","name":"Environment Type","required":true,"schema":{"type":"option"},"operations":["set"],"allowedValues":[{"id":"100","value":"Staging"},{"id":"101","value":"Production"}]}
+		]
+	}`
+	cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+
+	// 1. issue create with --parent, --assignee, --labels, --components, --priority (lowercased -> canonical), --field, --fields-json.
+	extraFile := filepath.Join(tmp, "extra.json")
+	if err := os.WriteFile(extraFile, []byte(`{"customfield_10999":"raw-val"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws.mutations = nil
+	code, _, errOut := runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "create",
+		"--project", "PROJ", "--type", "Bug", "--summary", "Exact create",
+		"--parent", "PROJ-10", "--assignee", "ipetrov",
+		"--labels", "a,b", "--components", "backend,api", "--priority", "major",
+		"--field", "Environment Type=staging", "--fields-json", extraFile, "--yes")
+	if code != 0 {
+		t.Fatalf("issue create exit=%d err=%s", code, errOut)
+	}
+	var createBody map[string]any
+	if err := json.Unmarshal([]byte(ws.mutations[0].Body), &createBody); err != nil {
+		t.Fatalf("unmarshal create: %v", err)
+	}
+	wantCreate := map[string]any{
+		"fields": map[string]any{
+			"project":           map[string]any{"key": "PROJ"},
+			"issuetype":         map[string]any{"id": "10001"},
+			"summary":           "Exact create",
+			"parent":            map[string]any{"key": "PROJ-10"},
+			"assignee":          map[string]any{"name": "ipetrov"},
+			"labels":            []any{"a", "b"},
+			"components":        []any{map[string]any{"name": "Backend"}, map[string]any{"name": "API"}},
+			"priority":          map[string]any{"name": "Major"},
+			"customfield_10200": map[string]any{"value": "Staging"},
+			"customfield_10999": "raw-val",
+		},
+	}
+	if !reflect.DeepEqual(createBody, wantCreate) {
+		t.Fatalf("issue create JSON =\n%#v\nwant:\n%#v", createBody, wantCreate)
+	}
+
+	// 2. issue update --field.
+	ws.mutations = nil
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "update", "PROJ-123", "--field", "Environment Type=production", "--yes")
+	if code != 0 {
+		t.Fatalf("issue update exit=%d err=%s", code, errOut)
+	}
+	var updateBody map[string]any
+	if err := json.Unmarshal([]byte(ws.mutations[0].Body), &updateBody); err != nil {
+		t.Fatalf("unmarshal update: %v", err)
+	}
+	wantUpdate := map[string]any{
+		"fields": map[string]any{
+			"customfield_10200": map[string]any{"value": "Production"},
+		},
+	}
+	if !reflect.DeepEqual(updateBody, wantUpdate) {
+		t.Fatalf("issue update JSON = %#v, want %#v", updateBody, wantUpdate)
+	}
+
+	// 3. issue transition with --resolution and --comment.
+	ws.mutations = nil
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "transition", "PROJ-123", "Resolve Issue",
+		"--resolution", "fixed", "--comment", "Deployed.", "--yes")
+	if code != 0 {
+		t.Fatalf("issue transition exit=%d err=%s", code, errOut)
+	}
+	var transBody map[string]any
+	if err := json.Unmarshal([]byte(ws.mutations[0].Body), &transBody); err != nil {
+		t.Fatalf("unmarshal transition: %v", err)
+	}
+	wantTrans := map[string]any{
+		"transition": map[string]any{"id": "31"},
+		"fields": map[string]any{
+			"resolution": map[string]any{"name": "Fixed"},
+		},
+		"update": map[string]any{
+			"comment": []any{
+				map[string]any{"add": map[string]any{"body": "Deployed."}},
+			},
+		},
+	}
+	if !reflect.DeepEqual(transBody, wantTrans) {
+		t.Fatalf("issue transition JSON = %#v, want %#v", transBody, wantTrans)
+	}
+
+	// 4. issue delete --with-subtasks --yes sends deleteSubtasks=true.
+	ws.hasSubtasks = true
+	ws.mutations = nil
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "delete", "PROJ-123", "--with-subtasks", "--yes")
+	if code != 0 {
+		t.Fatalf("issue delete exit=%d err=%s", code, errOut)
+	}
+	if len(ws.mutations) != 1 || ws.mutations[0].Method != http.MethodDelete || ws.mutations[0].Query != "deleteSubtasks=true" {
+		t.Fatalf("issue delete mutation = %+v, want DELETE with deleteSubtasks=true", ws.mutations)
+	}
+}
+
+func TestJiraWriteJSONPreviewContents(t *testing.T) {
+	ws := newWriteTestServer(t)
+	defer ws.srv.Close()
+	ws.editMetaJSON = `{
+		"fields": {
+			"summary": {"required":false,"name":"Summary","schema":{"type":"string","system":"summary"},"operations":["set"]},
+			"description": {"required":false,"name":"Description","schema":{"type":"string","system":"description"},"operations":["set"]},
+			"labels": {"required":false,"name":"Labels","schema":{"type":"array","items":"string","system":"labels"},"operations":["add","set","remove"]},
+			"duedate": {"required":false,"name":"Due Date","schema":{"type":"date","system":"duedate"},"operations":["set"]}
+		}
+	}`
+	cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+
+	parsePreview := func(t *testing.T, raw string) map[string]any {
+		t.Helper()
+		var env struct {
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(raw), &env); err != nil {
+			t.Fatalf("unmarshal preview json: %v\n%s", err, raw)
+		}
+		return env.Data
+	}
+
+	// comment add --json preview includes body and body_lines.
+	code, out, _ := runCLI(t, cfgPath, tmp, "", nil, "jira", "comment", "add", "PROJ-123", "--body", "hello preview", "--json")
+	if code != output.ExitPreview {
+		t.Fatalf("comment add json exit=%d", code)
+	}
+	ch := parsePreview(t, out)["changes"].(map[string]any)
+	if ch["body"] != "hello preview" || ch["body_lines"] != float64(1) {
+		t.Fatalf("comment add changes = %#v", ch)
+	}
+
+	// comment delete --json preview includes existing body.
+	code, out, _ = runCLI(t, cfgPath, tmp, "", nil, "jira", "comment", "delete", "PROJ-123", "20001", "--json")
+	if code != output.ExitPreview {
+		t.Fatalf("comment delete json exit=%d", code)
+	}
+	ch = parsePreview(t, out)["changes"].(map[string]any)
+	if ch["body"] != "*Bold* and {{mono}} text." {
+		t.Fatalf("comment delete changes = %#v", ch)
+	}
+
+	// issue transition --json preview includes comment when given.
+	code, out, _ = runCLI(t, cfgPath, tmp, "", nil, "jira", "issue", "transition", "PROJ-123", "Start Progress", "--comment", "starting", "--json")
+	if code != output.ExitPreview {
+		t.Fatalf("transition json exit=%d", code)
+	}
+	ch = parsePreview(t, out)["changes"].(map[string]any)
+	if ch["comment"] != "starting" || ch["has_comment"] != true {
+		t.Fatalf("transition changes = %#v", ch)
+	}
+
+	// link create --json preview includes comment when non-empty.
+	code, out, _ = runCLI(t, cfgPath, tmp, "", nil, "jira", "link", "create", "PROJ-123", "blocks", "PROJ-124", "--comment", "dep note", "--json")
+	if code != output.ExitPreview {
+		t.Fatalf("link create json exit=%d", code)
+	}
+	ch = parsePreview(t, out)["changes"].(map[string]any)
+	if ch["comment"] != "dep note" {
+		t.Fatalf("link create changes = %#v", ch)
+	}
+
+	// issue update --json preview includes before (with null for empty field) and labels_before.
+	code, out, _ = runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "update", "PROJ-123", "--summary", "New title", "--field", "duedate=2026-12-31", "--add-label", "v2", "--json")
+	if code != output.ExitPreview {
+		t.Fatalf("issue update json exit=%d", code)
+	}
+	ch = parsePreview(t, out)["changes"].(map[string]any)
+	before, ok := ch["before"].(map[string]any)
+	if !ok {
+		t.Fatalf("issue update missing before map: %#v", ch)
+	}
+	if before["summary"] != "Upload fails" {
+		t.Fatalf("before.summary = %#v, want Upload fails", before["summary"])
+	}
+	if val, exists := before["duedate"]; !exists || val != nil {
+		t.Fatalf("before.duedate = %#v (exists=%v), want nil", val, exists)
+	}
+	if !reflect.DeepEqual(ch["labels_before"], []any{"upload"}) {
+		t.Fatalf("labels_before = %#v, want [upload]", ch["labels_before"])
+	}
+}
+
+func TestJiraWriteJournalPathErrorWarnsAndExitsZero(t *testing.T) {
+	ws := newWriteTestServer(t)
+	defer ws.srv.Close()
+	cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+
+	t.Setenv("HOME", "")
+	env := map[string]string{
+		"XDG_STATE_HOME": "",
+		"LOCALAPPDATA":   "",
+	}
+
+	// Preview must not warn.
+	code, _, errOut := runCLI(t, cfgPath, tmp, "", env,
+		"jira", "comment", "add", "PROJ-123", "--body", "hi", "--profile", "personal")
+	if code != output.ExitPreview {
+		t.Fatalf("preview exit=%d err=%q", code, errOut)
+	}
+	if strings.Contains(errOut, "warning: failed to write journal") {
+		t.Fatalf("preview must not print journal warning, got %q", errOut)
+	}
+
+	// --yes prints warning and still exits 0.
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", env,
+		"jira", "comment", "add", "PROJ-123", "--body", "hi", "--profile", "personal", "--yes")
+	if code != 0 {
+		t.Fatalf("--yes exit=%d, want 0 (err=%q)", code, errOut)
+	}
+	if !strings.Contains(errOut, "warning: failed to write journal:") {
+		t.Fatalf("expected journal warning on stderr, got %q", errOut)
+	}
+}
+
+func TestJiraIssueUpdateLabelConflictsAndBlankLabels(t *testing.T) {
+	ws := newWriteTestServer(t)
+	defer ws.srv.Close()
+	cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+
+	// 1. --field labels=... + --add-label -> conflicting_label_changes.
+	code, _, errOut := runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "update", "PROJ-123", "--field", "labels=a,b", "--add-label", "c", "--json")
+	if code != output.ExitUsage || !strings.Contains(errOut, `"conflicting_label_changes"`) {
+		t.Fatalf("conflicting labels via --field: code=%d err=%s", code, errOut)
+	}
+
+	// 2. --fields-json {"labels":[...]} + --remove-label -> conflicting_label_changes.
+	lblFile := filepath.Join(tmp, "labels.json")
+	if err := os.WriteFile(lblFile, []byte(`{"labels":["x"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "update", "PROJ-123", "--fields-json", lblFile, "--remove-label", "upload", "--json")
+	if code != output.ExitUsage || !strings.Contains(errOut, `"conflicting_label_changes"`) {
+		t.Fatalf("conflicting labels via --fields-json: code=%d err=%s", code, errOut)
+	}
+
+	// 3. Blank --add-label / --remove-label rejected with invalid_label before any HTTP request.
+	ws.allReqs = nil
+	for _, args := range [][]string{
+		{"jira", "issue", "update", "PROJ-123", "--profile", "personal", "--add-label", " ", "--json"},
+		{"jira", "issue", "update", "PROJ-123", "--profile", "personal", "--remove-label", "", "--json"},
+	} {
+		code, _, errOut = runCLI(t, cfgPath, tmp, "", nil, args...)
+		if code != output.ExitUsage || !strings.Contains(errOut, `"invalid_label"`) {
+			t.Fatalf("%v: code=%d err=%s, want ExitUsage invalid_label", args, code, errOut)
+		}
+	}
+	if len(ws.allReqs) != 0 {
+		t.Fatalf("blank label must send 0 HTTP requests, got %+v", ws.allReqs)
+	}
+
+	// 4. Trimmed labels show cleanly in preview.
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "update", "PROJ-123", "--add-label", " v2 ", "--remove-label", " upload ")
+	if code != output.ExitPreview {
+		t.Fatalf("trimmed label preview exit=%d err=%s", code, errOut)
+	}
+	if !strings.Contains(out, "(+v2, -upload)") {
+		t.Fatalf("expected trimmed labels in preview:\n%s", out)
+	}
+}
+
+func TestJiraRequiredFieldEmptyValueCheck(t *testing.T) {
+	ws := newWriteTestServer(t)
+	defer ws.srv.Close()
+	cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+
+	// Empty coerced --field value (nil) fails required check.
+	code, _, errOut := runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "create", "--project", "PROJ", "--type", "Bug", "--summary", "S",
+		"--field", "Environment Type=", "--json")
+	if code != output.ExitUsage || !strings.Contains(errOut, `"missing_required_fields"`) {
+		t.Fatalf("--field empty nil: code=%d err=%s", code, errOut)
+	}
+
+	// null, "", [] in --fields-json all fail required check.
+	for name, payload := range map[string]string{
+		"null":  `{"customfield_10200": null}`,
+		"empty": `{"customfield_10200": ""}`,
+		"space": `{"customfield_10200": "   "}`,
+		"slice": `{"customfield_10200": []}`,
+	} {
+		p := filepath.Join(tmp, name+".json")
+		_ = os.WriteFile(p, []byte(payload), 0o600)
+		code, _, errOut = runCLI(t, cfgPath, tmp, "", nil,
+			"jira", "issue", "create", "--project", "PROJ", "--type", "Bug", "--summary", "S",
+			"--fields-json", p, "--json")
+		if code != output.ExitUsage || !strings.Contains(errOut, `"missing_required_fields"`) {
+			t.Fatalf("fields-json %s: code=%d err=%s", name, code, errOut)
+		}
+	}
+
+	// Transition required field set to empty fails.
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "transition", "PROJ-123", "Resolve Issue", "--field", "resolution=", "--json")
+	if code != output.ExitUsage || !strings.Contains(errOut, `"missing_required_fields"`) {
+		t.Fatalf("transition empty required field: code=%d err=%s", code, errOut)
+	}
+
+	// 0 and false count as present for required fields.
+	ws.createMetaJSON = `{
+		"startAt": 0, "maxResults": 50, "total": 3, "isLast": true,
+		"values": [
+			{"fieldId":"summary","name":"Summary","required":true,"schema":{"type":"string"},"operations":["set"]},
+			{"fieldId":"customfield_10800","name":"Points","required":true,"schema":{"type":"number"},"operations":["set"]},
+			{"fieldId":"customfield_10801","name":"Flag","required":true,"schema":{"type":"boolean"},"operations":["set"]}
+		]
+	}`
+	zeroFalse := filepath.Join(tmp, "zf.json")
+	_ = os.WriteFile(zeroFalse, []byte(`{"customfield_10800":0,"customfield_10801":false}`), 0o600)
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "create", "--project", "PROJ", "--type", "Bug", "--summary", "S",
+		"--fields-json", zeroFalse)
+	if code != output.ExitPreview {
+		t.Fatalf("0/false required fields should pass, got code=%d err=%s", code, errOut)
+	}
+
+	// Unit-test isEmptyFieldValue directly across nil, strings, slices, maps, 0, false.
+	for _, emptyVal := range []any{nil, "", "   ", []any{}, []string{}, []map[string]string{}, [0]int{}, map[string]any{}} {
+		if !isEmptyFieldValue(emptyVal) {
+			t.Fatalf("isEmptyFieldValue(%#v) = false, want true", emptyVal)
+		}
+	}
+	for _, nonEmptyVal := range []any{0, 0.0, false, "ok", []string{"a"}, [1]int{0}, map[string]any{"k": "v"}} {
+		if isEmptyFieldValue(nonEmptyVal) {
+			t.Fatalf("isEmptyFieldValue(%#v) = true, want false", nonEmptyVal)
+		}
+	}
+}
+
+func TestJiraTransitionDefaultsMatchingAndOffScreenResolution(t *testing.T) {
+	ws := newWriteTestServer(t)
+	defer ws.srv.Close()
+	cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+
+	// 1. Off-screen --resolution rejected with field_not_on_screen.
+	code, _, errOut := runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "transition", "PROJ-123", "Start Progress", "--resolution", "Fixed", "--json")
+	if code != output.ExitUsage || !strings.Contains(errOut, `"field_not_on_screen"`) {
+		t.Fatalf("off-screen --resolution: code=%d err=%s", code, errOut)
+	}
+
+	// 2. Required transition field with hasDefaultValue: true is skipped in missing check.
+	ws.transitionsJSON = `{
+		"transitions": [{
+			"id":"31","name":"Resolve Issue","to":{"id":"5","name":"Resolved"},
+			"fields": {
+				"resolution": {"required":true,"hasDefaultValue":true,"name":"Resolution","schema":{"type":"resolution"}}
+			}
+		}]
+	}`
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "transition", "PROJ-123", "Resolve Issue")
+	if code != output.ExitPreview {
+		t.Fatalf("required transition field with default should succeed preview, got code=%d err=%s", code, errOut)
+	}
+
+	// 3. matchTransition prioritizes transition name over target status: "Done" matches "Done -> Done" even when "Won't Do -> Done" exists.
+	ws.transitionsJSON = `{
+		"transitions": [
+			{"id":"21","name":"Done","to":{"id":"6","name":"Done"},"fields":{}},
+			{"id":"22","name":"Won't Do","to":{"id":"6","name":"Done"},"fields":{}}
+		]
+	}`
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "transition", "PROJ-123", "Done")
+	if code != output.ExitPreview || !strings.Contains(out, "Transition: Done (id 21)") {
+		t.Fatalf("expected name match Done (id 21), got code=%d out=%s err=%s", code, out, errOut)
+	}
+
+	// 4. Duplicate transition names still return ambiguous_transition.
+	ws.transitionsJSON = `{
+		"transitions": [
+			{"id":"21","name":"Close","to":{"id":"6","name":"Done"},"fields":{}},
+			{"id":"22","name":"Close","to":{"id":"7","name":"Rejected"},"fields":{}}
+		]
+	}`
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "transition", "PROJ-123", "Close", "--json")
+	if code != output.ExitUsage || !strings.Contains(errOut, `"ambiguous_transition"`) {
+		t.Fatalf("duplicate transition names: code=%d err=%s", code, errOut)
+	}
+}
+
+func TestJiraWriteFileSizeLimitAndConflictingStdin(t *testing.T) {
+	ws := newWriteTestServer(t)
+	defer ws.srv.Close()
+	cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+
+	// 1. File just over maxTextInputBytes -> ExitUsage input_too_large.
+	hugePath := filepath.Join(tmp, "huge.txt")
+	f, err := os.Create(hugePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(maxTextInputBytes + 1); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	code, _, errOut := runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "comment", "add", "PROJ-123", "--body-file", hugePath, "--json")
+	if code != output.ExitUsage || !strings.Contains(errOut, `"input_too_large"`) {
+		t.Fatalf("oversized file: code=%d err=%s", code, errOut)
+	}
+
+	// 2. Multiple '-' stdin inputs rejected with conflicting_stdin in create, update, transition.
+	for _, args := range [][]string{
+		{"jira", "issue", "create", "--project", "PROJ", "--type", "Bug", "--summary", "S", "--description-file", "-", "--fields-json", "-", "--json"},
+		{"jira", "issue", "update", "PROJ-123", "--description-file", "-", "--fields-json", "-", "--json"},
+		{"jira", "issue", "transition", "PROJ-123", "Start Progress", "--comment-file", "-", "--fields-json", "-", "--json"},
+	} {
+		code, _, errOut = runCLI(t, cfgPath, tmp, "{}", nil, args...)
+		if code != output.ExitUsage || !strings.Contains(errOut, `"conflicting_stdin"`) {
+			t.Fatalf("%v: code=%d err=%s, want ExitUsage conflicting_stdin", args, code, errOut)
+		}
+	}
+}
+
+func TestJiraAttachmentUploadValidationTrimAndJournalDetails(t *testing.T) {
+	ws := newWriteTestServer(t)
+	defer ws.srv.Close()
+	cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+	stateDir := filepath.Join(tmp, "state")
+	env := map[string]string{"XDG_STATE_HOME": stateDir}
+
+	regularFile := filepath.Join(tmp, "a.txt")
+	if err := os.WriteFile(regularFile, []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Reject invalid --name values before any request.
+	ws.allReqs = nil
+	for _, badName := range []string{"../shot.png", "dir/shot.png", `dir\shot.png`, ".", "..", "bad\x00name"} {
+		code, _, errOut := runCLI(t, cfgPath, tmp, "", env,
+			"jira", "attachment", "upload", "PROJ-123", regularFile, "--name", badName, "--profile", "personal", "--json")
+		if code != output.ExitUsage || !strings.Contains(errOut, `"invalid_name_flag"`) {
+			t.Fatalf("--name %q: code=%d err=%s, want ExitUsage invalid_name_flag", badName, code, errOut)
+		}
+	}
+	if len(ws.allReqs) != 0 {
+		t.Fatalf("invalid --name sent HTTP requests: %+v", ws.allReqs)
+	}
+
+	// 2. Reject FIFO with not_regular_file (skip on Windows).
+	if runtime.GOOS != "windows" {
+		fifoPath := filepath.Join(tmp, "pipe.fifo")
+		if out, err := exec.Command("mkfifo", fifoPath).CombinedOutput(); err != nil {
+			t.Fatalf("mkfifo: %v (%s)", err, out)
+		}
+		ws.allReqs = nil
+		code, _, errOut := runCLI(t, cfgPath, tmp, "", env,
+			"jira", "attachment", "upload", "PROJ-123", fifoPath, "--profile", "personal", "--json")
+		if code != output.ExitUsage || !strings.Contains(errOut, `"not_regular_file"`) {
+			t.Fatalf("FIFO upload: code=%d err=%s, want ExitUsage not_regular_file", code, errOut)
+		}
+		if len(ws.allReqs) != 0 {
+			t.Fatalf("FIFO upload sent HTTP requests: %+v", ws.allReqs)
+		}
+	}
+
+	// 3. File with trailing space in filename reconciles cleanly (exit 0) and records details.files in journal.
+	trailFile := filepath.Join(tmp, "trail.txt ")
+	if err := os.WriteFile(trailFile, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws.uploadRespJSON = `[{"id":"10650","filename":"trail.txt","size":5,"mimeType":"text/plain"}]`
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", env,
+		"jira", "attachment", "upload", "PROJ-123", trailFile, "--yes")
+	if code != 0 {
+		t.Fatalf("trailing space upload exit=%d out=%s err=%s", code, out, errOut)
+	}
+
+	journalPath := filepath.Join(stateDir, "atlctl", "journal.jsonl")
+	rawJournal, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatalf("read journal: %v", err)
+	}
+	var entry struct {
+		Details map[string]any `json:"details"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(rawJournal))), &entry); err != nil {
+		t.Fatalf("unmarshal journal: %v\n%s", err, rawJournal)
+	}
+	files, ok := entry.Details["files"].([]any)
+	if !ok || len(files) != 1 {
+		t.Fatalf("expected details.files with 1 entry, got %#v", entry.Details)
+	}
+	f0 := files[0].(map[string]any)
+	if f0["id"] != "10650" || f0["filename"] != "trail.txt" || f0["status"] != "uploaded" {
+		t.Fatalf("unexpected journal file entry: %#v", f0)
+	}
+}
+
+func TestJiraWritePreviewsIncludeIssueSummariesAndValidateLinkTargets(t *testing.T) {
+	ws := newWriteTestServer(t)
+	defer ws.srv.Close()
+	cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+	uploadFile := filepath.Join(tmp, "a.txt")
+	_ = os.WriteFile(uploadFile, []byte("a"), 0o600)
+
+	// comment edit preview includes summary in text and JSON.
+	code, out, _ := runCLI(t, cfgPath, tmp, "", nil, "jira", "comment", "edit", "PROJ-123", "20001", "--body", "x")
+	if code != output.ExitPreview || !strings.Contains(out, "PROJ-123 (Upload fails)") {
+		t.Fatalf("comment edit preview missing summary:\n%s", out)
+	}
+	code, out, _ = runCLI(t, cfgPath, tmp, "", nil, "jira", "comment", "edit", "PROJ-123", "20001", "--body", "x", "--json")
+	if code != output.ExitPreview || !strings.Contains(out, `"summary":"Upload fails"`) {
+		t.Fatalf("comment edit json target missing summary:\n%s", out)
+	}
+
+	// comment delete preview includes summary in text and JSON.
+	code, out, _ = runCLI(t, cfgPath, tmp, "", nil, "jira", "comment", "delete", "PROJ-123", "20001")
+	if code != output.ExitPreview || !strings.Contains(out, "PROJ-123 (Upload fails)") {
+		t.Fatalf("comment delete preview missing summary:\n%s", out)
+	}
+	code, out, _ = runCLI(t, cfgPath, tmp, "", nil, "jira", "comment", "delete", "PROJ-123", "20001", "--json")
+	if code != output.ExitPreview || !strings.Contains(out, `"summary":"Upload fails"`) {
+		t.Fatalf("comment delete json target missing summary:\n%s", out)
+	}
+
+	// attachment upload preview includes summary in text and JSON.
+	code, out, _ = runCLI(t, cfgPath, tmp, "", nil, "jira", "attachment", "upload", "PROJ-123", uploadFile)
+	if code != output.ExitPreview || !strings.Contains(out, "PROJ-123 (Upload fails)") {
+		t.Fatalf("attachment upload preview missing summary:\n%s", out)
+	}
+	code, out, _ = runCLI(t, cfgPath, tmp, "", nil, "jira", "attachment", "upload", "PROJ-123", uploadFile, "--json")
+	if code != output.ExitPreview || !strings.Contains(out, `"summary":"Upload fails"`) {
+		t.Fatalf("attachment upload json target missing summary:\n%s", out)
+	}
+
+	// link create preview includes both summaries in text and JSON.
+	code, out, _ = runCLI(t, cfgPath, tmp, "", nil, "jira", "link", "create", "PROJ-123", "blocks", "PROJ-124")
+	if code != output.ExitPreview || !strings.Contains(out, "Upload fails") || !strings.Contains(out, "Follow-up task") {
+		t.Fatalf("link create preview missing summaries:\n%s", out)
+	}
+	code, out, _ = runCLI(t, cfgPath, tmp, "", nil, "jira", "link", "create", "PROJ-123", "blocks", "PROJ-124", "--json")
+	if code != output.ExitPreview || !strings.Contains(out, `"from_summary":"Upload fails"`) || !strings.Contains(out, `"to_summary":"Follow-up task"`) {
+		t.Fatalf("link create json target missing summaries:\n%s", out)
+	}
+
+	// Non-existent TO key fails with ExitNotFound before any mutation.
+	ws.mutations = nil
+	code, _, errOut := runCLI(t, cfgPath, tmp, "", nil, "jira", "link", "create", "PROJ-123", "blocks", "PROJ-9999", "--yes")
+	if code != output.ExitNotFound {
+		t.Fatalf("non-existent TO key exit=%d, want %d (err=%s)", code, output.ExitNotFound, errOut)
+	}
+	if len(ws.mutations) != 0 {
+		t.Fatalf("non-existent TO key must not send mutation, got %+v", ws.mutations)
+	}
+}
+
+func TestFindAttachmentMentionsAliasedLink(t *testing.T) {
+	issue := &jira.Issue{
+		Description: "Download [the screenshot|^screen.png] here.",
+		Comments: jira.CommentsPage{
+			Items: []jira.Comment{
+				{ID: "20002", Body: "See [alias|^screen.png] in comment."},
+			},
+		},
+	}
+	places := findAttachmentMentions(issue, "screen.png")
+	want := []string{"description", "comment 20002"}
+	if !reflect.DeepEqual(places, want) {
+		t.Fatalf("findAttachmentMentions = %v, want %v", places, want)
+	}
+}
+
+func TestJiraWriteRejectsWhitespacePositionalArgs(t *testing.T) {
+	ws := newWriteTestServer(t)
+	defer ws.srv.Close()
+	cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+
+	for _, args := range [][]string{
+		{"jira", "comment", "edit", "PROJ-123", " ", "--body", "hi", "--profile", "personal"},
+		{"jira", "comment", "delete", "PROJ-123", " ", "--profile", "personal"},
+		{"jira", "attachment", "delete", "PROJ-123", " ", "--profile", "personal"},
+	} {
+		ws.allReqs = nil
+		code, _, errOut := runCLI(t, cfgPath, tmp, "", nil, args...)
+		if code != output.ExitUsage {
+			t.Fatalf("%v: exit=%d, want %d (err=%q)", args, code, output.ExitUsage, errOut)
+		}
+		if len(ws.allReqs) != 0 {
+			t.Fatalf("%v: expected 0 HTTP requests, got %+v", args, ws.allReqs)
+		}
 	}
 }

@@ -239,3 +239,29 @@ func TestJiraFieldSearchOptionsLinkTypesComponentsUsers(t *testing.T) {
 		t.Fatalf("user search with both --project and --issue exit %d, want %d", code, output.ExitUsage)
 	}
 }
+
+func TestJiraRead2RejectsWhitespacePositionalArgs(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	cfgPath := writeTestConfig(t, srv.URL, false, "tok")
+	cwd := t.TempDir()
+
+	for _, args := range [][]string{
+		{"jira", "project", "meta", " ", "--profile", "personal"},
+		{"jira", "project", "components", " ", "--profile", "personal"},
+		{"jira", "comment", "get", "PROJ-1", " ", "--profile", "personal"},
+	} {
+		code, _, errOut := runCLI(t, cfgPath, cwd, "", nil, args...)
+		if code != output.ExitUsage {
+			t.Fatalf("%v: exit=%d, want %d (err=%q)", args, code, output.ExitUsage, errOut)
+		}
+	}
+	if hits != 0 {
+		t.Fatalf("expected 0 HTTP requests for whitespace positional args, got %d", hits)
+	}
+}

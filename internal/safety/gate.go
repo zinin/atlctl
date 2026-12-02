@@ -141,28 +141,38 @@ func ExecuteWrite(req WriteRequest) error {
 	res, details, renderResult, execErr := req.Execute()
 
 	journalOK := false
-	if req.Journal != nil && req.Journal.Path != "" {
-		entry := JournalEntry{
-			AtlctlVersion: version.Current().Version,
-			Profile:       req.Profile,
-			Instance:      req.InstanceURL,
-			Command:       req.Command,
-			Target:        req.Target,
-			Result:        "ok",
-			ExitCode:      output.ExitOK,
-			Details:       details,
-			CWD:           req.CWD,
-		}
-		if execErr != nil {
-			entry.Result = "error"
-			entry.ExitCode = output.ExitCodeOf(execErr)
-		}
-		if jerr := req.Journal.Append(entry); jerr != nil {
+	if req.Journal != nil {
+		if req.Journal.PathErr != nil || req.Journal.Path == "" {
 			if req.Writer != nil && req.Writer.Err != nil {
-				_, _ = fmt.Fprintf(req.Writer.Err, "warning: failed to write journal: %v\n", jerr)
+				msg := "journal path is not set"
+				if req.Journal.PathErr != nil {
+					msg = req.Journal.PathErr.Error()
+				}
+				_, _ = fmt.Fprintf(req.Writer.Err, "warning: failed to write journal: %s\n", msg)
 			}
 		} else {
-			journalOK = true
+			entry := JournalEntry{
+				AtlctlVersion: version.Current().Version,
+				Profile:       req.Profile,
+				Instance:      req.InstanceURL,
+				Command:       req.Command,
+				Target:        req.Target,
+				Result:        "ok",
+				ExitCode:      output.ExitOK,
+				Details:       details,
+				CWD:           req.CWD,
+			}
+			if execErr != nil {
+				entry.Result = "error"
+				entry.ExitCode = output.ExitCodeOf(execErr)
+			}
+			if jerr := req.Journal.Append(entry); jerr != nil {
+				if req.Writer != nil && req.Writer.Err != nil {
+					_, _ = fmt.Fprintf(req.Writer.Err, "warning: failed to write journal: %v\n", jerr)
+				}
+			} else {
+				journalOK = true
+			}
 		}
 	}
 

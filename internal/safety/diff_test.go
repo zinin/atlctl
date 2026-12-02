@@ -50,3 +50,112 @@ func TestUnifiedDiffAndTruncationAt400Lines(t *testing.T) {
 		t.Fatalf("expected '+250 -250 lines' summary in truncated diff, got tail: %q", lines[len(lines)-1])
 	}
 }
+
+func TestUnifiedDiffExactOutput(t *testing.T) {
+	t.Run("middle change with 3 lines of context", func(t *testing.T) {
+		oldText := "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\n"
+		newText := "l1\nl2\nl3\nl4\nFIVE\nl6\nl7\nl8\nl9\n"
+		got, add, rem, trunc := UnifiedDiff("old", "new", oldText, newText, 400)
+		want := "--- old\n" +
+			"+++ new\n" +
+			"@@ -2,7 +2,7 @@\n" +
+			" l2\n" +
+			" l3\n" +
+			" l4\n" +
+			"-l5\n" +
+			"+FIVE\n" +
+			" l6\n" +
+			" l7\n" +
+			" l8\n"
+		if add != 1 || rem != 1 || trunc || got != want {
+			t.Fatalf("got (add=%d rem=%d trunc=%v):\n%s\nwant:\n%s", add, rem, trunc, got, want)
+		}
+	})
+
+	t.Run("pure insertion into empty old text", func(t *testing.T) {
+		got, add, rem, trunc := UnifiedDiff("old", "new", "", "alpha\nbeta\ngamma\n", 400)
+		want := "--- old\n" +
+			"+++ new\n" +
+			"@@ -0,0 +1,3 @@\n" +
+			"+alpha\n" +
+			"+beta\n" +
+			"+gamma\n"
+		if add != 3 || rem != 0 || trunc || got != want {
+			t.Fatalf("got (add=%d rem=%d trunc=%v):\n%s\nwant:\n%s", add, rem, trunc, got, want)
+		}
+	})
+
+	t.Run("pure deletion to empty new text", func(t *testing.T) {
+		got, add, rem, trunc := UnifiedDiff("old", "new", "alpha\nbeta\n", "", 400)
+		want := "--- old\n" +
+			"+++ new\n" +
+			"@@ -1,2 +0,0 @@\n" +
+			"-alpha\n" +
+			"-beta\n"
+		if add != 0 || rem != 2 || trunc || got != want {
+			t.Fatalf("got (add=%d rem=%d trunc=%v):\n%s\nwant:\n%s", add, rem, trunc, got, want)
+		}
+	})
+
+	t.Run("two nearby changes merge into one hunk", func(t *testing.T) {
+		oldText := "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n"
+		newText := "1\nTWO\n3\n4\n5\n6\n7\nEIGHT\n9\n10\n"
+		got, add, rem, trunc := UnifiedDiff("old", "new", oldText, newText, 400)
+		want := "--- old\n" +
+			"+++ new\n" +
+			"@@ -1,10 +1,10 @@\n" +
+			" 1\n" +
+			"-2\n" +
+			"+TWO\n" +
+			" 3\n" +
+			" 4\n" +
+			" 5\n" +
+			" 6\n" +
+			" 7\n" +
+			"-8\n" +
+			"+EIGHT\n" +
+			" 9\n" +
+			" 10\n"
+		if add != 2 || rem != 2 || trunc || got != want {
+			t.Fatalf("got (add=%d rem=%d trunc=%v):\n%s\nwant:\n%s", add, rem, trunc, got, want)
+		}
+	})
+
+	t.Run("two distant changes stay in two hunks", func(t *testing.T) {
+		oldText := "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n"
+		newText := "1\nTWO\n3\n4\n5\n6\n7\n8\n9\n10\nELEVEN\n12\n"
+		got, add, rem, trunc := UnifiedDiff("old", "new", oldText, newText, 400)
+		want := "--- old\n" +
+			"+++ new\n" +
+			"@@ -1,5 +1,5 @@\n" +
+			" 1\n" +
+			"-2\n" +
+			"+TWO\n" +
+			" 3\n" +
+			" 4\n" +
+			" 5\n" +
+			"@@ -8,5 +8,5 @@\n" +
+			" 8\n" +
+			" 9\n" +
+			" 10\n" +
+			"-11\n" +
+			"+ELEVEN\n" +
+			" 12\n"
+		if add != 2 || rem != 2 || trunc || got != want {
+			t.Fatalf("got (add=%d rem=%d trunc=%v):\n%s\nwant:\n%s", add, rem, trunc, got, want)
+		}
+	})
+
+	t.Run("truncation summary line exact output", func(t *testing.T) {
+		got, add, rem, trunc := UnifiedDiff("old", "new", "a\nb\nc\n", "A\nB\nC\n", 5)
+		want := "--- old\n" +
+			"+++ new\n" +
+			"@@ -1,3 +1,3 @@\n" +
+			"-a\n" +
+			"-b\n" +
+			"... (truncated; +3 -3 lines)\n"
+		if add != 3 || rem != 3 || !trunc || got != want {
+			t.Fatalf("got (add=%d rem=%d trunc=%v):\n%s\nwant:\n%s", add, rem, trunc, got, want)
+		}
+	})
+}

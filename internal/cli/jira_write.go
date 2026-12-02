@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -27,8 +28,8 @@ const maxTextInputBytes = 20 * 1024 * 1024
 var safeJiraFilenameRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 func (a *app) journal() *safety.Journal {
-	p, _ := config.DefaultJournalPath(a.rt.LookupEnv)
-	return &safety.Journal{Path: p}
+	p, err := config.DefaultJournalPath(a.rt.LookupEnv)
+	return &safety.Journal{Path: p, PathErr: err}
 }
 
 func (a *app) resolveJiraPair(ctx context.Context, rawFrom, rawTo string) (profile.Resolved, *jira.Client, profile.JiraTarget, profile.JiraTarget, error) {
@@ -104,11 +105,16 @@ func readTextInput(inline string, inlineSet bool, filePath string, required bool
 		}
 		return strings.ReplaceAll(string(b), "\r\n", "\n"), true, nil
 	}
-	b, err := os.ReadFile(filePath)
+	f, err := os.Open(filePath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", false, output.WrapError(output.ExitUsage, "file_not_found", fmt.Sprintf("file not found: %s", filePath), "", err)
 		}
+		return "", false, output.WrapError(output.ExitError, "file_read_error", fmt.Sprintf("read %s: %v", filePath, err), "", err)
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, maxTextInputBytes+1))
+	if err != nil {
 		return "", false, output.WrapError(output.ExitError, "file_read_error", fmt.Sprintf("read %s: %v", filePath, err), "", err)
 	}
 	if len(b) > maxTextInputBytes {
@@ -116,6 +122,21 @@ func readTextInput(inline string, inlineSet bool, filePath string, required bool
 			fmt.Sprintf("%s exceeds %d byte limit", filePath, maxTextInputBytes), "")
 	}
 	return strings.ReplaceAll(string(b), "\r\n", "\n"), true, nil
+}
+
+func isEmptyFieldValue(v any) bool {
+	if v == nil {
+		return true
+	}
+	if s, ok := v.(string); ok {
+		return strings.TrimSpace(s) == ""
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Slice, reflect.Array, reflect.Map:
+		return rv.Len() == 0
+	}
+	return false
 }
 
 func readFieldsJSON(path string, in io.Reader) (map[string]any, error) {
@@ -251,7 +272,10 @@ func newJiraCommentAddCmd(a *app) *cobra.Command {
 			}
 			previewBody.WriteString(formatQuotedBody("Body (Jira wiki markup)", body))
 
-			changes := map[string]any{"body_lines": len(strings.Split(strings.TrimSuffix(body, "\n"), "\n"))}
+			changes := map[string]any{
+				"body":       body,
+				"body_lines": len(strings.Split(strings.TrimSuffix(body, "\n"), "\n")),
+			}
 			if vis != nil {
 				changes["visibility"] = fmt.Sprintf("%s:%s", vis.Type, vis.Value)
 			}
@@ -315,6 +339,10 @@ func newJiraCommentEditCmd(a *app) *cobra.Command {
 		Example: "  atlctl jira comment edit PROJ-123 20001 --body-file updated.wiki\n  atlctl jira comment edit PROJ-123 20001 --body 'Updated note.' --yes",
 		Args:    cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			commentID := strings.TrimSpace(args[1])
+			if commentID == "" {
+				return output.NewError(output.ExitUsage, "invalid_comment_id", "comment ID must not be empty", "")
+			}
 			newBody, _, err := readTextInput(bodyFlag, cmd.Flags().Changed("body"), bodyFileFlag, true, "body", a.rt.In)
 			if err != nil {
 				return err
@@ -326,7 +354,10 @@ func newJiraCommentEditCmd(a *app) *cobra.Command {
 			if err := safety.CheckReadOnly(res.Instance, res.InstanceURL); err != nil {
 				return err
 			}
-			commentID := args[1]
+			issue, err := jc.GetIssue(cmd.Context(), target.Key, jira.GetIssueOptions{CommentLimit: 0})
+			if err != nil {
+				return err
+			}
 			existing, err := jc.GetComment(cmd.Context(), target.Key, commentID, false)
 			if err != nil {
 				return err
@@ -336,7 +367,18 @@ func newJiraCommentEditCmd(a *app) *cobra.Command {
 				diffText = "(no text changes)\n"
 			}
 			warnings := safety.CheckJiraWikiWarnings(newBody)
-			op := fmt.Sprintf("edit comment %s on %s", commentID, target.Key)
+			op := fmt.Sprintf("edit comment %s on %s (%s)", commentID, target.Key, issue.Summary)
+
+			var previewBody strings.Builder
+			if existing.Visibility != nil {
+				fmt.Fprintf(&previewBody, "Visibility: %s:%s (kept)\n", existing.Visibility.Type, existing.Visibility.Value)
+			}
+			previewBody.WriteString(diffText)
+
+			changes := map[string]any{"added_lines": added, "removed_lines": removed, "diff": diffText}
+			if existing.Visibility != nil {
+				changes["visibility"] = fmt.Sprintf("%s:%s", existing.Visibility.Type, existing.Visibility.Value)
+			}
 
 			return safety.ExecuteWrite(safety.WriteRequest{
 				Profile:     res.ProfileName,
@@ -347,15 +389,15 @@ func newJiraCommentEditCmd(a *app) *cobra.Command {
 				Yes:         a.flags.Yes,
 				Preview: output.PreviewData{
 					Operation: op,
-					Target:    map[string]any{"issue": target.Key, "comment_id": commentID},
-					Changes:   map[string]any{"added_lines": added, "removed_lines": removed, "diff": diffText},
+					Target:    map[string]any{"issue": target.Key, "summary": issue.Summary, "comment_id": commentID},
+					Changes:   changes,
 					Warnings:  warnings,
 				},
 				RenderPreview: func() string {
-					return output.RenderPreviewText(res.ProfileName, config.DisplayHost(res.InstanceURL), op, diffText, warnings)
+					return output.RenderPreviewText(res.ProfileName, config.DisplayHost(res.InstanceURL), op, previewBody.String(), warnings)
 				},
 				Execute: func() (any, map[string]any, func() string, error) {
-					cm, err := jc.EditComment(cmd.Context(), target.Key, commentID, newBody)
+					cm, err := jc.EditComment(cmd.Context(), target.Key, commentID, newBody, existing.Visibility)
 					if err != nil {
 						return nil, nil, nil, err
 					}
@@ -392,6 +434,10 @@ func newJiraCommentDeleteCmd(a *app) *cobra.Command {
 		Example: "  atlctl jira comment delete PROJ-123 20001\n  atlctl jira comment delete PROJ-123 20001 --yes",
 		Args:    cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			commentID := strings.TrimSpace(args[1])
+			if commentID == "" {
+				return output.NewError(output.ExitUsage, "invalid_comment_id", "comment ID must not be empty", "")
+			}
 			res, jc, target, err := a.resolveJira(cmd.Context(), args[0], "")
 			if err != nil {
 				return err
@@ -399,7 +445,10 @@ func newJiraCommentDeleteCmd(a *app) *cobra.Command {
 			if err := safety.CheckReadOnly(res.Instance, res.InstanceURL); err != nil {
 				return err
 			}
-			commentID := args[1]
+			issue, err := jc.GetIssue(cmd.Context(), target.Key, jira.GetIssueOptions{CommentLimit: 0})
+			if err != nil {
+				return err
+			}
 			existing, err := jc.GetComment(cmd.Context(), target.Key, commentID, false)
 			if err != nil {
 				return err
@@ -417,7 +466,7 @@ func newJiraCommentDeleteCmd(a *app) *cobra.Command {
 				return err
 			}
 
-			op := fmt.Sprintf("delete comment %s on %s", commentID, target.Key)
+			op := fmt.Sprintf("delete comment %s on %s (%s)", commentID, target.Key, issue.Summary)
 			var previewBody strings.Builder
 			fmt.Fprintf(&previewBody, "ID: %s | Author: %s | Created: %s\n",
 				existing.ID, formatJiraUser(existing.Author), output.FormatTime(existing.Created))
@@ -432,7 +481,8 @@ func newJiraCommentDeleteCmd(a *app) *cobra.Command {
 				Yes:         a.flags.Yes,
 				Preview: output.PreviewData{
 					Operation: op,
-					Target:    map[string]any{"issue": target.Key, "comment_id": commentID, "author": authorUser, "created": existing.Created},
+					Target:    map[string]any{"issue": target.Key, "summary": issue.Summary, "comment_id": commentID, "author": authorUser, "created": existing.Created},
+					Changes:   map[string]any{"body": existing.Body},
 					Warnings:  []string{},
 				},
 				RenderPreview: func() string {
@@ -476,6 +526,10 @@ func newJiraIssueCreateCmd(a *app) *cobra.Command {
 				return output.NewError(output.ExitUsage, "missing_required_flags",
 					"--project, --type, and --summary are required", "")
 			}
+			if descFileFlag == "-" && fieldsJSONFlag == "-" {
+				return output.NewError(output.ExitUsage, "conflicting_stdin",
+					"only one input can be read from stdin ('-')", "")
+			}
 			desc, hasDesc, err := readTextInput(descFlag, cmd.Flags().Changed("description"), descFileFlag, false, "description", a.rt.In)
 			if err != nil {
 				return err
@@ -484,9 +538,23 @@ func newJiraIssueCreateCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if _, hasProj := extraJSON["project"]; hasProj {
+				return output.NewError(output.ExitUsage, "conflicting_fields",
+					"project and issue type are set only by --project and --type", "")
+			}
+			if _, hasType := extraJSON["issuetype"]; hasType {
+				return output.NewError(output.ExitUsage, "conflicting_fields",
+					"project and issue type are set only by --project and --type", "")
+			}
 			assigns, err := parseFieldAssignments(fieldFlags)
 			if err != nil {
 				return err
+			}
+			for _, fa := range assigns {
+				if strings.EqualFold(fa.key, "project") || strings.EqualFold(fa.key, "issuetype") {
+					return output.NewError(output.ExitUsage, "conflicting_fields",
+						"project and issue type are set only by --project and --type", "")
+				}
 			}
 
 			res, jc, _, err := a.resolveJira(cmd.Context(), "", projectKey)
@@ -504,6 +572,10 @@ func newJiraIssueCreateCmd(a *app) *cobra.Command {
 			metaFields, err := jc.CreateMetaFields(cmd.Context(), projectKey, it.ID)
 			if err != nil {
 				return err
+			}
+			metaByID := make(map[string]jira.FieldMeta, len(metaFields))
+			for _, fm := range metaFields {
+				metaByID[fm.ID] = fm
 			}
 
 			fields := map[string]any{
@@ -528,25 +600,41 @@ func newJiraIssueCreateCmd(a *app) *cobra.Command {
 				fields["labels"] = splitCSV(labelsFlag)
 			}
 			if strings.TrimSpace(componentsFlag) != "" {
-				comps := splitCSV(componentsFlag)
-				arr := make([]map[string]string, 0, len(comps))
-				for _, c := range comps {
-					arr = append(arr, map[string]string{"name": c})
+				if fm, ok := metaByID["components"]; ok {
+					val, err := jira.CoerceFieldValue(fm, componentsFlag)
+					if err != nil {
+						return err
+					}
+					fields["components"] = val
+				} else {
+					comps := splitCSV(componentsFlag)
+					arr := make([]map[string]string, 0, len(comps))
+					for _, c := range comps {
+						arr = append(arr, map[string]string{"name": c})
+					}
+					fields["components"] = arr
 				}
-				fields["components"] = arr
 			}
 			if strings.TrimSpace(priorityFlag) != "" {
-				fields["priority"] = map[string]string{"name": strings.TrimSpace(priorityFlag)}
+				if fm, ok := metaByID["priority"]; ok {
+					val, err := jira.CoerceFieldValue(fm, priorityFlag)
+					if err != nil {
+						return err
+					}
+					fields["priority"] = val
+				} else {
+					fields["priority"] = map[string]string{"name": strings.TrimSpace(priorityFlag)}
+				}
 			}
 
-			metaByID := make(map[string]jira.FieldMeta, len(metaFields))
-			for _, fm := range metaFields {
-				metaByID[fm.ID] = fm
-			}
 			for _, fa := range assigns {
 				fm, err := jira.MatchFieldMeta(metaFields, fa.key)
 				if err != nil {
 					return err
+				}
+				if fm.ID == "project" || fm.ID == "issuetype" {
+					return output.NewError(output.ExitUsage, "conflicting_fields",
+						"project and issue type are set only by --project and --type", "")
 				}
 				val, err := jira.CoerceFieldValue(*fm, fa.val)
 				if err != nil {
@@ -564,7 +652,7 @@ func newJiraIssueCreateCmd(a *app) *cobra.Command {
 				if !fm.Required || fm.HasDefaultValue {
 					continue
 				}
-				if _, ok := fields[fm.ID]; !ok {
+				if val, ok := fields[fm.ID]; !ok || isEmptyFieldValue(val) {
 					missing = append(missing, fmt.Sprintf("%s (%s)", fm.Name, fm.ID))
 				}
 			}
@@ -575,14 +663,14 @@ func newJiraIssueCreateCmd(a *app) *cobra.Command {
 			}
 
 			var warnings []string
-			if hasDesc {
-				warnings = safety.CheckJiraWikiWarnings(desc)
+			if descStr, ok := fields["description"].(string); ok {
+				warnings = safety.CheckJiraWikiWarnings(descStr)
 			}
 
 			op := fmt.Sprintf("create %s in %s", it.Name, projectKey)
 			var previewBody strings.Builder
 			fmt.Fprintf(&previewBody, "Project: %s | Type: %s\n", projectKey, it.Name)
-			fmt.Fprintf(&previewBody, "Summary: %s\n", summaryFlag)
+			fmt.Fprintf(&previewBody, "Summary: %s\n", formatPreviewValue(fields["summary"]))
 			fieldKeys := make([]string, 0, len(fields))
 			for k := range fields {
 				if k == "project" || k == "issuetype" || k == "summary" || k == "description" {
@@ -598,8 +686,12 @@ func newJiraIssueCreateCmd(a *app) *cobra.Command {
 				}
 				fmt.Fprintf(&previewBody, "  %s: %s\n", label, formatPreviewValue(fields[k]))
 			}
-			if hasDesc {
-				previewBody.WriteString(formatQuotedBody("Description (Jira wiki markup)", desc))
+			if descVal, ok := fields["description"]; ok {
+				if s, isStr := descVal.(string); isStr {
+					previewBody.WriteString(formatQuotedBody("Description (Jira wiki markup)", s))
+				} else {
+					fmt.Fprintf(&previewBody, "  Description (description): %s\n", formatPreviewValue(descVal))
+				}
 			}
 
 			return safety.ExecuteWrite(safety.WriteRequest{
@@ -648,7 +740,7 @@ func newJiraIssueCreateCmd(a *app) *cobra.Command {
 	cmd.Flags().StringVar(&descFlag, "description", "", "Issue description (Jira wiki markup)")
 	cmd.Flags().StringVar(&descFileFlag, "description-file", "", "Read issue description from FILE ('-' for stdin)")
 	cmd.Flags().StringArrayVar(&fieldFlags, "field", nil, "Additional field assignment NAME_OR_ID=VALUE (repeatable)")
-	cmd.Flags().StringVar(&fieldsJSONFlag, "fields-json", "", "JSON object file merged into fields ('-' for stdin)")
+	cmd.Flags().StringVar(&fieldsJSONFlag, "fields-json", "", "JSON object file merged into fields ('-' for stdin) (keys are field IDs)")
 	cmd.Flags().StringVar(&parentFlag, "parent", "", "Parent issue key or URL (for subtasks)")
 	cmd.Flags().StringVar(&assigneeFlag, "assignee", "", "Assignee username")
 	cmd.Flags().StringVar(&labelsFlag, "labels", "", "Comma-separated labels")
@@ -667,6 +759,20 @@ func currentIssueFieldDisplay(issue *jira.Issue, fm jira.FieldMeta) string {
 		return issue.Priority
 	case "assignee":
 		return formatJiraUser(issue.Assignee)
+	case "reporter":
+		return formatJiraUser(issue.Reporter)
+	case "resolution":
+		if issue.Resolution != nil {
+			return *issue.Resolution
+		}
+		return ""
+	case "issuetype":
+		return issue.Type
+	case "parent":
+		if issue.Parent != nil {
+			return issue.Parent.Key
+		}
+		return ""
 	case "labels":
 		return strings.Join(issue.Labels, ", ")
 	case "components":
@@ -689,9 +795,6 @@ func currentIssueFieldDisplay(issue *jira.Issue, fm jira.FieldMeta) string {
 		if v, ok := issue.CustomFields[fmt.Sprintf("%s (%s)", fm.Name, fm.ID)]; ok {
 			return v
 		}
-		if v, ok := issue.CustomFields[fm.ID]; ok {
-			return v
-		}
 		return ""
 	}
 }
@@ -708,6 +811,10 @@ func newJiraIssueUpdateCmd(a *app) *cobra.Command {
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			hasSummary := cmd.Flags().Changed("summary")
+			if descFileFlag == "-" && fieldsJSONFlag == "-" {
+				return output.NewError(output.ExitUsage, "conflicting_stdin",
+					"only one input can be read from stdin ('-')", "")
+			}
 			desc, hasDesc, err := readTextInput(descFlag, cmd.Flags().Changed("description"), descFileFlag, false, "description", a.rt.In)
 			if err != nil {
 				return err
@@ -720,7 +827,23 @@ func newJiraIssueUpdateCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !hasSummary && !hasDesc && len(assigns) == 0 && len(addLabels) == 0 && len(removeLabels) == 0 && len(extraJSON) == 0 {
+			cleanAddLabels := make([]string, 0, len(addLabels))
+			for _, l := range addLabels {
+				trimmed := strings.TrimSpace(l)
+				if trimmed == "" {
+					return output.NewError(output.ExitUsage, "invalid_label", "label must not be empty", "")
+				}
+				cleanAddLabels = append(cleanAddLabels, trimmed)
+			}
+			cleanRemoveLabels := make([]string, 0, len(removeLabels))
+			for _, l := range removeLabels {
+				trimmed := strings.TrimSpace(l)
+				if trimmed == "" {
+					return output.NewError(output.ExitUsage, "invalid_label", "label must not be empty", "")
+				}
+				cleanRemoveLabels = append(cleanRemoveLabels, trimmed)
+			}
+			if !hasSummary && !hasDesc && len(assigns) == 0 && len(cleanAddLabels) == 0 && len(cleanRemoveLabels) == 0 && len(extraJSON) == 0 {
 				return output.NewError(output.ExitUsage, "no_changes",
 					"specify at least one field or label change to apply", "")
 			}
@@ -787,24 +910,22 @@ func newJiraIssueUpdateCmd(a *app) *cobra.Command {
 				}
 				fields[k] = v
 			}
-			if len(addLabels) > 0 || len(removeLabels) > 0 {
+			if len(cleanAddLabels) > 0 || len(cleanRemoveLabels) > 0 {
 				if err := requireEditable("labels", "labels"); err != nil {
 					return err
 				}
-				ops := make([]map[string]string, 0, len(addLabels)+len(removeLabels))
-				for _, l := range addLabels {
-					if trimmed := strings.TrimSpace(l); trimmed != "" {
-						ops = append(ops, map[string]string{"add": trimmed})
-					}
+				ops := make([]map[string]string, 0, len(cleanAddLabels)+len(cleanRemoveLabels))
+				for _, l := range cleanAddLabels {
+					ops = append(ops, map[string]string{"add": l})
 				}
-				for _, l := range removeLabels {
-					if trimmed := strings.TrimSpace(l); trimmed != "" {
-						ops = append(ops, map[string]string{"remove": trimmed})
-					}
+				for _, l := range cleanRemoveLabels {
+					ops = append(ops, map[string]string{"remove": l})
 				}
-				if len(ops) > 0 {
-					update["labels"] = ops
-				}
+				update["labels"] = ops
+			}
+			if _, hasLabelsField := fields["labels"]; hasLabelsField && len(update) > 0 {
+				return output.NewError(output.ExitUsage, "conflicting_label_changes",
+					"labels cannot be replaced (--field/--fields-json) and edited with --add-label/--remove-label in one update", "")
 			}
 
 			curIssue, err := jc.GetIssue(cmd.Context(), target.Key, jira.GetIssueOptions{CommentLimit: 0, AllFields: true})
@@ -813,8 +934,8 @@ func newJiraIssueUpdateCmd(a *app) *cobra.Command {
 			}
 
 			var warnings []string
-			if hasDesc {
-				warnings = safety.CheckJiraWikiWarnings(desc)
+			if descStr, ok := fields["description"].(string); ok {
+				warnings = safety.CheckJiraWikiWarnings(descStr)
 			}
 
 			op := fmt.Sprintf("update %s (%s)", target.Key, curIssue.Summary)
@@ -825,6 +946,7 @@ func newJiraIssueUpdateCmd(a *app) *cobra.Command {
 				fieldKeys = append(fieldKeys, k)
 			}
 			slices.Sort(fieldKeys)
+			before := make(map[string]any, len(fields))
 			for _, k := range fieldKeys {
 				updatedNames = append(updatedNames, k)
 				fm := editMeta[k]
@@ -833,7 +955,21 @@ func newJiraIssueUpdateCmd(a *app) *cobra.Command {
 					label = fmt.Sprintf("%s (%s)", fm.Name, k)
 				}
 				if k == "description" {
-					diffText, _, _, _ := safety.UnifiedDiff("current", "new", curIssue.Description, fmt.Sprint(fields[k]), safety.DefaultDiffMaxLines)
+					if curIssue.Description == "" {
+						before[k] = nil
+					} else {
+						before[k] = curIssue.Description
+					}
+					var newDesc string
+					switch v := fields[k].(type) {
+					case nil:
+						newDesc = ""
+					case string:
+						newDesc = v
+					default:
+						newDesc = formatPreviewValue(v)
+					}
+					diffText, _, _, _ := safety.UnifiedDiff("current", "new", curIssue.Description, newDesc, safety.DefaultDiffMaxLines)
 					if diffText == "" {
 						fmt.Fprintf(&previewBody, "Description: (no changes)\n")
 					} else {
@@ -843,25 +979,36 @@ func newJiraIssueUpdateCmd(a *app) *cobra.Command {
 					continue
 				}
 				oldVal := currentIssueFieldDisplay(curIssue, fm)
+				if oldVal == "" || (oldVal == "—" && ((k == "assignee" && curIssue.Assignee == nil) || (k == "reporter" && curIssue.Reporter == nil))) {
+					before[k] = nil
+				} else {
+					before[k] = oldVal
+				}
 				if oldVal == "" {
 					oldVal = "—"
 				}
 				fmt.Fprintf(&previewBody, "  %s: %s -> %s\n", label, oldVal, formatPreviewValue(fields[k]))
 			}
+			previewChanges := map[string]any{"fields": fields, "update": update, "before": before}
 			if len(update) > 0 {
 				updatedNames = append(updatedNames, "labels")
 				var parts []string
-				for _, l := range addLabels {
-					parts = append(parts, "+"+strings.TrimSpace(l))
+				for _, l := range cleanAddLabels {
+					parts = append(parts, "+"+l)
 				}
-				for _, l := range removeLabels {
-					parts = append(parts, "-"+strings.TrimSpace(l))
+				for _, l := range cleanRemoveLabels {
+					parts = append(parts, "-"+l)
 				}
 				curLbls := "—"
 				if len(curIssue.Labels) > 0 {
 					curLbls = strings.Join(curIssue.Labels, ", ")
 				}
 				fmt.Fprintf(&previewBody, "  Labels: [%s] (%s)\n", curLbls, strings.Join(parts, ", "))
+				labelsBefore := curIssue.Labels
+				if labelsBefore == nil {
+					labelsBefore = []string{}
+				}
+				previewChanges["labels_before"] = labelsBefore
 			}
 
 			return safety.ExecuteWrite(safety.WriteRequest{
@@ -874,7 +1021,7 @@ func newJiraIssueUpdateCmd(a *app) *cobra.Command {
 				Preview: output.PreviewData{
 					Operation: op,
 					Target:    map[string]any{"issue": target.Key, "summary": curIssue.Summary},
-					Changes:   map[string]any{"fields": fields, "update": update},
+					Changes:   previewChanges,
 					Warnings:  warnings,
 				},
 				RenderPreview: func() string {
@@ -909,7 +1056,7 @@ func newJiraIssueUpdateCmd(a *app) *cobra.Command {
 	cmd.Flags().StringArrayVar(&fieldFlags, "field", nil, "Field assignment NAME_OR_ID=VALUE (repeatable)")
 	cmd.Flags().StringArrayVar(&addLabels, "add-label", nil, "Add label (repeatable)")
 	cmd.Flags().StringArrayVar(&removeLabels, "remove-label", nil, "Remove label (repeatable)")
-	cmd.Flags().StringVar(&fieldsJSONFlag, "fields-json", "", "JSON object file merged into fields ('-' for stdin)")
+	cmd.Flags().StringVar(&fieldsJSONFlag, "fields-json", "", "JSON object file merged into fields ('-' for stdin) (keys are field IDs)")
 	return cmd
 }
 
@@ -918,7 +1065,7 @@ func newJiraIssueDeleteCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "delete TARGET",
 		Short:   "Delete your own Jira issue (preview unless --yes)",
-		Long:    "Delete TARGET. Enforces §10.3 guards: creator must be the authenticated user, project must grant DELETE_ISSUES, and issues with subtasks require --with-subtasks (exit 5 otherwise).",
+		Long:    "Delete TARGET. Creator must be the authenticated user, you must hold the delete permission for this issue (checked via /mypermissions?issueKey=...), and issues with subtasks require --with-subtasks (exit 5 otherwise).",
 		Example: "  atlctl jira issue delete PROJ-123\n  atlctl jira issue delete PROJ-123 --with-subtasks --yes",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -945,6 +1092,7 @@ func newJiraIssueDeleteCmd(a *app) *cobra.Command {
 			if err := safety.CheckOwner("issue", target.Key, creatorUser, creatorKey, me.Username, me.Key); err != nil {
 				return err
 			}
+			// Jira DC reports the issue-scoped permission as DELETE_ISSUE, so both keys are requested.
 			perms, err := jc.MyIssuePermissions(cmd.Context(), target.Key, "DELETE_ISSUES", "DELETE_ISSUE")
 			if err != nil {
 				return err
@@ -1010,13 +1158,38 @@ func matchTransition(transitions []jira.Transition, spec string) (*jira.Transiti
 			return &t, nil
 		}
 	}
-	var matches []jira.Transition
+
+	ambigErr := func(matches []jira.Transition) error {
+		opts := make([]string, 0, len(matches))
+		for _, tr := range matches {
+			opts = append(opts, fmt.Sprintf("%s: %s -> %s", tr.ID, tr.Name, tr.ToStatus))
+		}
+		return output.NewError(output.ExitUsage, "ambiguous_transition",
+			fmt.Sprintf("transition %q matches multiple transitions: %s", spec, strings.Join(opts, "; ")),
+			"specify the exact transition ID or name")
+	}
+
+	var nameMatches []jira.Transition
 	for _, tr := range transitions {
-		if strings.EqualFold(tr.Name, trimmed) || strings.EqualFold(tr.ToStatus, trimmed) {
-			matches = append(matches, tr)
+		if strings.EqualFold(tr.Name, trimmed) {
+			nameMatches = append(nameMatches, tr)
 		}
 	}
-	switch len(matches) {
+	if len(nameMatches) == 1 {
+		t := nameMatches[0]
+		return &t, nil
+	}
+	if len(nameMatches) > 1 {
+		return nil, ambigErr(nameMatches)
+	}
+
+	var statusMatches []jira.Transition
+	for _, tr := range transitions {
+		if strings.EqualFold(tr.ToStatus, trimmed) {
+			statusMatches = append(statusMatches, tr)
+		}
+	}
+	switch len(statusMatches) {
 	case 0:
 		var avail []string
 		for _, tr := range transitions {
@@ -1029,16 +1202,10 @@ func matchTransition(transitions []jira.Transition, spec string) (*jira.Transiti
 		return nil, output.NewError(output.ExitNotFound, "transition_not_found",
 			fmt.Sprintf("transition %q not available", spec), hint)
 	case 1:
-		t := matches[0]
+		t := statusMatches[0]
 		return &t, nil
 	default:
-		var opts []string
-		for _, tr := range matches {
-			opts = append(opts, fmt.Sprintf("%s: %s -> %s", tr.ID, tr.Name, tr.ToStatus))
-		}
-		return nil, output.NewError(output.ExitUsage, "ambiguous_transition",
-			fmt.Sprintf("transition %q matches multiple transitions: %s", spec, strings.Join(opts, "; ")),
-			"specify the exact transition ID or name")
+		return nil, ambigErr(statusMatches)
 	}
 }
 
@@ -1053,6 +1220,10 @@ func newJiraIssueTransitionCmd(a *app) *cobra.Command {
 		Example: "  atlctl jira issue transition PROJ-123 'Start Progress' --yes\n  atlctl jira issue transition PROJ-123 Resolved --resolution Fixed --comment 'Deployed' --yes",
 		Args:    cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if commentFileFlag == "-" && fieldsJSONFlag == "-" {
+				return output.NewError(output.ExitUsage, "conflicting_stdin",
+					"only one input can be read from stdin ('-')", "")
+			}
 			comment, hasComment, err := readTextInput(commentFlag, cmd.Flags().Changed("comment"), commentFileFlag, false, "comment", a.rt.In)
 			if err != nil {
 				return err
@@ -1090,11 +1261,13 @@ func newJiraIssueTransitionCmd(a *app) *cobra.Command {
 			trByID := make(map[string]jira.FieldMeta, len(tr.Fields))
 			for _, f := range tr.Fields {
 				fm := jira.FieldMeta{
-					ID:            f.ID,
-					Name:          f.Name,
-					Required:      f.Required,
-					Schema:        f.Schema,
-					AllowedValues: f.AllowedValues,
+					ID:              f.ID,
+					Name:            f.Name,
+					Required:        f.Required,
+					Schema:          f.Schema,
+					Operations:      []string{},
+					AllowedValues:   f.AllowedValues,
+					HasDefaultValue: f.HasDefaultValue,
 				}
 				trMeta = append(trMeta, fm)
 				trByID[f.ID] = fm
@@ -1102,15 +1275,17 @@ func newJiraIssueTransitionCmd(a *app) *cobra.Command {
 
 			fields := map[string]any{}
 			if strings.TrimSpace(resolutionFlag) != "" {
-				if fm, ok := trByID["resolution"]; ok {
-					val, err := jira.CoerceFieldValue(fm, resolutionFlag)
-					if err != nil {
-						return err
-					}
-					fields["resolution"] = val
-				} else {
-					fields["resolution"] = map[string]string{"name": strings.TrimSpace(resolutionFlag)}
+				fm, ok := trByID["resolution"]
+				if !ok {
+					return output.NewError(output.ExitUsage, "field_not_on_screen",
+						fmt.Sprintf("transition %q has no resolution field on its screen; --resolution cannot be set", tr.Name),
+						"inspect fields with: atlctl jira issue transitions "+target.Key)
 				}
+				val, err := jira.CoerceFieldValue(fm, resolutionFlag)
+				if err != nil {
+					return err
+				}
+				fields["resolution"] = val
 			}
 			for _, fa := range assigns {
 				fm, err := jira.MatchFieldMeta(trMeta, fa.key)
@@ -1129,10 +1304,10 @@ func newJiraIssueTransitionCmd(a *app) *cobra.Command {
 
 			var missing []string
 			for _, f := range tr.Fields {
-				if !f.Required {
+				if !f.Required || f.HasDefaultValue {
 					continue
 				}
-				if _, ok := fields[f.ID]; !ok {
+				if val, ok := fields[f.ID]; !ok || isEmptyFieldValue(val) {
 					missing = append(missing, fmt.Sprintf("%s (%s)", f.Name, f.ID))
 				}
 			}
@@ -1169,6 +1344,11 @@ func newJiraIssueTransitionCmd(a *app) *cobra.Command {
 				previewBody.WriteString(formatQuotedBody("Comment (Jira wiki markup)", comment))
 			}
 
+			changes := map[string]any{"fields": fields, "has_comment": hasComment}
+			if hasComment {
+				changes["comment"] = comment
+			}
+
 			return safety.ExecuteWrite(safety.WriteRequest{
 				Profile:     res.ProfileName,
 				InstanceURL: res.InstanceURL,
@@ -1179,7 +1359,7 @@ func newJiraIssueTransitionCmd(a *app) *cobra.Command {
 				Preview: output.PreviewData{
 					Operation: op,
 					Target:    map[string]any{"issue": target.Key, "from_status": issue.Status, "to_status": tr.ToStatus, "transition_id": tr.ID},
-					Changes:   map[string]any{"fields": fields, "has_comment": hasComment},
+					Changes:   changes,
 					Warnings:  warnings,
 				},
 				RenderPreview: func() string {
@@ -1220,7 +1400,7 @@ func newJiraIssueTransitionCmd(a *app) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringArrayVar(&fieldFlags, "field", nil, "Transition field NAME_OR_ID=VALUE (repeatable)")
-	cmd.Flags().StringVar(&fieldsJSONFlag, "fields-json", "", "JSON object file merged into transition fields ('-' for stdin)")
+	cmd.Flags().StringVar(&fieldsJSONFlag, "fields-json", "", "JSON object file merged into transition fields ('-' for stdin) (keys are field IDs)")
 	cmd.Flags().StringVar(&commentFlag, "comment", "", "Transition comment (Jira wiki markup)")
 	cmd.Flags().StringVar(&commentFileFlag, "comment-file", "", "Read transition comment from FILE ('-' for stdin)")
 	cmd.Flags().StringVar(&resolutionFlag, "resolution", "", "Resolution name (shortcut for --field resolution=NAME)")
@@ -1300,6 +1480,14 @@ func newJiraLinkCreateCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			fromIssue, err := jc.GetIssue(cmd.Context(), fromTarget.Key, jira.GetIssueOptions{CommentLimit: 0})
+			if err != nil {
+				return err
+			}
+			toIssue, err := jc.GetIssue(cmd.Context(), toTarget.Key, jira.GetIssueOptions{CommentLimit: 0})
+			if err != nil {
+				return err
+			}
 			inwardKey, outwardKey := fromTarget.Key, toTarget.Key
 			if swap {
 				inwardKey, outwardKey = toTarget.Key, fromTarget.Key
@@ -1310,12 +1498,17 @@ func newJiraLinkCreateCmd(a *app) *cobra.Command {
 				warnings = safety.CheckJiraWikiWarnings(comment)
 			}
 
-			op := fmt.Sprintf("link %s %s %s (type: %s)", fromTarget.Key, phrase, toTarget.Key, lt.Name)
+			op := fmt.Sprintf("link %s (%s) %s %s (%s) (type: %s)", fromTarget.Key, fromIssue.Summary, phrase, toTarget.Key, toIssue.Summary, lt.Name)
 			var previewBody strings.Builder
 			fmt.Fprintf(&previewBody, "Direction: %s %s %s (inwardIssue=%s, outwardIssue=%s)\n",
 				fromTarget.Key, phrase, toTarget.Key, inwardKey, outwardKey)
 			if comment != "" {
 				previewBody.WriteString(formatQuotedBody("Comment", comment))
+			}
+
+			changes := map[string]any{"inward_issue": inwardKey, "outward_issue": outwardKey, "phrase": phrase}
+			if comment != "" {
+				changes["comment"] = comment
 			}
 
 			return safety.ExecuteWrite(safety.WriteRequest{
@@ -1327,9 +1520,15 @@ func newJiraLinkCreateCmd(a *app) *cobra.Command {
 				Yes:         a.flags.Yes,
 				Preview: output.PreviewData{
 					Operation: op,
-					Target:    map[string]any{"from": fromTarget.Key, "to": toTarget.Key, "type": lt.Name},
-					Changes:   map[string]any{"inward_issue": inwardKey, "outward_issue": outwardKey, "phrase": phrase},
-					Warnings:  warnings,
+					Target: map[string]any{
+						"from":         fromTarget.Key,
+						"from_summary": fromIssue.Summary,
+						"to":           toTarget.Key,
+						"to_summary":   toIssue.Summary,
+						"type":         lt.Name,
+					},
+					Changes:  changes,
+					Warnings: warnings,
 				},
 				RenderPreview: func() string {
 					return output.RenderPreviewText(res.ProfileName, config.DisplayHost(res.InstanceURL), op, previewBody.String(), warnings)
@@ -1366,9 +1565,16 @@ func newJiraAttachmentUploadCmd(a *app) *cobra.Command {
 		Args:    cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			paths := args[1:]
-			if strings.TrimSpace(nameFlag) != "" && len(paths) > 1 {
-				return output.NewError(output.ExitUsage, "invalid_name_flag",
-					"--name can only be used when uploading a single file", "")
+			trimmedName := strings.TrimSpace(nameFlag)
+			if trimmedName != "" {
+				if len(paths) > 1 {
+					return output.NewError(output.ExitUsage, "invalid_name_flag",
+						"--name can only be used when uploading a single file", "")
+				}
+				if strings.ContainsAny(trimmedName, "/\\\x00") || trimmedName == "." || trimmedName == ".." {
+					return output.NewError(output.ExitUsage, "invalid_name_flag",
+						fmt.Sprintf("invalid --name %q: must be a plain filename without path separators", nameFlag), "")
+				}
 			}
 
 			res, jc, target, err := a.resolveJira(cmd.Context(), args[0], "")
@@ -1401,9 +1607,13 @@ func newJiraAttachmentUploadCmd(a *app) *cobra.Command {
 					return output.NewError(output.ExitUsage, "directory_not_allowed",
 						fmt.Sprintf("cannot upload directory %s; specify individual files", p), "")
 				}
-				name := strings.TrimSpace(nameFlag)
+				if !fi.Mode().IsRegular() {
+					return output.NewError(output.ExitUsage, "not_regular_file",
+						fmt.Sprintf("cannot upload %s: not a regular file", p), "")
+				}
+				name := trimmedName
 				if name == "" {
-					name = filepath.Base(p)
+					name = strings.TrimSpace(filepath.Base(p))
 				}
 				ct := attach.DetectMIME(name)
 				planned = append(planned, plannedFile{path: p, name: name, size: fi.Size(), mime: ct})
@@ -1413,7 +1623,12 @@ func newJiraAttachmentUploadCmd(a *app) *cobra.Command {
 				}
 			}
 
-			op := fmt.Sprintf("upload %d attachment(s) to %s", len(planned), target.Key)
+			issue, err := jc.GetIssue(cmd.Context(), target.Key, jira.GetIssueOptions{CommentLimit: 0})
+			if err != nil {
+				return err
+			}
+
+			op := fmt.Sprintf("upload %d attachment(s) to %s (%s)", len(planned), target.Key, issue.Summary)
 			tbl := output.Table{Headers: []string{"NAME", "SIZE", "TYPE", "PATH"}}
 			previewFiles := make([]map[string]any, 0, len(planned))
 			for _, pf := range planned {
@@ -1432,7 +1647,7 @@ func newJiraAttachmentUploadCmd(a *app) *cobra.Command {
 				Yes:         a.flags.Yes,
 				Preview: output.PreviewData{
 					Operation: op,
-					Target:    map[string]any{"issue": target.Key},
+					Target:    map[string]any{"issue": target.Key, "summary": issue.Summary},
 					Changes:   map[string]any{"files": previewFiles},
 					Warnings:  warnings,
 				},
@@ -1489,8 +1704,22 @@ func newJiraAttachmentUploadCmd(a *app) *cobra.Command {
 						fmt.Fprintf(&b, "uploaded %d of %d file(s) to %s\n", confirmed, len(planned), target.Key)
 						return b.String()
 					}
+					journalFiles := make([]map[string]any, 0, len(results))
+					for _, r := range results {
+						journalFiles = append(journalFiles, map[string]any{
+							"id":       r.ID,
+							"filename": r.Filename,
+							"size":     r.Size,
+							"status":   r.Status,
+						})
+					}
 					resPayload := map[string]any{"issue": target.Key, "files": results}
-					details := map[string]any{"key": target.Key, "uploaded": confirmed, "requested": len(planned)}
+					details := map[string]any{
+						"key":       target.Key,
+						"uploaded":  confirmed,
+						"requested": len(planned),
+						"files":     journalFiles,
+					}
 					if confirmed < len(planned) {
 						return resPayload, details, render, output.NewError(output.ExitPartial, "partial_upload",
 							fmt.Sprintf("only %d of %d attachment(s) confirmed by Jira", confirmed, len(planned)), "")
@@ -1514,7 +1743,8 @@ func findAttachmentMentions(issue *jira.Issue, filename string) []string {
 	containsRef := func(text string) bool {
 		return strings.Contains(text, "!"+filename+"!") ||
 			strings.Contains(text, "!"+filename+"|") ||
-			strings.Contains(text, "[^"+filename+"]")
+			strings.Contains(text, "[^"+filename+"]") ||
+			strings.Contains(text, "|^"+filename+"]")
 	}
 	var places []string
 	if containsRef(issue.Description) {
@@ -1536,6 +1766,10 @@ func newJiraAttachmentDeleteCmd(a *app) *cobra.Command {
 		Example: "  atlctl jira attachment delete PROJ-123 10500\n  atlctl jira attachment delete PROJ-123 10500 --yes",
 		Args:    cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			attID := strings.TrimSpace(args[1])
+			if attID == "" {
+				return output.NewError(output.ExitUsage, "invalid_attachment_id", "attachment ID must not be empty", "")
+			}
 			res, jc, target, err := a.resolveJira(cmd.Context(), args[0], "")
 			if err != nil {
 				return err
@@ -1543,7 +1777,6 @@ func newJiraAttachmentDeleteCmd(a *app) *cobra.Command {
 			if err := safety.CheckReadOnly(res.Instance, res.InstanceURL); err != nil {
 				return err
 			}
-			attID := strings.TrimSpace(args[1])
 			issue, err := jc.GetIssue(cmd.Context(), target.Key, jira.GetIssueOptions{AllComments: true})
 			if err != nil {
 				return err

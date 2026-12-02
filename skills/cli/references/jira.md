@@ -61,7 +61,8 @@ atlctl jira attachment download PROJ-123 --force
 
 # Upload (preview first, then add --yes)
 atlctl jira attachment upload PROJ-123 screenshot.png
-atlctl jira attachment upload PROJ-123 ./out.log --name debug.log --yes
+atlctl jira attachment upload PROJ-123 screenshot.png --yes
+atlctl jira attachment upload PROJ-123 ./out.log --name debug.log
 
 # Delete your own attachment (preview lists !name / [^name] mentions in description & comments)
 atlctl jira attachment delete PROJ-123 10500
@@ -97,7 +98,7 @@ atlctl jira link create PROJ-1 blocks PROJ-2 --yes
 atlctl jira link create PROJ-2 'is blocked by' PROJ-1 --yes
 ```
 
-Before creating or updating issues with custom fields, inspect `jira project meta P --type T` or `jira field options FIELD --issue KEY`. `--field` coerces values from Jira's schema (`user` → `{"name": ...}`, `option` → `{"value": ...}`, `priority`/`component`/`version` → `{"name": ...}`, comma-separated arrays); use `--fields-json FILE` for complex custom field payloads.
+Before creating or updating issues with custom fields, inspect `jira project meta P --type T` or `jira field options FIELD --issue KEY`. `--field` resolves field names or IDs and coerces values from Jira's schema (`user` → `{"name": ...}`, `option` → `{"value": ...}`, `priority`/`component`/`version` → `{"name": ...}`, comma-separated arrays); use `--fields-json FILE` for complex custom field payloads (its keys are field IDs such as `summary` or `customfield_10200`, not display names — only `--field` resolves display names).
 
 ## Jira Wiki Markup Traps & Comment Guidelines
 

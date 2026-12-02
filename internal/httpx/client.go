@@ -495,7 +495,10 @@ func (c *Client) doWithRetries(ctx context.Context, method, relOrAbsURL string, 
 }
 
 func isUnexpectedHTMLResponse(statusCode int, contentType string, body []byte) bool {
-	if statusCode == http.StatusNoContent || len(bytes.TrimSpace(body)) == 0 {
+	if statusCode == http.StatusNoContent {
+		return false
+	}
+	if statusCode == http.StatusCreated && len(bytes.TrimSpace(body)) == 0 {
 		return false
 	}
 	return isHTMLContentType(contentType)

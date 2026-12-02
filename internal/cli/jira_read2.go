@@ -43,11 +43,15 @@ func newJiraCommentGetCmd(a *app) *cobra.Command {
 		Example: "  atlctl jira comment get PROJ-123 20001\n  atlctl jira comment get PROJ-123 20001 --rendered",
 		Args:    cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			commentID := strings.TrimSpace(args[1])
+			if commentID == "" {
+				return output.NewError(output.ExitUsage, "invalid_comment_id", "comment ID must not be empty", "")
+			}
 			res, jc, target, err := a.resolveJira(cmd.Context(), args[0], "")
 			if err != nil {
 				return err
 			}
-			cm, err := jc.GetComment(cmd.Context(), target.Key, args[1], rendered)
+			cm, err := jc.GetComment(cmd.Context(), target.Key, commentID, rendered)
 			if err != nil {
 				return err
 			}
@@ -162,6 +166,9 @@ func newJiraProjectMetaCmd(a *app) *cobra.Command {
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			projectKey := strings.ToUpper(strings.TrimSpace(args[0]))
+			if projectKey == "" {
+				return output.NewError(output.ExitUsage, "invalid_project_key", "project key must not be empty", "")
+			}
 			res, jc, _, err := a.resolveJira(cmd.Context(), "", projectKey)
 			if err != nil {
 				return err
@@ -244,6 +251,9 @@ func newJiraProjectComponentsCmd(a *app) *cobra.Command {
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			projectKey := strings.ToUpper(strings.TrimSpace(args[0]))
+			if projectKey == "" {
+				return output.NewError(output.ExitUsage, "invalid_project_key", "project key must not be empty", "")
+			}
 			res, jc, _, err := a.resolveJira(cmd.Context(), "", projectKey)
 			if err != nil {
 				return err

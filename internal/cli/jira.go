@@ -21,7 +21,7 @@ func newJiraCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "jira",
 		Short: "Read and manage Jira Data Center issues, searches, comments, and attachments",
-		Long:  "Interact with Jira Data Center REST API v2: inspect issues, run JQL searches, and list or download attachments. Target issues by key (PROJ-123) or full Jira URL.",
+		Long:  "Interact with Jira Data Center REST API v2: inspect issues, run JQL searches, list or download attachments, and create, update, delete, or transition issues, manage comments and links, and upload or delete attachments (write commands preview changes unless --yes is passed). Target issues by key (PROJ-123) or full Jira URL.",
 	}
 	issueCmd := &cobra.Command{
 		Use:   "issue",

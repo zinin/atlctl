@@ -182,12 +182,13 @@ func (c *Client) GetTransitions(ctx context.Context, issueKey string) ([]Transit
 		for fid, rf := range rt.Fields {
 			fm := rf.toFieldMeta(fid)
 			fields = append(fields, TransitionField{
-				ID:            fm.ID,
-				Name:          fm.Name,
-				Required:      fm.Required,
-				Type:          FormatSchemaType(fm.Schema),
-				Schema:        fm.Schema,
-				AllowedValues: fm.AllowedValues,
+				ID:              fm.ID,
+				Name:            fm.Name,
+				Required:        fm.Required,
+				HasDefaultValue: fm.HasDefaultValue,
+				Type:            FormatSchemaType(fm.Schema),
+				Schema:          fm.Schema,
+				AllowedValues:   fm.AllowedValues,
 			})
 		}
 		slices.SortFunc(fields, func(a, b TransitionField) int {
@@ -437,7 +438,7 @@ func (c *Client) GetFieldOptions(ctx context.Context, fieldNameOrID, projectKey,
 	}
 	if strings.TrimSpace(projectKey) == "" || strings.TrimSpace(issueType) == "" {
 		return nil, output.NewError(output.ExitUsage, "invalid_usage",
-			"specify either --issue TARGET or both --project P and --type TYPE", "")
+			"specify either an issue key or both a project key and an issue type", "")
 	}
 	it, err := c.ResolveIssueType(ctx, projectKey, issueType)
 	if err != nil {

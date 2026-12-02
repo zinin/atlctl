@@ -3,12 +3,15 @@ package jira
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 
 	"github.com/zinin/atlctl/internal/config"
@@ -93,6 +96,48 @@ func TestCoerceFieldValueBySchema(t *testing.T) {
 			raw:  "1.4, 1.5",
 			want: []map[string]string{{"name": "1.4"}, {"name": "1.5"}},
 		},
+		{
+			name: "empty string stays empty string",
+			meta: FieldMeta{ID: "summary", Schema: FieldSchema{Type: "string"}},
+			raw:  "",
+			want: "",
+		},
+		{
+			name: "empty date becomes nil",
+			meta: FieldMeta{ID: "duedate", Schema: FieldSchema{Type: "date"}},
+			raw:  "   ",
+			want: nil,
+		},
+		{
+			name: "empty datetime becomes nil",
+			meta: FieldMeta{ID: "customfield_10400", Schema: FieldSchema{Type: "datetime"}},
+			raw:  "",
+			want: nil,
+		},
+		{
+			name: "non-empty datetime",
+			meta: FieldMeta{ID: "customfield_10400", Schema: FieldSchema{Type: "datetime"}},
+			raw:  "2026-12-31T10:00:00.000+0300",
+			want: "2026-12-31T10:00:00.000+0300",
+		},
+		{
+			name: "object plain string wraps in name",
+			meta: FieldMeta{ID: "customfield_10500", Schema: FieldSchema{Type: "object"}},
+			raw:  "My Object",
+			want: map[string]string{"name": "My Object"},
+		},
+		{
+			name: "object empty becomes nil",
+			meta: FieldMeta{ID: "customfield_10500", Schema: FieldSchema{Type: "object"}},
+			raw:  "  ",
+			want: nil,
+		},
+		{
+			name: "object json parsed",
+			meta: FieldMeta{ID: "customfield_10500", Schema: FieldSchema{Type: "object"}},
+			raw:  `{"id":"42"}`,
+			want: map[string]any{"id": "42"},
+		},
 	}
 
 	for _, tc := range cases {
@@ -107,8 +152,19 @@ func TestCoerceFieldValueBySchema(t *testing.T) {
 		})
 	}
 
-	if _, err := CoerceFieldValue(FieldMeta{ID: "n", Schema: FieldSchema{Type: "number"}}, "not-a-num"); output.ExitCodeOf(err) != output.ExitUsage {
-		t.Fatalf("invalid number exit code = %d, want %d", output.ExitCodeOf(err), output.ExitUsage)
+	for _, bad := range []string{"not-a-num", "NaN", "Inf", "+Inf", "-Inf"} {
+		_, err := CoerceFieldValue(FieldMeta{ID: "n", Schema: FieldSchema{Type: "number"}}, bad)
+		var ce *output.CLIError
+		if !errors.As(err, &ce) || ce.ExitCode != output.ExitUsage || ce.Code != "invalid_field_value" {
+			t.Fatalf("number %q: got err=%v, want ExitUsage invalid_field_value", bad, err)
+		}
+	}
+	for _, bad := range []string{"1, NaN", "1, +Inf", "1, -Inf", "1, Inf"} {
+		_, err := CoerceFieldValue(FieldMeta{ID: "nums", Schema: FieldSchema{Type: "array", Items: "number"}}, bad)
+		var ce *output.CLIError
+		if !errors.As(err, &ce) || ce.ExitCode != output.ExitUsage || ce.Code != "invalid_field_value" {
+			t.Fatalf("array<number> %q: got err=%v, want ExitUsage invalid_field_value", bad, err)
+		}
 	}
 
 	vis, err := ParseVisibility("role:Developers")
@@ -176,9 +232,13 @@ func TestCommentIssueTransitionAndLinkWrites(t *testing.T) {
 	if err != nil || cm.ID != "30001" {
 		t.Fatalf("AddComment: cm=%+v err=%v", cm, err)
 	}
-	cm2, err := c.EditComment(ctx, "PROJ-1", "30001", "updated")
+	cm2, err := c.EditComment(ctx, "PROJ-1", "30001", "updated", &Visibility{Type: "role", Value: "Developers"})
 	if err != nil || cm2.Body != "updated" {
-		t.Fatalf("EditComment: cm=%+v err=%v", cm2, err)
+		t.Fatalf("EditComment(with vis): cm=%+v err=%v", cm2, err)
+	}
+	cm2NoVis, err := c.EditComment(ctx, "PROJ-1", "30001", "updated-public", nil)
+	if err != nil || cm2NoVis.Body != "updated" {
+		t.Fatalf("EditComment(nil vis): cm=%+v err=%v", cm2NoVis, err)
 	}
 	if err := c.DeleteComment(ctx, "PROJ-1", "30001"); err != nil {
 		t.Fatalf("DeleteComment: %v", err)
@@ -200,27 +260,34 @@ func TestCommentIssueTransitionAndLinkWrites(t *testing.T) {
 		t.Fatalf("CreateLink: %v", err)
 	}
 
-	if len(seen) != 8 {
-		t.Fatalf("expected 8 HTTP calls, got %d", len(seen))
+	if len(seen) != 9 {
+		t.Fatalf("expected 9 HTTP calls, got %d", len(seen))
 	}
 	// Check visibility in AddComment.
 	if vis, ok := seen[0].body["visibility"].(map[string]any); !ok || vis["type"] != "group" || vis["value"] != "jira-users" {
 		t.Fatalf("AddComment visibility payload = %#v", seen[0].body)
 	}
+	// Check visibility in EditComment when given and omitted when nil.
+	if vis, ok := seen[1].body["visibility"].(map[string]any); !ok || vis["type"] != "role" || vis["value"] != "Developers" {
+		t.Fatalf("EditComment visibility payload = %#v", seen[1].body)
+	}
+	if _, hasVis := seen[2].body["visibility"]; hasVis {
+		t.Fatalf("EditComment(nil vis) must omit visibility, got %#v", seen[2].body)
+	}
 	// Check deleteSubtasks=true query.
-	if seen[5].query != "deleteSubtasks=true" {
-		t.Fatalf("DeleteIssue query = %q, want deleteSubtasks=true", seen[5].query)
+	if seen[6].query != "deleteSubtasks=true" {
+		t.Fatalf("DeleteIssue query = %q, want deleteSubtasks=true", seen[6].query)
 	}
 	// Check transition update.comment.
-	upd, ok := seen[6].body["update"].(map[string]any)
+	upd, ok := seen[7].body["update"].(map[string]any)
 	if !ok || upd["comment"] == nil {
-		t.Fatalf("DoTransition missing update.comment: %#v", seen[6].body)
+		t.Fatalf("DoTransition missing update.comment: %#v", seen[7].body)
 	}
 	// Check link payload.
-	inward := seen[7].body["inwardIssue"].(map[string]any)
-	outward := seen[7].body["outwardIssue"].(map[string]any)
+	inward := seen[8].body["inwardIssue"].(map[string]any)
+	outward := seen[8].body["outwardIssue"].(map[string]any)
 	if inward["key"] != "PROJ-1" || outward["key"] != "PROJ-2" {
-		t.Fatalf("CreateLink payload = %#v", seen[7].body)
+		t.Fatalf("CreateLink payload = %#v", seen[8].body)
 	}
 }
 
@@ -341,5 +408,117 @@ func TestDeleteAttachmentExpects204(t *testing.T) {
 	status = http.StatusOK
 	if err := c.DeleteAttachment(context.Background(), "10500"); err == nil {
 		t.Fatal("DeleteAttachment(200) expected error because 204 is required")
+	}
+}
+
+func TestWriteInvalidResponseEmptyIDsAndEmptyUpdate(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/rest/api/2/issue":
+			w.Header().Set("Content-Type", "text/html;charset=UTF-8")
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodPost && r.URL.Path == "/rest/api/2/issue/PROJ-1/comment":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodPut && r.URL.Path == "/rest/api/2/issue/PROJ-1/comment/30001":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer srv.Close()
+
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	c := New(hc)
+	ctx := context.Background()
+
+	// Empty UpdateIssue rejected without any HTTP call.
+	err := c.UpdateIssue(ctx, "PROJ-1", nil, nil)
+	var ce *output.CLIError
+	if !errors.As(err, &ce) || ce.ExitCode != output.ExitUsage || ce.Code != "no_changes" {
+		t.Fatalf("UpdateIssue(empty): err=%v, want ExitUsage no_changes", err)
+	}
+	if hits != 0 {
+		t.Fatalf("UpdateIssue(empty) sent %d HTTP requests, want 0", hits)
+	}
+
+	// CreateIssue with 201 + empty body -> invalid_response.
+	_, _, err = c.CreateIssue(ctx, map[string]any{"summary": "test"})
+	if !errors.As(err, &ce) || ce.ExitCode != output.ExitError || ce.Code != "invalid_response" {
+		t.Fatalf("CreateIssue(empty 201): err=%v, want ExitError invalid_response", err)
+	}
+
+	// AddComment with 201 + empty body -> invalid_response.
+	_, err = c.AddComment(ctx, "PROJ-1", "hi", nil)
+	if !errors.As(err, &ce) || ce.ExitCode != output.ExitError || ce.Code != "invalid_response" {
+		t.Fatalf("AddComment(empty 201): err=%v, want ExitError invalid_response", err)
+	}
+
+	// EditComment with missing id -> invalid_response.
+	_, err = c.EditComment(ctx, "PROJ-1", "30001", "hi", nil)
+	if !errors.As(err, &ce) || ce.ExitCode != output.ExitError || ce.Code != "invalid_response" {
+		t.Fatalf("EditComment(empty id): err=%v, want ExitError invalid_response", err)
+	}
+}
+
+func TestUploadAttachmentsRejectsFIFOAndTrimsTrailingSpace(t *testing.T) {
+	dir := t.TempDir()
+	var gotName string
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		mr, err := r.MultipartReader()
+		if err != nil {
+			t.Errorf("MultipartReader: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		for {
+			part, err := mr.NextPart()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Errorf("NextPart: %v", err)
+				break
+			}
+			gotName = part.FileName()
+			_, _ = io.ReadAll(part)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"id":"10600","filename":"trail.txt","size":1,"mimeType":"text/plain"}]`))
+	}))
+	defer srv.Close()
+
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	c := New(hc)
+
+	if runtime.GOOS != "windows" {
+		fifoPath := filepath.Join(dir, "pipe.fifo")
+		if out, err := exec.Command("mkfifo", fifoPath).CombinedOutput(); err != nil {
+			t.Fatalf("mkfifo: %v (%s)", err, out)
+		}
+		_, err := c.UploadAttachments(context.Background(), "PROJ-1", []UploadFile{{Path: fifoPath}})
+		var ce *output.CLIError
+		if !errors.As(err, &ce) || ce.ExitCode != output.ExitUsage || ce.Code != "not_regular_file" {
+			t.Fatalf("FIFO upload: err=%v, want ExitUsage not_regular_file", err)
+		}
+		if hits != 0 {
+			t.Fatalf("FIFO upload sent %d HTTP requests, want 0", hits)
+		}
+	}
+
+	trailPath := filepath.Join(dir, "trail.txt ")
+	if err := os.WriteFile(trailPath, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.UploadAttachments(context.Background(), "PROJ-1", []UploadFile{{Path: trailPath}}); err != nil {
+		t.Fatalf("UploadAttachments(trailing space): %v", err)
+	}
+	if gotName != "trail.txt" {
+		t.Fatalf("uploaded filename = %q, want %q", gotName, "trail.txt")
 	}
 }

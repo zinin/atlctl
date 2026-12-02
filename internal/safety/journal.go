@@ -29,6 +29,7 @@ type JournalEntry struct {
 // Journal appends structured JSONL audit records to Path with 0600 perms and rotation.
 type Journal struct {
 	Path     string
+	PathErr  error
 	mu       sync.Mutex
 	maxBytes int64
 }

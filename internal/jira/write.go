@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -48,15 +49,21 @@ func ParseVisibility(raw string) (*Visibility, error) {
 func CoerceFieldValue(meta FieldMeta, raw string) (any, error) {
 	t := strings.ToLower(strings.TrimSpace(meta.Schema.Type))
 	switch t {
-	case "", "string", "date", "datetime", "any":
+	case "", "string", "any":
 		return raw, nil
+	case "date", "datetime":
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return nil, nil
+		}
+		return trimmed, nil
 	case "number":
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" {
 			return nil, nil
 		}
 		n, err := strconv.ParseFloat(trimmed, 64)
-		if err != nil {
+		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
 			return nil, output.WrapError(output.ExitUsage, "invalid_field_value",
 				fmt.Sprintf("field %q expects a number, got %q", fieldDisplayName(meta), raw), "", err)
 		}
@@ -85,6 +92,18 @@ func CoerceFieldValue(meta FieldMeta, raw string) (any, error) {
 			return nil, nil
 		}
 		return map[string]string{"key": trimmed}, nil
+	case "object":
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return nil, nil
+		}
+		if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+			var parsed any
+			if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
+				return parsed, nil
+			}
+		}
+		return map[string]string{"name": trimmed}, nil
 	case "array":
 		return coerceArrayField(meta, raw)
 	default:
@@ -125,7 +144,7 @@ func coerceArrayField(meta FieldMeta, raw string) (any, error) {
 		out := make([]float64, 0, len(items))
 		for _, it := range items {
 			n, err := strconv.ParseFloat(it, 64)
-			if err != nil {
+			if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
 				return nil, output.WrapError(output.ExitUsage, "invalid_field_value",
 					fmt.Sprintf("field %q expects numeric items, got %q", fieldDisplayName(meta), it), "", err)
 			}
@@ -188,18 +207,29 @@ func (c *Client) AddComment(ctx context.Context, issueKey, body string, vis *Vis
 		return nil, err
 	}
 	cm := raw.toComment()
+	if strings.TrimSpace(cm.ID) == "" {
+		return nil, output.NewError(output.ExitError, "invalid_response",
+			"Jira did not return the created comment id; check the issue before retrying", "")
+	}
 	return &cm, nil
 }
 
 // EditComment replaces the body of an existing Jira comment (§11.4).
-func (c *Client) EditComment(ctx context.Context, issueKey, commentID, body string) (*Comment, error) {
+func (c *Client) EditComment(ctx context.Context, issueKey, commentID, body string, vis *Visibility) (*Comment, error) {
 	payload := map[string]any{"body": body}
+	if vis != nil {
+		payload["visibility"] = vis
+	}
 	path := fmt.Sprintf("/rest/api/2/issue/%s/comment/%s", url.PathEscape(issueKey), url.PathEscape(commentID))
 	var raw rawComment
 	if _, err := c.http.PutJSON(ctx, path, payload, &raw); err != nil {
 		return nil, err
 	}
 	cm := raw.toComment()
+	if strings.TrimSpace(cm.ID) == "" {
+		return nil, output.NewError(output.ExitError, "invalid_response",
+			"Jira did not return the updated comment id; check the issue before retrying", "")
+	}
 	return &cm, nil
 }
 
@@ -219,11 +249,18 @@ func (c *Client) CreateIssue(ctx context.Context, fields map[string]any) (string
 	if _, err := c.http.PostJSON(ctx, "/rest/api/2/issue", map[string]any{"fields": fields}, &raw); err != nil {
 		return "", "", err
 	}
+	if strings.TrimSpace(raw.Key) == "" || strings.TrimSpace(raw.ID) == "" {
+		return "", "", output.NewError(output.ExitError, "invalid_response",
+			"Jira did not return the created issue key and id; check the project before retrying", "")
+	}
 	return raw.Key, raw.ID, nil
 }
 
 // UpdateIssue updates fields and/or update operations on an existing Jira issue (§11.4).
 func (c *Client) UpdateIssue(ctx context.Context, issueKey string, fields map[string]any, update map[string]any) error {
+	if len(fields) == 0 && len(update) == 0 {
+		return output.NewError(output.ExitUsage, "no_changes", "nothing to update", "")
+	}
 	payload := map[string]any{}
 	if len(fields) > 0 {
 		payload["fields"] = fields
@@ -305,6 +342,10 @@ func (c *Client) UploadAttachments(ctx context.Context, issueKey string, files [
 			return nil, output.NewError(output.ExitUsage, "directory_not_allowed",
 				fmt.Sprintf("cannot upload directory %s; specify individual files", uf.Path), "")
 		}
+		if !fi.Mode().IsRegular() {
+			return nil, output.NewError(output.ExitUsage, "not_regular_file",
+				fmt.Sprintf("cannot upload %s: not a regular file", uf.Path), "")
+		}
 		f, err := os.Open(uf.Path)
 		if err != nil {
 			return nil, output.WrapError(output.ExitError, "file_open_error", fmt.Sprintf("open %s: %v", uf.Path, err), "", err)
@@ -313,7 +354,7 @@ func (c *Client) UploadAttachments(ctx context.Context, issueKey string, files [
 
 		name := strings.TrimSpace(uf.Name)
 		if name == "" {
-			name = filepath.Base(uf.Path)
+			name = strings.TrimSpace(filepath.Base(uf.Path))
 		}
 		ct := strings.TrimSpace(uf.ContentType)
 		if ct == "" {
