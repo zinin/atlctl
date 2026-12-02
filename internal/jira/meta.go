@@ -21,13 +21,7 @@ type rawFieldSchema struct {
 }
 
 func (r rawFieldSchema) toSchema() FieldSchema {
-	return FieldSchema{
-		Type:     r.Type,
-		Items:    r.Items,
-		System:   r.System,
-		Custom:   r.Custom,
-		CustomID: r.CustomID,
-	}
+	return FieldSchema(r)
 }
 
 type rawFieldMeta struct {

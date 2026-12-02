@@ -269,9 +269,6 @@ func TestLinkTypesComponentsAndPermissions(t *testing.T) {
 		t.Fatalf("GetComponents: err=%v comps=%+v", err, comps)
 	}
 
-	var _ func(context.Context, string, ...string) (Permissions, error) = c.MyPermissions
-	var _ func(context.Context, string, ...string) (Permissions, error) = c.MyIssuePermissions
-
 	var perms Permissions
 	perms, err = c.MyPermissions(context.Background(), "PROJ", "DELETE_ISSUES", "EDIT_ISSUES")
 	if err != nil {
