@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -62,6 +63,130 @@ func TestGetVersionsAndFindDuplicateTitleCaseInsensitive(t *testing.T) {
 	if err != nil || selfDup != nil {
 		t.Fatalf("expected nil when excluding self 777, got dup=%+v err=%v", selfDup, err)
 	}
+}
+
+func TestFindDuplicateTitleCQLPaginationAndBudget(t *testing.T) {
+	makeNonMatching := func(n int, prefix string) []map[string]any {
+		out := make([]map[string]any, 0, n)
+		for i := 0; i < n; i++ {
+			id := prefix + strconv.Itoa(i)
+			out = append(out, map[string]any{
+				"content": map[string]any{
+					"id":     id,
+					"type":   "page",
+					"title":  "Other Page " + id,
+					"space":  map[string]any{"key": "DEV"},
+					"_links": map[string]any{"webui": "/pages/viewpage.action?pageId=" + id},
+				},
+			})
+		}
+		return out
+	}
+
+	t.Run("finds_duplicate_on_second_page_with_start_200", func(t *testing.T) {
+		var starts []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/rest/api/content":
+				_, _ = w.Write([]byte(`{"results":[]}`))
+			case "/rest/api/search":
+				st := r.URL.Query().Get("start")
+				starts = append(starts, st)
+				var results []map[string]any
+				if st == "0" {
+					results = makeNonMatching(200, "p1-")
+				} else {
+					results = append(makeNonMatching(5, "p2-"), map[string]any{
+						"content": map[string]any{
+							"id":     "999",
+							"type":   "page",
+							"title":  "My Page",
+							"space":  map[string]any{"key": "DEV"},
+							"_links": map[string]any{"webui": "/pages/viewpage.action?pageId=999"},
+						},
+					})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"totalSize": 250, "results": results})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+		c := New(hc)
+		dup, err := c.FindDuplicateTitle(context.Background(), "DEV", "my page", "")
+		if err != nil {
+			t.Fatalf("FindDuplicateTitle: %v", err)
+		}
+		if dup == nil || dup.ID != "999" || dup.Title != "My Page" {
+			t.Fatalf("expected duplicate 999 on second page, got %+v", dup)
+		}
+		if len(starts) != 2 || starts[0] != "0" || starts[1] != "200" {
+			t.Fatalf("expected search starts [0 200], got %v", starts)
+		}
+	})
+
+	t.Run("caps_at_5_requests_when_full_pages_never_match", func(t *testing.T) {
+		var searchCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/rest/api/content":
+				_, _ = w.Write([]byte(`{"results":[]}`))
+			case "/rest/api/search":
+				n := searchCalls.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"totalSize": 5000,
+					"results":   makeNonMatching(200, "p"+strconv.Itoa(int(n))+"-"),
+				})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+		c := New(hc)
+		dup, err := c.FindDuplicateTitle(context.Background(), "DEV", "my page", "")
+		if err != nil || dup != nil {
+			t.Fatalf("expected nil, nil after cap, got dup=%+v err=%v", dup, err)
+		}
+		if got := searchCalls.Load(); got != 5 {
+			t.Fatalf("expected 5 search calls (1000 results cap), got %d", got)
+		}
+	})
+
+	t.Run("stops_after_one_request_on_short_first_page", func(t *testing.T) {
+		var searchCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/rest/api/content":
+				_, _ = w.Write([]byte(`{"results":[]}`))
+			case "/rest/api/search":
+				searchCalls.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"totalSize": 3,
+					"results":   makeNonMatching(3, "s-"),
+				})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+		c := New(hc)
+		dup, err := c.FindDuplicateTitle(context.Background(), "DEV", "my page", "")
+		if err != nil || dup != nil {
+			t.Fatalf("expected nil, nil on short page, got dup=%+v err=%v", dup, err)
+		}
+		if got := searchCalls.Load(); got != 1 {
+			t.Fatalf("expected 1 search call on short first page, got %d", got)
+		}
+	})
 }
 
 func TestCreateUpdateDeletePageAndComments(t *testing.T) {

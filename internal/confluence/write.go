@@ -102,24 +102,35 @@ func (c *Client) FindDuplicateTitle(ctx context.Context, spaceKey, title, exclud
 	}
 
 	// 2. Case-insensitive CQL fallback (Confluence DC title= can be case-sensitive).
-	sr, err := c.Search(ctx, SearchOptions{
-		Title: title,
-		Space: spaceKey,
-		Type:  "page",
-		Limit: 50,
-	})
-	if err != nil {
-		return nil, err
-	}
-	for _, it := range sr.Results {
-		if it.ID != "" && it.ID != excludePageID && strings.EqualFold(strings.TrimSpace(it.Title), title) {
-			return &Page{
-				ID:    it.ID,
-				Title: it.Title,
-				URL:   it.URL,
-				Space: Space{Key: spaceKey},
-			}, nil
+	const (
+		dupPageSize   = 200
+		dupMaxInspect = 1000
+	)
+	for start := 0; start < dupMaxInspect; {
+		sr, err := c.Search(ctx, SearchOptions{
+			Title: title,
+			Space: spaceKey,
+			Type:  "page",
+			Start: start,
+			Limit: dupPageSize,
+		})
+		if err != nil {
+			return nil, err
 		}
+		for _, it := range sr.Results {
+			if it.ID != "" && it.ID != excludePageID && strings.EqualFold(strings.TrimSpace(it.Title), title) {
+				return &Page{
+					ID:    it.ID,
+					Title: it.Title,
+					URL:   it.URL,
+					Space: Space{Key: spaceKey},
+				}, nil
+			}
+		}
+		if len(sr.Results) < dupPageSize {
+			break
+		}
+		start += len(sr.Results)
 	}
 	return nil, nil
 }
