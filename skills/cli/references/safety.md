@@ -2,25 +2,34 @@
 
 ## Write Safety Model
 
-- Every command that changes data in Jira or Confluence requires `--yes` (`-y`). Without `--yes`, `atlctl` reads the state needed for validation, prints a preview (never sending mutating POST/PUT/DELETE requests), and exits with code `10`. Local writes (config commands, `-o FILE`, attachment downloads) and read-only POST searches (`jira search`) do not require `--yes`.
-- `instances.<url>.read_only: true` rejects any write immediately with exit code `5`, even before preview.
-- Deletes are restricted to objects created/authored by the authenticated user (code `5`). For Jira issues, `atlctl` also verifies `DELETE_ISSUES` via `/mypermissions` and refuses issues with subtasks unless `--with-subtasks` is passed and every subtask was also created by the authenticated user. For Jira attachments, `atlctl` verifies the attachment belongs to the target issue, lists `!name`/`[^name]` mentions in preview, and re-lists attachments after HTTP 204 to confirm removal.
-- Every `--yes` write (success or error) is logged to `journal.jsonl` (`0600`, cross-process locked, 10 MiB rotation) without bodies, file contents, or tokens.
+- **Preview first (`--yes`):** Every command that changes data in Jira or Confluence requires `--yes` (`-y`). Without `--yes`, `atlctl` reads the state needed for validation, prints a preview/diff (never sending mutating POST/PUT/DELETE requests), and exits with code `10`. Local writes (config commands, `-o FILE`, attachment downloads) and read-only POST searches (`jira search`) do not require `--yes`.
+- **`read_only`:** `instances.<url>.read_only: true` rejects any write immediately with exit code `5`, even before preview.
+- **Own-object deletes (exit `5`):** Deletes are restricted to objects created/authored by the authenticated user:
+  - Jira comments & attachments (must belong to target issue; attachment preview lists `!name`/`[^name]`/`[label|^name]` mentions and re-lists after 204).
+  - Jira issues (creator == you, `DELETE_ISSUES` permission on issue, no subtasks unless `--with-subtasks` AND every subtask is also created by you).
+  - Confluence pages (`history.createdBy` == you and 0 child pages; moves page to trash).
+  - Confluence comments & attachments (must belong to target page; attachments re-listed after DELETE to catch silent permission swallows).
+- **Confluence integrity guards (exit `6` / `7`):**
+  - `wiki page update` requires `--base-version N` matching the current server version (exit `6` if stale).
+  - `wiki page update --format md` runs a canonical lossless round-trip check on the current page before editing (exit `6` if lossy, with a `--format storage -o page.xml` hint).
+  - `wiki page create` and `wiki page update --title` reject case-insensitive duplicate titles in the same space (exit `6`) unless `--allow-duplicate-title` is passed.
+  - `wiki attachment upload` rejects existing filenames (exit `6`) unless `--replace` is passed.
+  - `wiki page move` polls Confluence up to 30 seconds to confirm the new parent and space; if unconfirmed, it exits `7` and never retries automatically — re-read the page before retrying.
+- **Audit journal:** Every `--yes` write (success or error) is logged to `journal.jsonl` (`0600`, cross-process locked, 10 MiB rotation) without bodies, file contents, or tokens.
 
 ### Preview & Guard Examples
 
 ```bash
 # 1. Preview first (exit code 10, zero POST/PUT/DELETE sent)
 atlctl jira comment add PROJ-123 --body 'Reproduced on develop.'
+atlctl wiki page update 123456 --base-version 12 --body-file page.xml
 
 # 2. Apply only after explicit user confirmation (exit code 0, logged to journal.jsonl)
 atlctl jira comment add PROJ-123 --body 'Reproduced on develop.' --yes
+atlctl wiki page update 123456 --base-version 12 --body-file page.xml --yes
 
-# Attempting a write against a read_only instance exits 5 before preview:
-# error: instance https://jira.work.example.com is configured as read_only
-
-# Attempting to delete another user's comment/attachment/issue exits 5:
-# error: cannot delete comment 20001: owned by asmirnova, current user is ipetrov
+# Stale version conflict (exit 6):
+# error: page changed since version 12 (now 13 by Anna Smirnova (asmirnova) at 2026-12-01 10:00+03:00); re-read and re-apply the edit
 ```
 
 ## Untrusted Content
@@ -59,6 +68,7 @@ Allow read subcommands and force `ask` whenever `--yes` or a file-write flag (`-
       "Bash(atlctl jira attachment list *)",
       "Bash(atlctl jira attachment download *)",
       "Bash(atlctl wiki page get *)",
+      "Bash(atlctl wiki page versions *)",
       "Bash(atlctl wiki search *)",
       "Bash(atlctl wiki page children *)",
       "Bash(atlctl wiki comment list *)",
@@ -104,6 +114,7 @@ Add only read command prefixes to `permissions.allow`; write commands (and anyth
       "command(atlctl jira attachment list)",
       "command(atlctl jira attachment download)",
       "command(atlctl wiki page get)",
+      "command(atlctl wiki page versions)",
       "command(atlctl wiki search)",
       "command(atlctl wiki page children)",
       "command(atlctl wiki comment list)",
@@ -134,6 +145,7 @@ prefix_rule(pattern=["atlctl", "jira", "search"], decision="allow")
 prefix_rule(pattern=["atlctl", "jira", "attachment", "list"], decision="allow")
 prefix_rule(pattern=["atlctl", "jira", "attachment", "download"], decision="allow")
 prefix_rule(pattern=["atlctl", "wiki", "page", "get"], decision="allow")
+prefix_rule(pattern=["atlctl", "wiki", "page", "versions"], decision="allow")
 prefix_rule(pattern=["atlctl", "wiki", "search"], decision="allow")
 prefix_rule(pattern=["atlctl", "wiki", "page", "children"], decision="allow")
 prefix_rule(pattern=["atlctl", "wiki", "comment", "list"], decision="allow")
@@ -150,6 +162,17 @@ prefix_rule(pattern=["atlctl", "jira", "issue", "transition"], decision="prompt"
 prefix_rule(pattern=["atlctl", "jira", "link", "create"], decision="prompt")
 prefix_rule(pattern=["atlctl", "jira", "attachment", "upload"], decision="prompt")
 prefix_rule(pattern=["atlctl", "jira", "attachment", "delete"], decision="prompt")
+prefix_rule(pattern=["atlctl", "wiki", "page", "create"], decision="prompt")
+prefix_rule(pattern=["atlctl", "wiki", "page", "update"], decision="prompt")
+prefix_rule(pattern=["atlctl", "wiki", "page", "move"], decision="prompt")
+prefix_rule(pattern=["atlctl", "wiki", "page", "delete"], decision="prompt")
+prefix_rule(pattern=["atlctl", "wiki", "page", "restore"], decision="prompt")
+prefix_rule(pattern=["atlctl", "wiki", "comment", "add"], decision="prompt")
+prefix_rule(pattern=["atlctl", "wiki", "comment", "delete"], decision="prompt")
+prefix_rule(pattern=["atlctl", "wiki", "label", "add"], decision="prompt")
+prefix_rule(pattern=["atlctl", "wiki", "label", "remove"], decision="prompt")
+prefix_rule(pattern=["atlctl", "wiki", "attachment", "upload"], decision="prompt")
+prefix_rule(pattern=["atlctl", "wiki", "attachment", "delete"], decision="prompt")
 ```
 
 Note: Prefix rules cannot exclude flags, so allowing `jira issue get`, `jira search`, `wiki page get`, `wiki search`, and the `attachment download` commands also allows `-o FILE`/`--dir DIR` writes of untrusted content to any path the user can write. Omit those rules if you want them to prompt.

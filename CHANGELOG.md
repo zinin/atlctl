@@ -22,3 +22,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Stage 2 Jira DC read commands: `jira comment get [--rendered]`, `jira issue transitions`, `jira project meta [--type]`, `jira project components`, `jira field search [--custom]`, `jira field options`, `jira link types`, and `jira user search` (`username=` param).
   - Stage 2 Jira DC write commands: `jira comment add|edit|delete`, `jira issue create|update|delete|transition`, `jira link create` (with cross-instance guard), and `jira attachment upload|delete` (explicit per-part `Content-Type`, partial upload exit `8`, mention scan, and post-delete verification).
   - Updated `skills/cli` with Jira write recipes, Jira wiki markup traps, and expanded host permission configs.
+- **Stage 3 — Wiki Writes:**
+  - Markdown → Confluence DC storage XHTML converter (`internal/convert/md_to_storage.go`, `goldmark` GFM, `ac:task-list`, callout macros, CDATA `]]>` splitting, language normalization, raw HTML escaping except table `<br/>`) with fuzzing.
+  - XHTML canonicalizer, deterministic 1-element-per-line diff pretty-printer, and lossless `Markdown editable` round-trip check (`internal/convert/canonical.go`).
+  - Confluence DC write & version APIs and CLI commands: `wiki page versions`, `wiki page create|update|move|delete|restore`, `wiki comment add|delete`, `wiki label add|remove`, `wiki attachment upload [--replace]|delete` (with optimistic `--base-version`, case-insensitive duplicate title guard, `movepage.action` confirmation polling, and `#1729` post-delete re-list check).
+  - Dev-only corpus converter comparison tool (`tools/convdiff`) and finalized Stage 3 skills and documentation.

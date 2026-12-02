@@ -10,7 +10,7 @@ Built for coding agents (Claude Code, Codex CLI, Google Antigravity, Grok) and h
 - **Attachments stay out of LLM context:** Downloads stream directly to disk (`docs/jira-attachments/<KEY>/`, `docs/wiki-attachments/<pageId>-<slug>/`) with symlink and path-traversal guards. Only metadata tables enter stdout.
 - **Data Center REST only:** Jira `/rest/api/2/*` (`POST /rest/api/2/search`, `username=` user search), Confluence DC `/rest/api/*`, `/rest/experimental/content/{id}/version`, `/rest/applinks/1.0/manifest`.
 - **Clean Confluence Markdown:** Lenient XML parsing (`encoding/xml`) + `html-to-markdown/v2` with custom rules for Confluence macros, GFM tables, task lists, mentions, and links — no HTML metadata comments or raw HTML tables.
-- **Safe writes (Stages 2–3):** Every mutating operation previews without `--yes` (exit code `10`), enforces `read_only`, restricts deletions to your own objects, and appends to `journal.jsonl` without bodies or tokens.
+- **Safe writes:** Every mutating operation previews without `--yes` (exit code `10`), enforces `read_only`, restricts deletions to your own objects, checks Confluence page versions and lossless Markdown editability, and appends to `journal.jsonl` without bodies or tokens.
 - **Single static binary:** Zero CGO, cross-compiled for Linux, macOS, and Windows (`amd64`/`arm64`).
 
 ## Installation
@@ -130,14 +130,29 @@ Write (preview with exit code `10` unless `--yes` is passed):
 - `atlctl jira attachment upload TARGET FILE... [--name NAME]`
 - `atlctl jira attachment delete TARGET ATTACHMENT_ID`
 
-### Confluence (Stage 1 — Read)
+### Confluence (Read & Write)
 
+Read:
 - `atlctl wiki page get TARGET [--format md|storage] [-o FILE] [--version N]`
+- `atlctl wiki page versions TARGET [--limit N]`
 - `atlctl wiki search [CQL] [--text WORDS] [--title WORDS] [--space S] [--type TYPE] [--limit N] [--start N] [-o FILE]`
 - `atlctl wiki page children TARGET [--limit N | --all]`
 - `atlctl wiki comment list TARGET [--limit N]`
 - `atlctl wiki attachment list TARGET`
 - `atlctl wiki attachment download TARGET [ID|NAME...] [--dir DIR] [--only FILTERS] [--force]`
+
+Write (preview with exit code `10` unless `--yes` is passed):
+- `atlctl wiki page create (--space S | --parent TARGET) --title T (--body-file F | --body T) [--format md|storage] [--allow-duplicate-title]`
+- `atlctl wiki page update TARGET --base-version N (--body-file F | --body T) [--format md|storage] [--title T] [--message M] [--minor] [--allow-duplicate-title]`
+- `atlctl wiki page move TARGET --parent TARGET [--position append|above|below]`
+- `atlctl wiki page delete TARGET`
+- `atlctl wiki page restore TARGET --version N [--message M]`
+- `atlctl wiki comment add TARGET (--body T | --body-file F) [--format md|storage] [--reply-to COMMENT_ID]`
+- `atlctl wiki comment delete COMMENT_ID [--page TARGET]`
+- `atlctl wiki label add TARGET LABEL...`
+- `atlctl wiki label remove TARGET LABEL`
+- `atlctl wiki attachment upload TARGET FILE... [--comment T] [--replace] [--name NAME]`
+- `atlctl wiki attachment delete TARGET ATTACHMENT_ID`
 
 Global flags: `--profile`, `--config`, `--json`, `-o/--output`, `-y/--yes`, `--debug`, `--timeout`.
 
