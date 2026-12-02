@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to `atlctl` are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- **Stage 1 — Core & Read:**
+  - Multi-instance YAML configuration (`config.yaml`, mode `0600`) with comment-preserving atomic saves, URL normalization, aliases, `Secret` masking, `TokenStore` interface, and `ATLCTL_URL`/`ATLCTL_TOKEN`/`ATLCTL_PRODUCT` env override.
+  - Hardened `httpx` transport with origin-locked Bearer PAT authentication, cross-origin redirect auth stripping, login-page/HTML detection, GET/HEAD-only retries honoring `Retry-After`, custom CA PEM support, 64 MiB JSON cap, streaming idle timeout, response URL rehosting, and `--debug` redaction.
+  - Six-rule profile/instance resolver with Jira project cache (`projects.json`, 7-day TTL) and target parsers for all Jira and Confluence Data Center URL forms (including `/x/<tiny>` short links).
+  - Management commands: `version`, `profile list|resolve|add|remove|use|unuse|default`, `auth login|logout|status`, `config show|path|alias add|remove`, `doctor`, and `completion`.
+  - Jira DC read commands: `jira issue get`, `jira search` (`POST /rest/api/2/search`), `jira attachment list`, `jira attachment download`.
+  - Confluence DC read commands: `wiki page get` (clean Markdown via lenient XML parser + `html-to-markdown/v2`, raw storage, `-o`, `--version`), `wiki search`, `wiki page children`, `wiki comment list`, `wiki attachment list`, `wiki attachment download`.
+  - Safe streaming attachment downloader with Windows/macOS/Linux filename sanitization, NFC/casefold collision handling, symlink escape protection, `.part` atomic writes, and Confluence chunked JPEG `rebuilt` handling.
+  - JSON (`schema_version: 1`) envelope, typed exit codes (`0..8, 10`), and `journal.jsonl` foundation.
+  - Plugin manifests (`.claude-plugin/plugin.json`, `.antigravity-plugin/plugin.json`), cross-platform install scripts (`scripts/install.sh`, `scripts/install.ps1`), and agent skills (`skills/cli`, `skills/setup`).
+- **Stage 2 — Jira Writes:**
+  - Write safety framework (`internal/safety`): preview/`--yes` gate (exit `10`), `read_only` enforcement before preview (exit `5`), own-object delete checks, optimistic version check helper, unified diff with 400-line truncation, Jira wiki Markdown trap warnings, and cross-process locked `journal.jsonl` rotation.
+  - Stage 2 Jira DC read commands: `jira comment get [--rendered]`, `jira issue transitions`, `jira project meta [--type]`, `jira project components`, `jira field search [--custom]`, `jira field options`, `jira link types`, and `jira user search` (`username=` param).
+  - Stage 2 Jira DC write commands: `jira comment add|edit|delete`, `jira issue create|update|delete|transition`, `jira link create` (with cross-instance guard), and `jira attachment upload|delete` (explicit per-part `Content-Type`, partial upload exit `8`, mention scan, and post-delete verification).
+  - Updated `skills/cli` with Jira write recipes, Jira wiki markup traps, and expanded host permission configs.
+- **Stage 3 — Wiki Writes:**
+  - Markdown → Confluence DC storage XHTML converter (`internal/convert/md_to_storage.go`, `goldmark` GFM, `ac:task-list`, callout macros, CDATA `]]>` splitting, language normalization, raw HTML escaping except table `<br/>`) with fuzzing.
+  - XHTML canonicalizer, deterministic 1-element-per-line diff pretty-printer, and lossless `Markdown editable` round-trip check (`internal/convert/canonical.go`).
+  - Confluence DC write & version APIs and CLI commands: `wiki page versions`, `wiki page create|update|move|delete|restore`, `wiki comment add|delete`, `wiki label add|remove`, `wiki attachment upload [--replace]|delete` (with optimistic `--base-version`, case-insensitive duplicate title guard, `movepage.action` confirmation polling, and `#1729` post-delete re-list check).
+  - Dev-only corpus converter comparison tool (`tools/convdiff`) and finalized Stage 3 skills and documentation.

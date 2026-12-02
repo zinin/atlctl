@@ -1,0 +1,23 @@
+{
+  "startAt": 2,
+  "maxResults": 2,
+  "total": 3,
+  "isLast": true,
+  "values": [
+    {
+      "fieldId": "customfield_10200",
+      "name": "Environment Type",
+      "required": true,
+      "schema": {
+        "type": "option",
+        "custom": "com.atlassian.jira.plugin.system.customfieldtypes:select",
+        "customId": 10200
+      },
+      "operations": ["set"],
+      "allowedValues": [
+        {"id": "100", "value": "Staging"},
+        {"id": "101", "value": "Production"}
+      ]
+    }
+  ]
+}

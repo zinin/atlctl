@@ -1,0 +1,18 @@
+[
+  {
+    "id": "10100",
+    "name": "backend",
+    "description": "Server-side services",
+    "lead": {
+      "name": "ipetrov",
+      "key": "JIRAUSER100",
+      "displayName": "Ivan Petrov",
+      "active": true
+    }
+  },
+  {
+    "id": "10101",
+    "name": "frontend",
+    "description": "Web UI"
+  }
+]

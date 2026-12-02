@@ -1,0 +1,5 @@
+/atlctl
+/atlctl.exe
+/dist/
+/.local/
+coverage.out

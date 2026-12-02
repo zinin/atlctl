@@ -1,0 +1,17 @@
+{
+  "id": "20001",
+  "author": {
+    "name": "ipetrov",
+    "key": "JIRAUSER100",
+    "displayName": "Ivan Petrov",
+    "active": true
+  },
+  "created": "2026-11-29T09:15:00.000+0300",
+  "updated": "2026-11-29T09:20:00.000+0300",
+  "body": "*Bold* and {{mono}} text.",
+  "renderedBody": "<p><b>Bold</b> and <tt>mono</tt> text.</p>",
+  "visibility": {
+    "type": "role",
+    "value": "Developers"
+  }
+}

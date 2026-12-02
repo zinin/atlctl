@@ -1,0 +1,27 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "atlctl",
+  "displayName": "atlctl",
+  "version": "0.1.0",
+  "description": "Multi-instance CLI and skills for Jira and Confluence Data Center without MCP",
+  "suggestedPrompts": [
+    "Read Jira ticket PROJ-123 and summarize it",
+    "Summarize Confluence page 123456",
+    "Download attachments of PROJ-123"
+  ],
+  "author": {
+    "name": "Alexander V. Zinin",
+    "email": "azinin@gmail.com",
+    "url": "https://github.com/zinin"
+  },
+  "repository": "https://github.com/zinin/atlctl",
+  "license": "MIT",
+  "keywords": [
+    "agent-skills",
+    "jira",
+    "confluence",
+    "atlassian",
+    "data-center",
+    "cli"
+  ]
+}

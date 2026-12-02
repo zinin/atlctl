@@ -1,0 +1,22 @@
+{
+  "start": 0,
+  "limit": 25,
+  "size": 1,
+  "totalSize": 1,
+  "results": [
+    {
+      "content": {
+        "id": "123456",
+        "type": "page",
+        "title": "Cameras",
+        "space": {"key": "~user", "name": "Personal Wiki"},
+        "_links": {"webui": "/pages/viewpage.action?pageId=123456"}
+      },
+      "title": "Cameras",
+      "excerpt": "Setup @@@hl@@@camera@@@endhl@@@ stream",
+      "url": "/pages/viewpage.action?pageId=123456",
+      "lastModified": "2026-11-30T13:31:00.000+03:00"
+    }
+  ],
+  "_links": {"base": "https://wiki.example.com"}
+}

@@ -1,0 +1,49 @@
+version: 2
+
+project_name: atlctl
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: atlctl
+    main: ./cmd/atlctl
+    binary: atlctl
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w -X github.com/zinin/atlctl/internal/version.Version={{.Version}} -X github.com/zinin/atlctl/internal/version.Commit={{.ShortCommit}} -X github.com/zinin/atlctl/internal/version.Date={{.Date}}
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    name_template: "atlctl_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - NOTICE
+      - README.md
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"

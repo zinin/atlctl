@@ -1,0 +1,116 @@
+# Jira Data Center Commands
+
+All Jira text (descriptions and comments) is returned and sent as **raw Jira wiki markup** — no Markdown conversion.
+
+## Supported Targets
+
+- Issue key: `PROJ-123` (case-insensitive)
+- Browse URL: `<base>/browse/PROJ-123` (query/fragment ignored)
+- Project URL: `<base>/projects/P/issues/PROJ-123`
+- REST URL: `<base>/rest/api/2/issue/PROJ-123`
+
+## Reading Issues & Metadata
+
+```bash
+atlctl jira issue get PROJ-123
+atlctl jira issue get PROJ-123 --comments all
+atlctl jira issue get PROJ-123 --comments 0
+atlctl jira issue get PROJ-123 --fields "Epic Link,customfield_10100"
+atlctl jira issue get PROJ-123 --all-fields
+atlctl jira issue get PROJ-123 --json
+atlctl jira issue get PROJ-123 -o /tmp/issue.txt
+
+atlctl jira comment get PROJ-123 20001 --rendered
+atlctl jira issue transitions PROJ-123
+atlctl jira project meta PROJ
+atlctl jira project meta PROJ --type Bug
+atlctl jira project components PROJ
+atlctl jira field search "epic" --custom
+atlctl jira field options "Environment Type" --project PROJ --type Bug
+atlctl jira field options customfield_10200 --issue PROJ-123
+atlctl jira link types
+atlctl jira user search petrov --project PROJ
+atlctl jira user search petrov --issue PROJ-123
+```
+
+Notes:
+- `jira user search` always uses Data Center `username=` (never cloud `query=`).
+- `jira issue transitions` and `jira project meta --type` cap printed allowed values at 20 (`…`) in text mode; `--json` returns the complete list.
+- `jira field search` places exact matches first; confirm the exact field name or ID before passing `--field`.
+
+## Searching with JQL
+
+`atlctl jira search` calls Data Center `POST /rest/api/2/search` with `validateQuery: true`.
+
+```bash
+atlctl jira search 'project = PROJ AND status != Done ORDER BY updated DESC'
+atlctl jira search 'assignee = currentUser()' --limit 100 --start 0 --fields "Epic Link"
+atlctl jira search 'text ~ "timeout"' --json
+```
+
+Default `--limit` is `50`, maximum `1000`.
+
+## Attachments (Read & Write)
+
+```bash
+atlctl jira attachment list PROJ-123
+atlctl jira attachment download PROJ-123
+atlctl jira attachment download PROJ-123 --only image/,.log
+atlctl jira attachment download PROJ-123 10501 "screen 1.jpg" --dir ./tmp/att
+atlctl jira attachment download PROJ-123 --force
+
+# Upload (preview first, then add --yes)
+atlctl jira attachment upload PROJ-123 screenshot.png
+atlctl jira attachment upload PROJ-123 screenshot.png --yes
+atlctl jira attachment upload PROJ-123 ./out.log --name debug.log
+
+# Delete your own attachment (preview lists !name / [^name] mentions in description & comments)
+atlctl jira attachment delete PROJ-123 10500
+atlctl jira attachment delete PROJ-123 10500 --yes
+```
+
+Files download straight to `<git-root>/docs/jira-attachments/<KEY>/` (or `<cwd>/docs/jira-attachments/<KEY>/` outside git). Only the metadata table and paths enter stdout; file contents are never printed. Always tell the user the directory where files were written.
+
+## Writing Comments, Issues, Transitions, and Links
+
+Always run write commands **without `--yes`** first (exit code `10`), review the preview and any Markdown trap warnings with the user, and re-run the exact same command with `--yes` only after approval.
+
+Text flags (`--body` / `--body-file`, `--description` / `--description-file`, `--comment` / `--comment-file`) accept `-` to read from stdin and normalize CRLF to LF.
+
+```bash
+# Comments
+atlctl jira comment add PROJ-123 --body 'Fixed in commit abc123.' --visibility role:Developers
+atlctl jira comment add PROJ-123 --body-file note.wiki --yes
+atlctl jira comment edit PROJ-123 20001 --body-file updated.wiki --yes
+atlctl jira comment delete PROJ-123 20001 --yes
+
+# Issues
+atlctl jira issue create --project PROJ --type Bug --summary 'Upload fails on spaces' \
+  --description-file desc.wiki --priority Major --assignee ipetrov \
+  --components backend --labels upload,urgent --field 'Epic Link=PROJ-50'
+atlctl jira issue update PROJ-123 --summary 'New summary' --add-label verified --remove-label wip
+atlctl jira issue update PROJ-123 --field 'Severity=High' --fields-json extra.json --yes
+atlctl jira issue transition PROJ-123 'Resolve Issue' --resolution Fixed --comment 'Deployed.' --yes
+atlctl jira issue delete PROJ-123 --yes              # requires creator=you, DELETE_ISSUES, and no subtasks (or --with-subtasks when all subtasks are also created by you)
+
+# Links (FROM <outward-phrase> TO; inward phrase automatically swaps sides)
+atlctl jira link create PROJ-1 blocks PROJ-2 --yes
+atlctl jira link create PROJ-2 'is blocked by' PROJ-1 --yes
+```
+
+Before creating or updating issues with custom fields, inspect `jira project meta P --type T` or `jira field options FIELD --issue KEY`. `--field` resolves field names or IDs and coerces values from Jira's schema (`user` → `{"name": ...}`, `option` → `{"value": ...}`, `priority`/`component`/`version` → `{"name": ...}`, comma-separated arrays); use `--fields-json FILE` for complex custom field payloads (its keys are field IDs such as `summary` or `customfield_10200`, not display names — only `--field` resolves display names).
+
+## Jira Wiki Markup Traps & Comment Guidelines
+
+Jira Data Center renders descriptions and comments with **Jira wiki markup**, not CommonMark. Avoid these real-world pitfalls:
+
+- **No Markdown bold or backticks:** `**bold**` and `` `code` `` / ```` ``` ```` do not render as intended. Use `*bold*`, `{{monospace}}`, and `{code:java}...{code}` (or `{noformat}...{noformat}`).
+- **Curly braces `{name}` are parsed as macros:** Even inside `{{...}}`, a single `{exKey}` (such as `{{/api/{exKey}}}`) breaks the surrounding monospace block. Write placeholders without curly braces (`<exKey>` or plain words), or escape them.
+- **Square brackets `[]` are parsed as links:** Text like `conforming[].signatures` splits into a broken link. Escape empty brackets as `\[\]`.
+- **Leading `#` is a numbered list, not a heading:** `# Title` turns into `1. Title`. Use `h2. Title` for headings, and `1)` or `-` for lists.
+- **Underscores `_`:** A single `_` strictly between letters/digits (`ERR_0001_02`) or escaped (`\_`) is safe, but double underscores (`__init__`) trigger emphasis/italic formatting — escape or wrap in `{{...}}`. Wrap URLs containing `_` in explicit links: `[label|https://example.com/a_b]`.
+- **Trailing period after bare URLs:** Jira excludes a trailing `.` immediately after a bare URL; keep sentence punctuation separate or use `[label|url]`.
+- **User mentions:** Use `[~username]` with the Jira `username` (from `jira user search`), never the display name.
+- **Images in comments:** Upload the image first with a filename containing only `[A-Za-z0-9._-]` (spaces break `!name|thumbnail!`), then embed it as `!screenshot.png|thumbnail!`. To replace an image, upload under a new filename; the old attachment stays until explicitly deleted.
+- **Always verify rendered HTML:** After posting or editing a comment, run `atlctl jira comment get KEY ID --rendered` and inspect `renderedBody` (stray `<del>`, `<em>`, or `<strong>` tags signal broken wiki markup) instead of trusting the write response alone.
+- **Comment tone:** Write concisely, colleague to colleague. Put the conclusion in the first sentence, support every claim with concrete evidence (HTTP status, issue key, log snippet, or link), and skip boilerplate headings or form-like sections inside comments.

@@ -1,0 +1,26 @@
+{
+  "results": [
+    {
+      "id": "501",
+      "type": "comment",
+      "history": {
+        "createdDate": "2026-11-29T10:00:00+03:00",
+        "createdBy": {"username": "asmirnova", "userKey": "uk2", "displayName": "Anna Smirnova"}
+      },
+      "extensions": {"location": "footer"},
+      "ancestors": [{"id": "123456", "type": "page"}],
+      "body": {"storage": {"value": "<p>Looks good</p>"}}
+    },
+    {
+      "id": "502",
+      "type": "comment",
+      "history": {
+        "createdDate": "2026-11-29T11:00:00+03:00",
+        "createdBy": {"username": "ipetrov", "userKey": "uk1", "displayName": "Ivan Petrov"}
+      },
+      "extensions": {"location": "inline"},
+      "ancestors": [{"id": "123456", "type": "page"}, {"id": "501", "type": "comment"}],
+      "body": {"storage": {"value": "<p>Fixed typo</p>"}}
+    }
+  ]
+}

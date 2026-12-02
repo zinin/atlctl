@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <id>abc</id>
+  <name>Wiki</name>
+  <typeId>confluence</typeId>
+  <version>10.2.1</version>
+  <url>https://wiki.example.com</url>
+</manifest>

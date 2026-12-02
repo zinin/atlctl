@@ -1,0 +1,384 @@
+package convert
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zinin/atlctl/internal/output"
+)
+
+func TestNormalizeCodeLanguage(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		{"python", "python", true},
+		{"py", "python", true},
+		{"js", "javascript", true},
+		{"sh", "bash", true},
+		{"shell", "bash", true},
+		{"yml", "yaml", true},
+		{"ps1", "powershell", true},
+		{"Go", "go", true},
+		{"c++", "cpp", true},
+		{"none", "none", true},
+		{"unknownlang", "", false},
+		{"", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := NormalizeCodeLanguage(tc.in)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("NormalizeCodeLanguage(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestMarkdownToStorageGoldenTable(t *testing.T) {
+	opts := MarkdownToStorageOptions{
+		BaseURL: "https://wiki.example.com",
+		PageID:  "123456",
+	}
+	cases := []string{
+		"md2storage_basic",
+		"md2storage_gfm",
+		"md2storage_links_images",
+	}
+	for _, name := range cases {
+		t.Run(name, func(t *testing.T) {
+			mdBytes, err := os.ReadFile(filepath.Join("..", "..", "testdata", "convert", name+".md"))
+			if err != nil {
+				t.Fatalf("read md: %v", err)
+			}
+			wantBytes, err := os.ReadFile(filepath.Join("..", "..", "testdata", "convert", name+".xml"))
+			if err != nil {
+				t.Fatalf("read xml: %v", err)
+			}
+			got, err := MarkdownToStorage(string(mdBytes), opts)
+			if err != nil {
+				t.Fatalf("MarkdownToStorage: %v", err)
+			}
+			want := strings.TrimSpace(string(wantBytes))
+			if got != want {
+				t.Fatalf("mismatch for %s:\ngot:\n%s\nwant:\n%s", name, got, want)
+			}
+			// Every generated XHTML storage fragment must parse cleanly via ParseStorage.
+			if _, err := ParseStorage(got); err != nil {
+				t.Fatalf("ParseStorage failed on generated XHTML for %s: %v\n%s", name, err, got)
+			}
+		})
+	}
+
+	// Verify all 6 callout types work case-insensitively.
+	for _, kind := range []string{"info", "note", "warning", "tip", "panel", "expand"} {
+		md := "> [!" + strings.ToUpper(kind) + "] Title\n> Body"
+		got, err := MarkdownToStorage(md, opts)
+		if err != nil {
+			t.Fatalf("callout %s: %v", kind, err)
+		}
+		if !strings.Contains(got, `ac:name="`+kind+`"`) || !strings.Contains(got, `<ac:parameter ac:name="title">Title</ac:parameter>`) {
+			t.Fatalf("callout %s unexpected output: %s", kind, got)
+		}
+	}
+}
+
+func TestMarkdownToStorageSplitsCDATASentinel(t *testing.T) {
+	md := "```xml\n<tag><![CDATA[inner]]></tag>\n```\n"
+	got, err := MarkdownToStorage(md, MarkdownToStorageOptions{})
+	if err != nil {
+		t.Fatalf("MarkdownToStorage: %v", err)
+	}
+	if !strings.Contains(got, "]]]]><![CDATA[>") {
+		t.Fatalf("expected split CDATA sentinel in output:\n%s", got)
+	}
+	root, err := ParseStorage(got)
+	if err != nil {
+		t.Fatalf("ParseStorage failed on split CDATA: %v\n%s", err, got)
+	}
+	if !strings.Contains(root.TextContent(), "<![CDATA[inner]]>") {
+		t.Fatalf("decoded CDATA text lost sentinel, got %q", root.TextContent())
+	}
+}
+
+func TestMarkdownToStorageEscapesEntitiesAndSpecialCases(t *testing.T) {
+	opts := MarkdownToStorageOptions{
+		BaseURL: "https://wiki.example.com",
+		PageID:  "123456",
+	}
+
+	cases := []struct {
+		name string
+		md   string
+		want string
+	}{
+		{
+			name: "backslash escapes in paragraph",
+			md:   `\*x\* \_y\_ \[z\]`,
+			want: `<p>*x* _y_ [z]</p>`,
+		},
+		{
+			name: "escaped pipe in table cell",
+			md:   "| Col |\n| --- |\n| a\\|b |\n",
+			want: `<table><tbody><tr><th>Col</th></tr><tr><td>a|b</td></tr></tbody></table>`,
+		},
+		{
+			name: "html entities and numeric references",
+			md:   `&amp; &copy; &#65; \&amp;`,
+			want: `<p>&amp; © A &amp;amp;</p>`,
+		},
+		{
+			name: "code span keeps raw text literal",
+			md:   "`\\*x\\* &copy;`",
+			want: `<p><code>\*x\* &amp;copy;</code></p>`,
+		},
+		{
+			name: "escaped callout title",
+			md:   "> [!info] A \\* B &amp; C\n> Body\n",
+			want: `<ac:structured-macro ac:name="info"><ac:parameter ac:name="title">A * B &amp; C</ac:parameter><ac:rich-text-body><p>Body</p></ac:rich-text-body></ac:structured-macro>`,
+		},
+		{
+			name: "escaped callout marker stays blockquote",
+			md:   "> \\[!note] Literal\n",
+			want: `<blockquote><p>[!note] Literal</p></blockquote>`,
+		},
+		{
+			name: "escaped link destination and title",
+			md:   `[click](https://example.org/a\(b\)?x=1&amp;y=2 "A \* B &copy;")`,
+			want: `<p><a href="https://example.org/a(b)?x=1&amp;y=2" title="A * B ©">click</a></p>`,
+		},
+		{
+			name: "escaped page link destination",
+			md:   `[A (B)](https://wiki.example.com/display/DEV/A+\(B\))`,
+			want: `<p><ac:link><ri:page ri:content-title="A (B)" ri:space-key="DEV"/></ac:link></p>`,
+		},
+		{
+			name: "escaped image alt and task item",
+			md:   "- [x] \\*done\\* &copy;\n\n![A \\* B](img\\_1.png)\n",
+			want: `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>complete</ac:task-status><ac:task-body>*done* ©</ac:task-body></ac:task></ac:task-list><p><ac:image ac:alt="A * B"><ri:attachment ri:filename="img_1.png"/></ac:image></p>`,
+		},
+		{
+			name: "multiline html block keeps closure line",
+			md:   "<!--\ncomment\n-->\n",
+			want: "<p>&lt;!--\ncomment\n--&gt;\n</p>",
+		},
+		{
+			name: "angle bracket email autolink",
+			md:   `<user@example.com>`,
+			want: `<p><a href="mailto:user@example.com">user@example.com</a></p>`,
+		},
+		{
+			name: "gfm linkified email autolink",
+			md:   `Contact user@example.com today.`,
+			want: `<p>Contact <a href="mailto:user@example.com">user@example.com</a> today.</p>`,
+		},
+		{
+			name: "rich inline page link equal to title preserves markup",
+			md:   `[**Home**](https://wiki.example.com/display/DEV/Home)`,
+			want: `<p><ac:link><ri:page ri:content-title="Home" ri:space-key="DEV"/><ac:link-body><strong>Home</strong></ac:link-body></ac:link></p>`,
+		},
+		{
+			name: "rich and plain attachment links",
+			md:   `[**doc.pdf**](https://wiki.example.com/download/attachments/123456/doc.pdf) [Download](https://wiki.example.com/download/attachments/123456/doc.pdf) [doc.pdf](https://wiki.example.com/download/attachments/123456/doc.pdf)`,
+			want: `<p><ac:link><ri:attachment ri:filename="doc.pdf"/><ac:link-body><strong>doc.pdf</strong></ac:link-body></ac:link> <ac:link><ri:attachment ri:filename="doc.pdf"/><ac:plain-text-link-body><![CDATA[Download]]></ac:plain-text-link-body></ac:link> <ac:link><ri:attachment ri:filename="doc.pdf"/></ac:link></p>`,
+		},
+		{
+			name: "page link with fragment stays standard hyperlink",
+			md:   `[s](https://wiki.example.com/display/DEV/Page#Section)`,
+			want: `<p><a href="https://wiki.example.com/display/DEV/Page#Section">s</a></p>`,
+		},
+		{
+			name: "page link with query stays standard hyperlink",
+			md:   `[s](https://wiki.example.com/display/DEV/Page?focusedCommentId=1)`,
+			want: `<p><a href="https://wiki.example.com/display/DEV/Page?focusedCommentId=1">s</a></p>`,
+		},
+		{
+			name: "attachment link with fragment stays standard hyperlink",
+			md:   `[r](https://wiki.example.com/download/attachments/123456/report.pdf#page=3)`,
+			want: `<p><a href="https://wiki.example.com/download/attachments/123456/report.pdf#page=3">r</a></p>`,
+		},
+		{
+			name: "attachment link with query strips query into ri:attachment",
+			md:   `[r](https://wiki.example.com/download/attachments/123456/report.pdf?version=2&modificationDate=1&api=v2)`,
+			want: `<p><ac:link><ri:attachment ri:filename="report.pdf"/><ac:plain-text-link-body><![CDATA[r]]></ac:plain-text-link-body></ac:link></p>`,
+		},
+		{
+			name: "attachment image with query strips query into ri:attachment",
+			md:   `![a](https://wiki.example.com/download/attachments/123456/pic.png?version=1)`,
+			want: `<p><ac:image ac:alt="a"><ri:attachment ri:filename="pic.png"/></ac:image></p>`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := MarkdownToStorage(tc.md, opts)
+			if err != nil {
+				t.Fatalf("MarkdownToStorage: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got:\n%s\nwant:\n%s", got, tc.want)
+			}
+			if _, err := ParseStorage(got); err != nil {
+				t.Fatalf("ParseStorage failed: %v\n%s", err, got)
+			}
+		})
+	}
+}
+
+func TestMarkdownToStorageNestingDepthGuards(t *testing.T) {
+	assertTooDeep := func(t *testing.T, err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("expected markdown_too_deep error, got nil")
+		}
+		var ce *output.CLIError
+		if !errors.As(err, &ce) || ce.Code != "markdown_too_deep" || ce.ExitCode != output.ExitUsage {
+			t.Fatalf("expected ExitUsage/markdown_too_deep, got %#v (%v)", err, err)
+		}
+	}
+
+	t.Run("300_blockquotes_rejected_pre_parse", func(t *testing.T) {
+		_, err := MarkdownToStorage(strings.Repeat(">", 300)+"x", MarkdownToStorageOptions{})
+		assertTooDeep(t, err)
+	})
+
+	t.Run("100k_list_markers_single_line_fast", func(t *testing.T) {
+		in := strings.Repeat("+ ", 100000) + "x"
+		start := time.Now()
+		_, err := MarkdownToStorage(in, MarkdownToStorageOptions{})
+		elapsed := time.Since(start)
+		assertTooDeep(t, err)
+		if elapsed >= time.Second {
+			t.Fatalf("100k markers took %v, want well under 1s", elapsed)
+		}
+	})
+
+	t.Run("200_blockquotes_fuzz_counterexample", func(t *testing.T) {
+		out, err := MarkdownToStorage(strings.Repeat(">", 200)+"0", MarkdownToStorageOptions{})
+		if err != nil {
+			assertTooDeep(t, err)
+			return
+		}
+		if _, perr := ParseStorage(out); perr != nil {
+			t.Fatalf("ParseStorage rejected output: %v", perr)
+		}
+	})
+
+	t.Run("multiline_indented_list_rejected_post_render", func(t *testing.T) {
+		var b strings.Builder
+		for i := 0; i < 205; i++ {
+			b.WriteString(strings.Repeat("  ", i))
+			b.WriteString("- x\n")
+		}
+		_, err := MarkdownToStorage(b.String(), MarkdownToStorageOptions{})
+		assertTooDeep(t, err)
+	})
+}
+
+func TestMarkdownToStorageUnsafeURLSchemes(t *testing.T) {
+	opts := MarkdownToStorageOptions{
+		BaseURL: "https://wiki.example.com",
+		PageID:  "123456",
+	}
+
+	unsafeCases := []struct {
+		name string
+		md   string
+	}{
+		{"javascript_link", `[x](javascript:alert(1))`},
+		{"javascript_upper", `[x](JAVASCRIPT:alert(1))`},
+		{"javascript_control_entity", `[x](java&#9;script:alert(1))`},
+		{"javascript_autolink", `<javascript:alert(1)>`},
+		{"data_html_image", `![a](data:text/html;base64,PHNjcmlwdD4=)`},
+		{"vbscript_link", `[x](vbscript:msgbox)`},
+	}
+	for _, tc := range unsafeCases {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			_, err := MarkdownToStorage(tc.md, opts)
+			if err == nil {
+				t.Fatalf("expected unsafe_url error for %q, got nil", tc.md)
+			}
+			var ce *output.CLIError
+			if !errors.As(err, &ce) || ce.Code != "unsafe_url" || ce.ExitCode != output.ExitUsage {
+				t.Fatalf("expected ExitUsage/unsafe_url for %q, got %#v (%v)", tc.md, err, err)
+			}
+		})
+	}
+
+	safeCases := []struct {
+		name string
+		md   string
+		want string
+	}{
+		{
+			name: "data_image_png",
+			md:   `![a](data:image/png;base64,iVBORw0KGgo=)`,
+			want: `<p><ac:image ac:alt="a"><ri:url ri:value="data:image/png;base64,iVBORw0KGgo="/></ac:image></p>`,
+		},
+		{
+			name: "https_link",
+			md:   `[x](https://example.com)`,
+			want: `<p><a href="https://example.com">x</a></p>`,
+		},
+		{
+			name: "mailto_link",
+			md:   `[x](mailto:a@b.c)`,
+			want: `<p><a href="mailto:a@b.c">x</a></p>`,
+		},
+		{
+			name: "file_link",
+			md:   `[x](file://server/share)`,
+			want: `<p><a href="file://server/share">x</a></p>`,
+		},
+		{
+			name: "user_mention",
+			md:   `[@u](user:u)`,
+			want: `<p><ac:link><ri:user ri:username="u"/></ac:link></p>`,
+		},
+	}
+	for _, tc := range safeCases {
+		t.Run("allow_"+tc.name, func(t *testing.T) {
+			got, err := MarkdownToStorage(tc.md, opts)
+			if err != nil {
+				t.Fatalf("unexpected error for %q: %v", tc.md, err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func FuzzMarkdownToStorage(f *testing.F) {
+	seeds := []string{
+		"# Hello\n\n**bold** `code`",
+		"```go\nif a > b && c < d { _ = \"]]>\" }\n```",
+		"> [!info] Title\n> line 1\n>\n> - [x] task\n",
+		"| a | b |\n| - | - |\n| 1<br>2 | <script>x</script> |\n",
+		"![alt](pic.png) [@u](user:u) [p](https://wiki.example.com/display/S/T)",
+		"\x00\x07\x0b<div>raw</div>]]>",
+		strings.Repeat(">", 200) + "0",
+	}
+	for _, s := range seeds {
+		f.Add(s)
+	}
+	opts := MarkdownToStorageOptions{BaseURL: "https://wiki.example.com", PageID: "42"}
+	f.Fuzz(func(t *testing.T, md string) {
+		if len(md) > 64*1024 {
+			return
+		}
+		out, err := MarkdownToStorage(md, opts)
+		if err != nil {
+			return
+		}
+		if _, perr := ParseStorage(out); perr != nil {
+			t.Fatalf("ParseStorage failed on MarkdownToStorage output: %v\nmd=%q\nout=%q", perr, md, out)
+		}
+		if verr := ValidateStorage(out); verr != nil {
+			t.Fatalf("ValidateStorage failed on MarkdownToStorage output: %v\nmd=%q\nout=%q", verr, md, out)
+		}
+	})
+}

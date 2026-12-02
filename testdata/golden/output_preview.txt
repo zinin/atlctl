@@ -1,0 +1,8 @@
+[personal · jira.example.com]
+PREVIEW — nothing has been changed. Re-run the same command with --yes to apply.
+Operation: add comment to PROJ-123 (Upload fails)
+Body:
+| line 1
+| line 2
+Warnings:
+  line 1: "**...**" looks like Markdown; Jira wiki bold is *...*

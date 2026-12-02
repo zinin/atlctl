@@ -1,0 +1,50 @@
+{
+  "transitions": [
+    {
+      "id": "11",
+      "name": "Start Progress",
+      "to": {
+        "id": "3",
+        "name": "In Progress"
+      },
+      "fields": {}
+    },
+    {
+      "id": "31",
+      "name": "Resolve Issue",
+      "to": {
+        "id": "5",
+        "name": "Resolved"
+      },
+      "fields": {
+        "resolution": {
+          "required": true,
+          "name": "Resolution",
+          "schema": {
+            "type": "resolution",
+            "system": "resolution"
+          },
+          "operations": ["set"],
+          "allowedValues": [
+            {"id": "1", "name": "Fixed"},
+            {"id": "2", "name": "Won't Fix"}
+          ]
+        },
+        "customfield_10200": {
+          "required": false,
+          "name": "Environment Type",
+          "schema": {
+            "type": "option",
+            "custom": "com.atlassian.jira.plugin.system.customfieldtypes:select",
+            "customId": 10200
+          },
+          "operations": ["set"],
+          "allowedValues": [
+            {"id": "100", "value": "Staging"},
+            {"id": "101", "value": "Production"}
+          ]
+        }
+      }
+    }
+  ]
+}

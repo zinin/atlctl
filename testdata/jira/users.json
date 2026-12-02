@@ -1,0 +1,14 @@
+[
+  {
+    "name": "ipetrov",
+    "key": "JIRAUSER100",
+    "displayName": "Ivan Petrov",
+    "active": true
+  },
+  {
+    "name": "asmirnova",
+    "key": "JIRAUSER101",
+    "displayName": "Anna Smirnova",
+    "active": false
+  }
+]

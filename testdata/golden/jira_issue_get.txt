@@ -1,0 +1,26 @@
+[personal · <HOST>]
+PROJ-123: Upload fails for files with spaces
+Type: Bug | Status: In Progress | Priority: Major | Resolution: —
+Assignee: Ivan Petrov (ipetrov) | Reporter: Anna Smirnova (asmirnova)
+Created: 2026-11-28 10:02+03:00 | Updated: 2026-11-30 13:31+03:00
+Due: 2026-12-15
+Labels: upload | Components: backend | Fix versions: 1.4 | Affects versions: 1.3 | Parent: PROJ-100
+Environment: staging
+Subtasks:
+  PROJ-125 (Open) Add unit test
+Links:
+  blocks PROJ-124 (Open) Retry upload on 502
+External links:
+  mentioned in: Page — https://wiki.example.com/pages/viewpage.action?pageId=123456
+Attachments (2):
+  ID     SIZE    TYPE        CREATED                 AUTHOR   NAME
+  10500  1.2 MB  image/jpeg  2026-11-30 13:31+03:00  ipetrov  screen 1.jpg
+  10501  4.0 KB  text/plain  2026-11-30 13:32+03:00  ipetrov  upload.log
+Description:
+Reproduced on *develop* with {{a b.txt}}.
+Comments (2 of 3):
+1 earlier comments omitted; use --comments all
+--- 20002 · Ivan Petrov (ipetrov) · 2026-11-30 13:35+03:00
+Second comment with [^upload.log].
+--- 20003 · Ivan Petrov (ipetrov) · 2026-11-30 14:00+03:00
+Third comment.

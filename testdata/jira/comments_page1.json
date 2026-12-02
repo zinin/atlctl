@@ -1,0 +1,21 @@
+{
+  "startAt": 0,
+  "maxResults": 2,
+  "total": 3,
+  "comments": [
+    {
+      "id": "20001",
+      "author": {"name": "asmirnova", "key": "JIRAUSER1002", "displayName": "Anna Smirnova", "active": true},
+      "created": "2026-11-29T09:15:00.000+0300",
+      "updated": "2026-11-29T09:15:00.000+0300",
+      "body": "First comment."
+    },
+    {
+      "id": "20002",
+      "author": {"name": "ipetrov", "key": "JIRAUSER1001", "displayName": "Ivan Petrov", "active": true},
+      "created": "2026-11-30T13:35:00.000+0300",
+      "updated": "2026-11-30T13:35:00.000+0300",
+      "body": "Second comment with [^upload.log]."
+    }
+  ]
+}

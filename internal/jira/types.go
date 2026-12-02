@@ -1,0 +1,236 @@
+package jira
+
+// ServerInfo holds Jira DC /rest/api/2/serverInfo metadata.
+type ServerInfo struct {
+	BaseURL        string `json:"base_url"`
+	Version        string `json:"version"`
+	DeploymentType string `json:"deployment_type,omitempty"`
+	ServerTitle    string `json:"server_title,omitempty"`
+}
+
+// User represents a Jira DC user (§9.4).
+type User struct {
+	Username    string `json:"username"`
+	Key         string `json:"key"`
+	DisplayName string `json:"display_name"`
+	Active      bool   `json:"active"`
+}
+
+// Field represents a Jira field from /rest/api/2/field.
+type Field struct {
+	ID     string      `json:"id"`
+	Name   string      `json:"name"`
+	Custom bool        `json:"custom"`
+	Schema FieldSchema `json:"schema,omitempty"`
+}
+
+// FieldSchema describes a Jira field's schema type.
+type FieldSchema struct {
+	Type     string `json:"type,omitempty"`
+	Items    string `json:"items,omitempty"`
+	System   string `json:"system,omitempty"`
+	Custom   string `json:"custom,omitempty"`
+	CustomID int    `json:"custom_id,omitempty"`
+}
+
+// IssueRef is a compact reference to a related Jira issue.
+type IssueRef struct {
+	Key     string `json:"key"`
+	Summary string `json:"summary"`
+	Status  string `json:"status"`
+}
+
+// IssueLink describes a link between two Jira issues (§9.4).
+type IssueLink struct {
+	ID        string   `json:"id"`
+	Type      string   `json:"type"`
+	Direction string   `json:"direction"`
+	Phrase    string   `json:"phrase"`
+	Issue     IssueRef `json:"issue"`
+}
+
+// RemoteLink describes an external web/wiki link on a Jira issue (§9.4).
+type RemoteLink struct {
+	ID           string `json:"id"`
+	Title        string `json:"title"`
+	URL          string `json:"url"`
+	Relationship string `json:"relationship"`
+	Application  string `json:"application"`
+}
+
+// Attachment describes a Jira issue attachment (§9.4).
+type Attachment struct {
+	ID         string `json:"id"`
+	Filename   string `json:"filename"`
+	Size       int64  `json:"size"`
+	MIMEType   string `json:"mime_type"`
+	Created    string `json:"created"`
+	Author     *User  `json:"author"`
+	ContentURL string `json:"-"`
+}
+
+// CommentVisibility represents a Jira comment restriction.
+type CommentVisibility struct {
+	Type  string `json:"type"`
+	Value string `json:"value"`
+}
+
+// Comment represents a Jira issue comment (§9.4).
+type Comment struct {
+	ID           string             `json:"id"`
+	Author       *User              `json:"author"`
+	Created      string             `json:"created"`
+	Updated      string             `json:"updated"`
+	Body         string             `json:"body"`
+	Visibility   *CommentVisibility `json:"visibility"`
+	RenderedBody string             `json:"rendered_body,omitempty"`
+}
+
+// CommentsPage holds a window of comments for an issue (§9.4).
+type CommentsPage struct {
+	Total int       `json:"total"`
+	Shown int       `json:"shown"`
+	Items []Comment `json:"items"`
+}
+
+// Issue is the full structured representation of a Jira issue (§9.4).
+type Issue struct {
+	Key              string            `json:"key"`
+	ID               string            `json:"id"`
+	URL              string            `json:"url"`
+	Summary          string            `json:"summary"`
+	Type             string            `json:"type"`
+	Status           string            `json:"status"`
+	StatusCategory   string            `json:"status_category"`
+	Priority         string            `json:"priority"`
+	Resolution       *string           `json:"resolution"`
+	Assignee         *User             `json:"assignee"`
+	Reporter         *User             `json:"reporter"`
+	Creator          *User             `json:"creator"`
+	Created          string            `json:"created"`
+	Updated          string            `json:"updated"`
+	Due              *string           `json:"due"`
+	Labels           []string          `json:"labels"`
+	Components       []string          `json:"components"`
+	FixVersions      []string          `json:"fix_versions"`
+	AffectsVersions  []string          `json:"affects_versions"`
+	Parent           *IssueRef         `json:"parent"`
+	Subtasks         []IssueRef        `json:"subtasks"`
+	Links            []IssueLink       `json:"links"`
+	RemoteLinks      []RemoteLink      `json:"remote_links"`
+	RemoteLinksError string            `json:"remote_links_error,omitempty"`
+	Attachments      []Attachment      `json:"attachments"`
+	Description      string            `json:"description"`
+	Environment      string            `json:"environment,omitempty"`
+	CustomFields     map[string]string `json:"custom_fields"`
+	Comments         CommentsPage      `json:"comments"`
+}
+
+// SearchItem represents one row in a Jira JQL search result (§9.4).
+type SearchItem struct {
+	Key         string            `json:"key"`
+	Type        string            `json:"type"`
+	Status      string            `json:"status"`
+	Priority    string            `json:"priority"`
+	Assignee    *User             `json:"assignee"`
+	Updated     string            `json:"updated"`
+	Summary     string            `json:"summary"`
+	ExtraFields map[string]string `json:"extra_fields,omitempty"`
+}
+
+// SearchResult holds paginated JQL search results (§9.4).
+type SearchResult struct {
+	Total  int          `json:"total"`
+	Start  int          `json:"start"`
+	Limit  int          `json:"limit"`
+	Issues []SearchItem `json:"issues"`
+}
+
+// AllowedValue represents one permitted value for a Jira field.
+type AllowedValue struct {
+	ID    string `json:"id,omitempty"`
+	Name  string `json:"name,omitempty"`
+	Value string `json:"value,omitempty"`
+}
+
+// Display returns the human-readable label for an AllowedValue (value, name, or id).
+func (a AllowedValue) Display() string {
+	if a.Value != "" {
+		return a.Value
+	}
+	if a.Name != "" {
+		return a.Name
+	}
+	return a.ID
+}
+
+// FormatSchemaType formats a Jira FieldSchema into a concise type string (e.g. "array<option>").
+func FormatSchemaType(s FieldSchema) string {
+	if s.Type == "array" && s.Items != "" {
+		return "array<" + s.Items + ">"
+	}
+	if s.Type != "" {
+		return s.Type
+	}
+	if s.System != "" {
+		return s.System
+	}
+	return "any"
+}
+
+// TransitionField describes a field shown on a Jira workflow transition screen (§9.4).
+type TransitionField struct {
+	ID              string         `json:"id"`
+	Name            string         `json:"name"`
+	Required        bool           `json:"required"`
+	HasDefaultValue bool           `json:"has_default_value"`
+	Type            string         `json:"type"`
+	Schema          FieldSchema    `json:"schema,omitempty"`
+	AllowedValues   []AllowedValue `json:"allowed_values"`
+}
+
+// Transition represents an available Jira workflow transition (§9.4).
+type Transition struct {
+	ID       string            `json:"id"`
+	Name     string            `json:"name"`
+	ToStatus string            `json:"to_status"`
+	Fields   []TransitionField `json:"fields"`
+}
+
+// IssueTypeMeta describes an issue type returned by createmeta (§11.3).
+type IssueTypeMeta struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Subtask     bool   `json:"subtask"`
+}
+
+// FieldMeta describes a Jira field's create/edit metadata and allowed values (§11.3).
+type FieldMeta struct {
+	ID              string         `json:"id"`
+	Name            string         `json:"name"`
+	Required        bool           `json:"required"`
+	Schema          FieldSchema    `json:"schema,omitempty"`
+	Operations      []string       `json:"operations"`
+	AllowedValues   []AllowedValue `json:"allowed_values"`
+	HasDefaultValue bool           `json:"has_default_value,omitempty"`
+}
+
+// LinkType describes a Jira issue link type (§11.3).
+type LinkType struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Inward  string `json:"inward"`
+	Outward string `json:"outward"`
+}
+
+// Component describes a Jira project component (§11.3).
+type Component struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Lead        *User  `json:"lead"`
+}
+
+// Permissions maps Jira permission keys (e.g. "DELETE_ISSUES") to whether the user holds them.
+type Permissions map[string]bool
