@@ -377,5 +377,8 @@ func FuzzMarkdownToStorage(f *testing.F) {
 		if _, perr := ParseStorage(out); perr != nil {
 			t.Fatalf("ParseStorage failed on MarkdownToStorage output: %v\nmd=%q\nout=%q", perr, md, out)
 		}
+		if verr := ValidateStorage(out); verr != nil {
+			t.Fatalf("ValidateStorage failed on MarkdownToStorage output: %v\nmd=%q\nout=%q", verr, md, out)
+		}
 	})
 }

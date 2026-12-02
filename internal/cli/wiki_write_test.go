@@ -862,6 +862,23 @@ func TestWikiPageWriteSafetyChecksAndEdgeCases(t *testing.T) {
 	if unsafeErrObj["code"] != "unsafe_url" {
 		t.Fatalf("unsafe url error.code = %#v, want unsafe_url", unsafeErrObj["code"])
 	}
+
+	// 15. Malformed storage XHTML (<p><b>x</p>) rejected strictly with invalid_storage_xhtml before any PUT.
+	malformedXML := filepath.Join(tmp, "malformed.xml")
+	_ = os.WriteFile(malformedXML, []byte("<p><b>x</p>"), 0o600)
+	ws.mutations = nil
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "update", "100", "--base-version", "5", "--body-file", malformedXML, "--format", "storage", "--yes", "--json")
+	if code != output.ExitUsage || len(ws.mutations) != 0 {
+		t.Fatalf("malformed storage update: code=%d mutations=%d out=%s err=%s", code, len(ws.mutations), out, errOut)
+	}
+	var badXMLEnv map[string]any
+	if err := json.Unmarshal([]byte(errOut), &badXMLEnv); err != nil {
+		t.Fatalf("unmarshal malformed storage JSON error: %v\nstderr=%s\nstdout=%s", err, errOut, out)
+	}
+	badXMLErrObj := badXMLEnv["error"].(map[string]any)
+	if badXMLErrObj["code"] != "invalid_storage_xhtml" {
+		t.Fatalf("malformed storage error.code = %#v, want invalid_storage_xhtml", badXMLErrObj["code"])
+	}
 }
 
 func TestWikiPageMoveSameParentUnconfirmedReporting(t *testing.T) {

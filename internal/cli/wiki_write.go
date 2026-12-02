@@ -108,7 +108,7 @@ func resolveWikiInputFormat(explicitFlag, filePath string) (string, error) {
 }
 
 func validateStorageInput(raw string) error {
-	if _, err := convert.ParseStorage(raw); err != nil {
+	if err := convert.ValidateStorage(raw); err != nil {
 		return output.WrapError(output.ExitUsage, "invalid_storage_xhtml", err.Error(),
 			"fix the XHTML syntax error before uploading", err)
 	}

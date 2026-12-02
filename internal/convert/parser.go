@@ -229,6 +229,73 @@ func ParseStorage(raw string) (*Node, error) {
 	return root, nil
 }
 
+// ValidateStorage strictly checks Confluence storage XHTML well-formedness before
+// uploading user-supplied or generated storage bodies (strict XML with HTML named
+// entities and no auto-close, while allowing undeclared ac:/ri: namespace prefixes).
+func ValidateStorage(raw string) error {
+	if len(raw) > MaxStorageBytes {
+		return output.NewError(
+			output.ExitError,
+			"storage_too_large",
+			fmt.Sprintf("cannot parse page storage: body size %d exceeds %d byte limit", len(raw), MaxStorageBytes),
+			"use --format storage to inspect raw XHTML",
+		)
+	}
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+
+	wrapped := "<" + syntheticRootTag + ">" + raw + "</" + syntheticRootTag + ">"
+	dec := xml.NewDecoder(strings.NewReader(wrapped))
+	dec.Strict = true
+	dec.Entity = xml.HTMLEntity
+
+	seenSyntheticRoot := false
+	depth := 0
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			line := 1
+			var se *xml.SyntaxError
+			if errors.As(err, &se) && se.Line > 0 {
+				line = se.Line
+			}
+			return output.WrapError(
+				output.ExitError,
+				"storage_parse_error",
+				fmt.Sprintf("cannot parse page storage (line %d): %v", line, err),
+				"fix the XHTML syntax error before uploading",
+				err,
+			)
+		}
+
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if !seenSyntheticRoot && qualifiedName(t.Name) == syntheticRootTag {
+				seenSyntheticRoot = true
+				continue
+			}
+			depth++
+			if depth > MaxDepth {
+				return output.NewError(
+					output.ExitError,
+					"storage_too_deep",
+					fmt.Sprintf("cannot parse page storage: element nesting exceeds limit of %d", MaxDepth),
+					"use --format storage to inspect raw XHTML",
+				)
+			}
+		case xml.EndElement:
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	return nil
+}
+
 // ToHTMLNode converts our storage AST into a golang.org/x/net/html document tree
 // while preserving full prefixed element and attribute names (e.g. "ac:structured-macro").
 func ToHTMLNode(root *Node) *html.Node {

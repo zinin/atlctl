@@ -1,6 +1,9 @@
 package convert
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -54,4 +57,74 @@ func TestParseStorageDepthAndSizeLimits(t *testing.T) {
 	if _, err := ParseStorage(oversized); output.ExitCodeOf(err) != output.ExitError {
 		t.Fatalf("expected ExitError (1) on oversized storage, got %v", err)
 	}
+}
+
+func TestValidateStorageStrictWellFormedness(t *testing.T) {
+	invalidCases := []struct {
+		name string
+		raw  string
+	}{
+		{"mismatched_closing_tag", `<p><b>x</p>`},
+		{"bare_ampersand", `<p>A & B</p>`},
+		{"unclosed_p", `<p>unclosed`},
+		{"unclosed_macro", `<ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[x]]></ac:plain-text-body>`},
+		{"unclosed_br", `<p><br></p>`},
+		{"unquoted_attr", `<p class=x>y</p>`},
+	}
+	for _, tc := range invalidCases {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			err := ValidateStorage(tc.raw)
+			if err == nil {
+				t.Fatalf("expected ValidateStorage to reject %q", tc.raw)
+			}
+			var ce *output.CLIError
+			if !errors.As(err, &ce) || ce.Code != "storage_parse_error" {
+				t.Fatalf("expected storage_parse_error for %q, got %#v (%v)", tc.raw, err, err)
+			}
+		})
+	}
+
+	t.Run("multiline_error_reports_line_number", func(t *testing.T) {
+		err := ValidateStorage("<p>line 1</p>\n<p>line 2</p>\n<p><b>bad</p>")
+		if err == nil || !strings.Contains(err.Error(), "line 3") {
+			t.Fatalf("expected error mentioning line 3, got %v", err)
+		}
+	})
+
+	t.Run("accepts_valid_storage_entities_cdata_and_prefixes", func(t *testing.T) {
+		valid := `<p>a&nbsp;b &mdash; &#169;</p><ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[x < y]]></ac:plain-text-body></ac:structured-macro><p><ac:link><ri:page ri:content-title="T"/></ac:link><br/></p>`
+		if err := ValidateStorage(valid); err != nil {
+			t.Fatalf("expected valid storage to pass, got %v", err)
+		}
+	})
+
+	t.Run("accepts_testdata_convert_xml_fixtures", func(t *testing.T) {
+		matches, err := filepath.Glob(filepath.Join("..", "..", "testdata", "convert", "*.xml"))
+		if err != nil || len(matches) == 0 {
+			t.Fatalf("glob testdata/convert/*.xml: matches=%v err=%v", matches, err)
+		}
+		for _, p := range matches {
+			data, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatalf("read %s: %v", p, err)
+			}
+			if err := ValidateStorage(string(data)); err != nil {
+				t.Fatalf("ValidateStorage(%s) failed: %v", p, err)
+			}
+		}
+	})
+
+	t.Run("enforces_depth_and_size_limits", func(t *testing.T) {
+		deep := strings.Repeat("<div>", MaxDepth+1) + "x" + strings.Repeat("</div>", MaxDepth+1)
+		err := ValidateStorage(deep)
+		var ce *output.CLIError
+		if !errors.As(err, &ce) || ce.Code != "storage_too_deep" {
+			t.Fatalf("expected storage_too_deep, got %#v (%v)", err, err)
+		}
+		oversized := strings.Repeat("a", MaxStorageBytes+1)
+		err = ValidateStorage(oversized)
+		if !errors.As(err, &ce) || ce.Code != "storage_too_large" {
+			t.Fatalf("expected storage_too_large, got %#v (%v)", err, err)
+		}
+	})
 }
