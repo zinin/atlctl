@@ -404,3 +404,69 @@ func TestDomainErrorsHaveNoCLIFlagsOrCommands(t *testing.T) {
 	_, _, err = c.CurrentUser(context.Background())
 	checkNoCLI("CurrentUser", err)
 }
+
+func TestBuildCQLPreservesTrailingOrderBy(t *testing.T) {
+	tests := []struct {
+		name string
+		opts SearchOptions
+		want string
+	}{
+		{
+			name: "raw_order_by_with_space",
+			opts: SearchOptions{CQL: "type = page ORDER BY created DESC", Space: "DEV"},
+			want: `(type = page) AND space = "DEV" ORDER BY created DESC`,
+		},
+		{
+			name: "raw_lowercase_order_by_with_text_and_type",
+			opts: SearchOptions{CQL: "label = ops OR label = runbook order by lastModified asc, title desc", Text: "backup", Type: "page"},
+			want: `(label = ops OR label = runbook) AND siteSearch ~ "backup" AND type = page order by lastModified asc, title desc`,
+		},
+		{
+			name: "order_by_inside_double_quotes_not_split",
+			opts: SearchOptions{CQL: `title ~ "how to order by date"`, Space: "DEV"},
+			want: `(title ~ "how to order by date") AND space = "DEV"`,
+		},
+		{
+			name: "order_by_inside_quotes_plus_real_trailing_order_by",
+			opts: SearchOptions{CQL: `title ~ "escaped \" order by x" AND text ~ 'order by y' ORDER BY created DESC`, Space: "DEV"},
+			want: `(title ~ "escaped \" order by x" AND text ~ 'order by y') AND space = "DEV" ORDER BY created DESC`,
+		},
+		{
+			name: "order_by_only_with_space_filter",
+			opts: SearchOptions{CQL: "ORDER BY created DESC", Space: "DEV"},
+			want: `space = "DEV" ORDER BY created DESC`,
+		},
+		{
+			name: "raw_order_by_without_extra_filters_kept_verbatim",
+			opts: SearchOptions{CQL: "type = page ORDER BY created DESC"},
+			want: "type = page ORDER BY created DESC",
+		},
+		{
+			name: "utf8_text_and_trailing_order_by",
+			opts: SearchOptions{CQL: `title ~ "Бэкап" ORDER BY lastModified DESC`, Space: "OPS"},
+			want: `(title ~ "Бэкап") AND space = "OPS" ORDER BY lastModified DESC`,
+		},
+		{
+			name: "paren_adjacent_order_by_and_multiline_ws",
+			opts: SearchOptions{CQL: "(type = page)ORDER\t\nBY created DESC", Space: "DEV"},
+			want: `((type = page)) AND space = "DEV" ORDER` + "\t\n" + `BY created DESC`,
+		},
+		{
+			name: "identifier_boundaries_not_split",
+			opts: SearchOptions{CQL: `label = reorder AND order_by = "1"`, Space: "DEV"},
+			want: `(label = reorder AND order_by = "1") AND space = "DEV"`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := BuildCQL(tc.opts)
+			if err != nil {
+				t.Fatalf("BuildCQL(%+v) error: %v", tc.opts, err)
+			}
+			if got != tc.want {
+				t.Fatalf("BuildCQL(%+v)\n got: %s\nwant: %s", tc.opts, got, tc.want)
+			}
+		})
+	}
+}

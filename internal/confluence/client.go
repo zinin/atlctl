@@ -228,30 +228,116 @@ type SearchOptions struct {
 
 // BuildCQL assembles a CQL query from SearchOptions (§11.5).
 func BuildCQL(opts SearchOptions) (string, error) {
-	var clauses []string
-	if strings.TrimSpace(opts.CQL) != "" {
-		clauses = append(clauses, "("+strings.TrimSpace(opts.CQL)+")")
-	}
-	if strings.TrimSpace(opts.Text) != "" {
-		clauses = append(clauses, fmt.Sprintf(`siteSearch ~ "%s"`, escapeCQLString(opts.Text)))
-	}
-	if strings.TrimSpace(opts.Title) != "" {
-		clauses = append(clauses, fmt.Sprintf(`title ~ "%s"`, escapeCQLString(opts.Title)))
-	}
-	if len(clauses) == 0 {
+	rawCQL := strings.TrimSpace(opts.CQL)
+	text := strings.TrimSpace(opts.Text)
+	title := strings.TrimSpace(opts.Title)
+	space := strings.TrimSpace(opts.Space)
+	typ := strings.TrimSpace(opts.Type)
+
+	if rawCQL == "" && text == "" && title == "" {
 		return "", output.NewError(output.ExitUsage, "missing_search_query",
 			"search requires a CQL query, text, or title", "")
 	}
-	if sp := strings.TrimSpace(opts.Space); sp != "" {
-		clauses = append(clauses, fmt.Sprintf(`space = "%s"`, escapeCQLString(sp)))
+	if rawCQL != "" && text == "" && title == "" && space == "" && typ == "" {
+		return rawCQL, nil
 	}
-	if tp := strings.TrimSpace(opts.Type); tp != "" {
-		clauses = append(clauses, fmt.Sprintf(`type = %s`, tp))
+
+	predicate, orderBy := splitCQLOrderBy(rawCQL)
+	var clauses []string
+	if predicate != "" {
+		clauses = append(clauses, "("+predicate+")")
 	}
-	if len(clauses) == 1 && strings.TrimSpace(opts.CQL) != "" {
-		return strings.TrimSpace(opts.CQL), nil
+	if text != "" {
+		clauses = append(clauses, fmt.Sprintf(`siteSearch ~ "%s"`, escapeCQLString(opts.Text)))
 	}
-	return strings.Join(clauses, " AND "), nil
+	if title != "" {
+		clauses = append(clauses, fmt.Sprintf(`title ~ "%s"`, escapeCQLString(opts.Title)))
+	}
+	if space != "" {
+		clauses = append(clauses, fmt.Sprintf(`space = "%s"`, escapeCQLString(space)))
+	}
+	if typ != "" {
+		clauses = append(clauses, fmt.Sprintf(`type = %s`, typ))
+	}
+
+	joined := strings.Join(clauses, " AND ")
+	if orderBy != "" {
+		if joined == "" {
+			return orderBy, nil
+		}
+		return joined + " " + orderBy, nil
+	}
+	return joined, nil
+}
+
+func isCQLIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func isASCIIWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+// splitCQLOrderBy separates a top-level trailing ORDER BY clause from a raw CQL query,
+// ignoring occurrences inside quoted strings or parenthesized subexpressions.
+func splitCQLOrderBy(raw string) (predicate, orderBy string) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", ""
+	}
+	var quote byte
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+			continue
+		case '(':
+			depth++
+			continue
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+			continue
+		}
+		if depth != 0 {
+			continue
+		}
+		if i > 0 && isCQLIdentByte(s[i-1]) {
+			continue
+		}
+		if i+5 > len(s) || !strings.EqualFold(s[i:i+5], "order") {
+			continue
+		}
+		j := i + 5
+		if j >= len(s) || !isASCIIWhitespace(s[j]) {
+			continue
+		}
+		for j < len(s) && isASCIIWhitespace(s[j]) {
+			j++
+		}
+		if j+2 > len(s) || !strings.EqualFold(s[j:j+2], "by") {
+			continue
+		}
+		k := j + 2
+		if k >= len(s) || !isASCIIWhitespace(s[k]) {
+			continue
+		}
+		return strings.TrimSpace(s[:i]), strings.TrimSpace(s[i:])
+	}
+	return s, ""
 }
 
 func escapeCQLString(s string) string {
