@@ -253,6 +253,80 @@ func TestMarkdownToStorageNestingDepthGuards(t *testing.T) {
 	})
 }
 
+func TestMarkdownToStorageUnsafeURLSchemes(t *testing.T) {
+	opts := MarkdownToStorageOptions{
+		BaseURL: "https://wiki.example.com",
+		PageID:  "123456",
+	}
+
+	unsafeCases := []struct {
+		name string
+		md   string
+	}{
+		{"javascript_link", `[x](javascript:alert(1))`},
+		{"javascript_upper", `[x](JAVASCRIPT:alert(1))`},
+		{"javascript_control_entity", `[x](java&#9;script:alert(1))`},
+		{"javascript_autolink", `<javascript:alert(1)>`},
+		{"data_html_image", `![a](data:text/html;base64,PHNjcmlwdD4=)`},
+		{"vbscript_link", `[x](vbscript:msgbox)`},
+	}
+	for _, tc := range unsafeCases {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			_, err := MarkdownToStorage(tc.md, opts)
+			if err == nil {
+				t.Fatalf("expected unsafe_url error for %q, got nil", tc.md)
+			}
+			var ce *output.CLIError
+			if !errors.As(err, &ce) || ce.Code != "unsafe_url" || ce.ExitCode != output.ExitUsage {
+				t.Fatalf("expected ExitUsage/unsafe_url for %q, got %#v (%v)", tc.md, err, err)
+			}
+		})
+	}
+
+	safeCases := []struct {
+		name string
+		md   string
+		want string
+	}{
+		{
+			name: "data_image_png",
+			md:   `![a](data:image/png;base64,iVBORw0KGgo=)`,
+			want: `<p><ac:image ac:alt="a"><ri:url ri:value="data:image/png;base64,iVBORw0KGgo="/></ac:image></p>`,
+		},
+		{
+			name: "https_link",
+			md:   `[x](https://example.com)`,
+			want: `<p><a href="https://example.com">x</a></p>`,
+		},
+		{
+			name: "mailto_link",
+			md:   `[x](mailto:a@b.c)`,
+			want: `<p><a href="mailto:a@b.c">x</a></p>`,
+		},
+		{
+			name: "file_link",
+			md:   `[x](file://server/share)`,
+			want: `<p><a href="file://server/share">x</a></p>`,
+		},
+		{
+			name: "user_mention",
+			md:   `[@u](user:u)`,
+			want: `<p><ac:link><ri:user ri:username="u"/></ac:link></p>`,
+		},
+	}
+	for _, tc := range safeCases {
+		t.Run("allow_"+tc.name, func(t *testing.T) {
+			got, err := MarkdownToStorage(tc.md, opts)
+			if err != nil {
+				t.Fatalf("unexpected error for %q: %v", tc.md, err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func FuzzMarkdownToStorage(f *testing.F) {
 	seeds := []string{
 		"# Hello\n\n**bold** `code`",

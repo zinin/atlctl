@@ -142,6 +142,11 @@ func TestCheckMarkdownEditableRejectsLossyFeatures(t *testing.T) {
 			storage:    `<pre>raw pre block</pre>`,
 			wantReason: "preformatted",
 		},
+		{
+			name:       "unsafe link scheme",
+			storage:    `<p><a href="javascript:void(0)">x</a></p>`,
+			wantReason: "unsafe link scheme",
+		},
 	}
 
 	for _, tc := range cases {

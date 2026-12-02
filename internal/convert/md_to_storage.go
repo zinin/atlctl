@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/yuin/goldmark"
@@ -116,6 +117,14 @@ func MarkdownToStorage(md string, opts MarkdownToStorageOptions) (string, error)
 		pageID:  strings.TrimSpace(opts.PageID),
 	}
 	r.renderChildren(doc)
+	if r.unsafeURL != "" {
+		return "", output.NewError(
+			output.ExitUsage,
+			"unsafe_url",
+			fmt.Sprintf("Markdown contains a link or image with an unsafe URL scheme: %q", truncateBytesUTF8(r.unsafeURL, 80)),
+			"remove or replace the link",
+		)
+	}
 	out := r.b.String()
 	if _, err := ParseStorage(out); err != nil {
 		var ce *output.CLIError
@@ -133,6 +142,49 @@ type storageRenderer struct {
 	b           strings.Builder
 	taskCounter int
 	inTableCell bool
+	unsafeURL   string
+}
+
+func (r *storageRenderer) checkUnsafeURL(dest string) {
+	if r.unsafeURL == "" && isUnsafeURL(dest) {
+		r.unsafeURL = dest
+	}
+}
+
+func isUnsafeURL(dest string) bool {
+	var b strings.Builder
+	b.Grow(len(dest))
+	for _, r := range dest {
+		if r <= 0x1F || r == 0x7F || unicode.IsSpace(r) {
+			continue
+		}
+		b.WriteRune(unicode.ToLower(r))
+	}
+	norm := b.String()
+	if strings.HasPrefix(norm, "javascript:") || strings.HasPrefix(norm, "vbscript:") {
+		return true
+	}
+	if strings.HasPrefix(norm, "data:") {
+		if strings.HasPrefix(norm, "data:image/png") ||
+			strings.HasPrefix(norm, "data:image/gif") ||
+			strings.HasPrefix(norm, "data:image/jpeg") ||
+			strings.HasPrefix(norm, "data:image/webp") {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+func truncateBytesUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 func (r *storageRenderer) renderChildren(n ast.Node) {
@@ -224,6 +276,7 @@ func (r *storageRenderer) renderNode(n ast.Node) {
 		if node.AutoLinkType == ast.AutoLinkEmail && !strings.HasPrefix(strings.ToLower(dest), "mailto:") {
 			dest = "mailto:" + dest
 		}
+		r.checkUnsafeURL(dest)
 		r.b.WriteString(`<a href="`)
 		r.b.WriteString(xmlEscapeAttr(dest))
 		r.b.WriteString(`">`)
@@ -493,6 +546,7 @@ func (r *storageRenderer) renderTable(tbl *extast.Table) {
 
 func (r *storageRenderer) renderLink(link *ast.Link) {
 	dest := decodeMarkdownDestination(link.Destination)
+	r.checkUnsafeURL(dest)
 
 	// 1. User mention: [@Name](user:username) or [@user](user:key:<userkey>) (§12.3).
 	if strings.HasPrefix(dest, "user:") {
@@ -567,6 +621,7 @@ func (r *storageRenderer) renderLink(link *ast.Link) {
 
 func (r *storageRenderer) renderImage(img *ast.Image) {
 	dest := decodeMarkdownDestination(img.Destination)
+	r.checkUnsafeURL(dest)
 	alt := strings.TrimSpace(collectInlineText(img, r.src))
 
 	r.b.WriteString(`<ac:image`)

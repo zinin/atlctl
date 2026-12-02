@@ -2,8 +2,11 @@ package convert
 
 import (
 	"cmp"
+	"errors"
 	"slices"
 	"strings"
+
+	"github.com/zinin/atlctl/internal/output"
 )
 
 const maxEditabilityReasons = 5
@@ -558,6 +561,10 @@ func CheckMarkdownEditable(storage string, toMDOpts StorageToMarkdownOptions, to
 	}
 	rtStorage, err := MarkdownToStorage(md, toStorageOpts)
 	if err != nil {
+		var ce *output.CLIError
+		if errors.As(err, &ce) && ce.Code == "unsafe_url" {
+			return Editability{Editable: false, Reasons: []string{"unsafe link scheme"}}, nil
+		}
 		return Editability{}, err
 	}
 	rtRoot, err := ParseStorage(rtStorage)

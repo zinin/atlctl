@@ -835,4 +835,21 @@ func TestWikiPageWriteSafetyChecksAndEdgeCases(t *testing.T) {
 	if errObj["code"] != "markdown_too_deep" {
 		t.Fatalf("deep markdown error.code = %#v, want markdown_too_deep", errObj["code"])
 	}
+
+	// 14. Unsafe URL scheme in Markdown exits 2 with unsafe_url and sends no POST.
+	unsafeMD := filepath.Join(tmp, "unsafe.md")
+	_ = os.WriteFile(unsafeMD, []byte("Click [here](javascript:alert(1))\n"), 0o600)
+	ws.mutations = nil
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "create", "--space", "DEV", "--title", "Unsafe", "--body-file", unsafeMD, "--format", "md", "--yes", "--json")
+	if code != output.ExitUsage || len(ws.mutations) != 0 {
+		t.Fatalf("unsafe url create: code=%d mutations=%d out=%s err=%s", code, len(ws.mutations), out, errOut)
+	}
+	var unsafeEnv map[string]any
+	if err := json.Unmarshal([]byte(errOut), &unsafeEnv); err != nil {
+		t.Fatalf("unmarshal unsafe url JSON error: %v\nstderr=%s\nstdout=%s", err, errOut, out)
+	}
+	unsafeErrObj := unsafeEnv["error"].(map[string]any)
+	if unsafeErrObj["code"] != "unsafe_url" {
+		t.Fatalf("unsafe url error.code = %#v, want unsafe_url", unsafeErrObj["code"])
+	}
 }
