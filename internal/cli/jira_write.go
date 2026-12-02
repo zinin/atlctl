@@ -556,6 +556,19 @@ func newJiraIssueCreateCmd(a *app) *cobra.Command {
 						"project and issue type are set only by --project and --type", "")
 				}
 			}
+			var parentKey string
+			if strings.TrimSpace(parentFlag) != "" {
+				pt, err := profile.ParseJiraTarget(parentFlag)
+				if err != nil {
+					return err
+				}
+				if pt.RawURL != "" {
+					return output.NewError(output.ExitUsage, "invalid_parent",
+						fmt.Sprintf("--parent takes an issue key, not a URL: %s", parentFlag),
+						fmt.Sprintf("pass --parent %s if that issue is in the same Jira instance as project %s", pt.Key, projectKey))
+				}
+				parentKey = pt.Key
+			}
 
 			res, jc, _, err := a.resolveJira(cmd.Context(), "", projectKey)
 			if err != nil {
@@ -586,12 +599,8 @@ func newJiraIssueCreateCmd(a *app) *cobra.Command {
 			if hasDesc {
 				fields["description"] = desc
 			}
-			if strings.TrimSpace(parentFlag) != "" {
-				pt, err := profile.ParseJiraTarget(parentFlag)
-				if err != nil {
-					return err
-				}
-				fields["parent"] = map[string]string{"key": pt.Key}
+			if parentKey != "" {
+				fields["parent"] = map[string]string{"key": parentKey}
 			}
 			if strings.TrimSpace(assigneeFlag) != "" {
 				fields["assignee"] = map[string]string{"name": strings.TrimSpace(assigneeFlag)}
@@ -741,7 +750,7 @@ func newJiraIssueCreateCmd(a *app) *cobra.Command {
 	cmd.Flags().StringVar(&descFileFlag, "description-file", "", "Read issue description from FILE ('-' for stdin)")
 	cmd.Flags().StringArrayVar(&fieldFlags, "field", nil, "Additional field assignment NAME_OR_ID=VALUE (repeatable)")
 	cmd.Flags().StringVar(&fieldsJSONFlag, "fields-json", "", "JSON object file merged into fields ('-' for stdin) (keys are field IDs)")
-	cmd.Flags().StringVar(&parentFlag, "parent", "", "Parent issue key or URL (for subtasks)")
+	cmd.Flags().StringVar(&parentFlag, "parent", "", "Parent issue key (for subtasks)")
 	cmd.Flags().StringVar(&assigneeFlag, "assignee", "", "Assignee username")
 	cmd.Flags().StringVar(&labelsFlag, "labels", "", "Comma-separated labels")
 	cmd.Flags().StringVar(&componentsFlag, "components", "", "Comma-separated component names")

@@ -1546,3 +1546,48 @@ func TestJiraIssueDeleteSubtaskOwnershipAndPreview(t *testing.T) {
 		t.Fatalf("nil-creator subtask delete must send 0 DELETE requests, got %+v", ws.mutations)
 	}
 }
+
+func TestJiraIssueCreateParentFlagKeyOnly(t *testing.T) {
+	ws := newWriteTestServer(t)
+	defer ws.srv.Close()
+	cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+
+	// 1. --parent with a URL exits 2 (invalid_parent) and sends no HTTP requests at all.
+	parentURL := strings.Replace(ws.srv.URL, "http://", "https://", 1) + "/browse/PROJ-1"
+	ws.allReqs = nil
+	code, _, errOut := runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "create",
+		"--project", "PROJ", "--type", "Sub-task", "--summary", "Sub",
+		"--parent", parentURL, "--field", "Environment Type=Staging", "--yes", "--json")
+	if code != output.ExitUsage || !strings.Contains(errOut, `"invalid_parent"`) {
+		t.Fatalf("--parent URL: code=%d err=%s, want ExitUsage invalid_parent", code, errOut)
+	}
+	if !strings.Contains(errOut, "pass --parent PROJ-1 if that issue is in the same Jira instance as project PROJ") {
+		t.Fatalf("--parent URL missing hint: %s", errOut)
+	}
+	if len(ws.allReqs) != 0 {
+		t.Fatalf("--parent URL must send 0 HTTP requests, got %+v", ws.allReqs)
+	}
+
+	// 2. --parent with a lowercase key still sends {"parent":{"key":"PROJ-1"}}.
+	ws.mutations = nil
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"jira", "issue", "create",
+		"--project", "PROJ", "--type", "Bug", "--summary", "Sub",
+		"--parent", "proj-1", "--field", "Environment Type=Staging", "--yes")
+	if code != 0 {
+		t.Fatalf("--parent proj-1 exit=%d err=%s", code, errOut)
+	}
+	if len(ws.mutations) != 1 {
+		t.Fatalf("expected 1 mutation, got %d", len(ws.mutations))
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(ws.mutations[0].Body), &payload); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	fields := payload["fields"].(map[string]any)
+	if !reflect.DeepEqual(fields["parent"], map[string]any{"key": "PROJ-1"}) {
+		t.Fatalf("fields.parent = %#v, want {\"key\":\"PROJ-1\"}", fields["parent"])
+	}
+}
