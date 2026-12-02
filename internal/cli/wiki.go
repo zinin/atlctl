@@ -25,34 +25,57 @@ func newWikiCmd(a *app) *cobra.Command {
 	pageCmd := &cobra.Command{
 		Use:   "page",
 		Short: "Work with Confluence pages",
-		Long:  "Read Confluence Data Center pages and inspect their direct child pages.",
+		Long:  "Read, inspect versions/children, create, update, move, restore, and delete Confluence Data Center pages.",
 	}
 	pageCmd.AddCommand(
 		newWikiPageGetCmd(a),
 		newWikiPageChildrenCmd(a),
+		newWikiPageVersionsCmd(a),
+		newWikiPageCreateCmd(a),
+		newWikiPageUpdateCmd(a),
+		newWikiPageMoveCmd(a),
+		newWikiPageDeleteCmd(a),
+		newWikiPageRestoreCmd(a),
 	)
 
 	commentCmd := &cobra.Command{
 		Use:   "comment",
 		Short: "Work with Confluence page comments",
-		Long:  "Read footer and inline comments on Confluence Data Center pages.",
+		Long:  "Read, add, and delete comments on Confluence Data Center pages.",
 	}
-	commentCmd.AddCommand(newWikiCommentListCmd(a))
+	commentCmd.AddCommand(
+		newWikiCommentListCmd(a),
+		newWikiCommentAddCmd(a),
+		newWikiCommentDeleteCmd(a),
+	)
+
+	labelCmd := &cobra.Command{
+		Use:   "label",
+		Short: "Add or remove labels on Confluence pages",
+		Long:  "Manage global labels on Confluence Data Center pages.",
+	}
+	labelCmd.AddCommand(
+		newWikiLabelAddCmd(a),
+		newWikiLabelRemoveCmd(a),
+	)
 
 	attachCmd := &cobra.Command{
 		Use:   "attachment",
-		Short: "List and download Confluence page attachments",
-		Long:  "Inspect attachment metadata or stream Confluence page attachments directly to disk without printing binary contents to stdout.",
+		Short: "List, download, upload, and delete Confluence page attachments",
+		Long:  "Inspect attachment metadata, stream Confluence page attachments to disk, or upload/replace and delete attachments.",
 	}
 	attachCmd.AddCommand(
 		newWikiAttachmentListCmd(a),
 		newWikiAttachmentDownloadCmd(a),
+		newWikiAttachmentUploadCmd(a),
+		newWikiAttachmentDeleteCmd(a),
 	)
 
 	cmd.AddCommand(
 		pageCmd,
 		newWikiSearchCmd(a),
 		commentCmd,
+		labelCmd,
 		attachCmd,
 	)
 	return cmd
@@ -196,13 +219,20 @@ func newWikiPageGetCmd(a *app) *cobra.Command {
 				return err
 			}
 
+			convOpts := wikiConvertOpts(cmd.Context(), cfg, res, cc, page.Space.Key, page.ID)
 			bodyStr := page.StorageBody
 			if format == "md" {
-				opts := wikiConvertOpts(cmd.Context(), cfg, res, cc, page.Space.Key, page.ID)
-				bodyStr, err = convert.StorageToMarkdown(page.StorageBody, opts)
+				bodyStr, err = convert.StorageToMarkdown(page.StorageBody, convOpts)
 				if err != nil {
 					return err
 				}
+			}
+			editability, edErr := convert.CheckMarkdownEditable(page.StorageBody, convOpts, convert.MarkdownToStorageOptions{
+				BaseURL: res.InstanceURL,
+				PageID:  page.ID,
+			})
+			if edErr != nil {
+				editability = convert.Editability{Editable: false, Reasons: []string{"storage XHTML parse error"}}
 			}
 
 			w := a.writer()
@@ -249,7 +279,11 @@ func newWikiPageGetCmd(a *app) *cobra.Command {
 					"children_count_partial":    childrenPartialVal,
 					"attachments_count":         attachmentsVal,
 					"attachments_count_partial": attachmentsPartialVal,
+					"markdown_editable":         editability.Editable,
 					"body":                      bodyObj,
+				}
+				if len(editability.Reasons) > 0 {
+					data["markdown_editable_reasons"] = editability.Reasons
 				}
 				return w.WriteJSON(res.ProfileName, res.InstanceURL, data)
 			}
@@ -291,6 +325,11 @@ func newWikiPageGetCmd(a *app) *cobra.Command {
 					labelStr, childrenStr, attachmentsStr)
 			}
 			fmt.Fprintf(&b, "URL: %s\n", page.URL)
+			if editability.Editable {
+				b.WriteString("Markdown editable: yes\n")
+			} else {
+				fmt.Fprintf(&b, "Markdown editable: no (%s)\n", strings.Join(editability.Reasons, ", "))
+			}
 
 			if a.flags.Output != "" {
 				fmt.Fprintf(&b, "body: %s (%d bytes, %d lines, %s)\n", a.flags.Output, savedBytes, savedLines, format)

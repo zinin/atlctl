@@ -230,3 +230,58 @@ func TestTokenCanaryStage2WritesAndJournal(t *testing.T) {
 		}
 	}
 }
+
+func TestTokenCanaryStage3WikiWrites(t *testing.T) {
+	canary := "atlctl-canary-s3-secret-551903"
+	pageSecret := "PRIVATE_WIKI_PAGE_BODY_MARKER_4421"
+	commentSecret := "PRIVATE_WIKI_COMMENT_MARKER_6632"
+	attSecret := "PRIVATE_WIKI_ATTACHMENT_MARKER_7743"
+
+	ws := newWikiWriteTestServer(t)
+	defer ws.srv.Close()
+	cfgPath := writeWikiTestConfig(t, ws.srv.URL, false, canary)
+	tmp := t.TempDir()
+	stateDir := filepath.Join(tmp, "state")
+	env := map[string]string{
+		"XDG_CACHE_HOME": filepath.Join(tmp, "cache"),
+		"XDG_STATE_HOME": stateDir,
+	}
+
+	mdFile := filepath.Join(tmp, "secret.md")
+	_ = os.WriteFile(mdFile, []byte("# Secret\n\n"+pageSecret+"\n"), 0o600)
+	attFile := filepath.Join(tmp, "new.txt")
+	_ = os.WriteFile(attFile, []byte(attSecret), 0o600)
+
+	invocations := [][]string{
+		{"wiki", "page", "create", "--space", "DEV", "--title", "Canary Page", "--body-file", mdFile, "--yes", "--debug", "--json"},
+		{"wiki", "page", "update", "100", "--base-version", "5", "--body-file", mdFile, "--yes", "--debug", "--json"},
+		{"wiki", "comment", "add", "100", "--body", commentSecret, "--yes", "--debug", "--json"},
+		{"wiki", "attachment", "upload", "100", attFile, "--yes", "--debug", "--json"},
+	}
+	for _, args := range invocations {
+		code, out, errOut := runCLI(t, cfgPath, tmp, "", env, args...)
+		if code != 0 {
+			t.Fatalf("wiki write canary %v failed (code %d):\nstdout: %s\nstderr: %s", args, code, out, errOut)
+		}
+		for _, secret := range []string{canary, pageSecret, commentSecret, attSecret} {
+			if strings.Contains(out, secret) || strings.Contains(errOut, secret) {
+				t.Fatalf("WIKI SECRET %q LEAKED on %v!\nstdout: %s\nstderr: %s", secret, args, out, errOut)
+			}
+		}
+	}
+
+	journalPath := filepath.Join(stateDir, "atlctl", "journal.jsonl")
+	rawJournal, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatalf("read journal %s: %v", journalPath, err)
+	}
+	jText := string(rawJournal)
+	if !strings.Contains(jText, `"wiki page create"`) || !strings.Contains(jText, `"wiki page update"`) {
+		t.Fatalf("journal missing expected wiki commands:\n%s", jText)
+	}
+	for _, secret := range []string{canary, pageSecret, commentSecret, attSecret} {
+		if strings.Contains(jText, secret) {
+			t.Fatalf("WIKI SECRET %q LEAKED INTO journal.jsonl!\n%s", secret, jText)
+		}
+	}
+}

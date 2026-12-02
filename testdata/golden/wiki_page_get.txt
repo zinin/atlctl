@@ -5,5 +5,6 @@ Created: 2025-09-20 23:47+03:00 by Ivan Petrov (ipetrov)
 Parent: 360001 Home › Video
 Labels: cameras | Children: 0 | Attachments: 3
 URL: http://<HOST>/pages/viewpage.action?pageId=123456
+Markdown editable: yes
 ---
 Camera setup guide.
