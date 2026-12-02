@@ -91,7 +91,7 @@ atlctl jira issue create --project PROJ --type Bug --summary 'Upload fails on sp
 atlctl jira issue update PROJ-123 --summary 'New summary' --add-label verified --remove-label wip
 atlctl jira issue update PROJ-123 --field 'Severity=High' --fields-json extra.json --yes
 atlctl jira issue transition PROJ-123 'Resolve Issue' --resolution Fixed --comment 'Deployed.' --yes
-atlctl jira issue delete PROJ-123 --yes              # requires creator=you, DELETE_ISSUES, and no subtasks (or --with-subtasks)
+atlctl jira issue delete PROJ-123 --yes              # requires creator=you, DELETE_ISSUES, and no subtasks (or --with-subtasks when all subtasks are also created by you)
 
 # Links (FROM <outward-phrase> TO; inward phrase automatically swaps sides)
 atlctl jira link create PROJ-1 blocks PROJ-2 --yes

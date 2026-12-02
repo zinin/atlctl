@@ -4,7 +4,7 @@
 
 - Every command that changes data in Jira or Confluence requires `--yes` (`-y`). Without `--yes`, `atlctl` reads the state needed for validation, prints a preview (never sending mutating POST/PUT/DELETE requests), and exits with code `10`. Local writes (config commands, `-o FILE`, attachment downloads) and read-only POST searches (`jira search`) do not require `--yes`.
 - `instances.<url>.read_only: true` rejects any write immediately with exit code `5`, even before preview.
-- Deletes are restricted to objects created/authored by the authenticated user (code `5`). For Jira issues, `atlctl` also verifies `DELETE_ISSUES` via `/mypermissions` and refuses issues with subtasks unless `--with-subtasks` is passed. For Jira attachments, `atlctl` verifies the attachment belongs to the target issue, lists `!name`/`[^name]` mentions in preview, and re-lists attachments after HTTP 204 to confirm removal.
+- Deletes are restricted to objects created/authored by the authenticated user (code `5`). For Jira issues, `atlctl` also verifies `DELETE_ISSUES` via `/mypermissions` and refuses issues with subtasks unless `--with-subtasks` is passed and every subtask was also created by the authenticated user. For Jira attachments, `atlctl` verifies the attachment belongs to the target issue, lists `!name`/`[^name]` mentions in preview, and re-lists attachments after HTTP 204 to confirm removal.
 - Every `--yes` write (success or error) is logged to `journal.jsonl` (`0600`, cross-process locked, 10 MiB rotation) without bodies, file contents, or tokens.
 
 ### Preview & Guard Examples

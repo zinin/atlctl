@@ -1065,7 +1065,7 @@ func newJiraIssueDeleteCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "delete TARGET",
 		Short:   "Delete your own Jira issue (preview unless --yes)",
-		Long:    "Delete TARGET. Creator must be the authenticated user, you must hold the delete permission for this issue (checked via /mypermissions?issueKey=...), and issues with subtasks require --with-subtasks (exit 5 otherwise).",
+		Long:    "Delete TARGET. Creator must be the authenticated user, you must hold the delete permission for this issue (checked via /mypermissions?issueKey=...), and issues with subtasks require --with-subtasks with every subtask also created by you (exit 5 otherwise).",
 		Example: "  atlctl jira issue delete PROJ-123\n  atlctl jira issue delete PROJ-123 --with-subtasks --yes",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -1106,11 +1106,50 @@ func newJiraIssueDeleteCmd(a *app) *cobra.Command {
 					fmt.Sprintf("issue %s has %d subtask(s); pass --with-subtasks to delete them too", target.Key, len(issue.Subtasks)), "")
 			}
 
+			fetchedSubtasks := make([]*jira.Issue, 0, len(issue.Subtasks))
+			if len(issue.Subtasks) > 0 && withSubtasks {
+				for _, sub := range issue.Subtasks {
+					subIssue, err := jc.GetIssue(cmd.Context(), sub.Key, jira.GetIssueOptions{CommentLimit: 0})
+					if err != nil {
+						return err
+					}
+					var subCreatorUser, subCreatorKey string
+					if subIssue.Creator != nil {
+						subCreatorUser = subIssue.Creator.Username
+						subCreatorKey = subIssue.Creator.Key
+					}
+					if err := safety.CheckOwner("subtask", sub.Key, subCreatorUser, subCreatorKey, me.Username, me.Key); err != nil {
+						return err
+					}
+					if subIssue.Key == "" {
+						subIssue.Key = sub.Key
+					}
+					fetchedSubtasks = append(fetchedSubtasks, subIssue)
+				}
+			}
+
 			op := fmt.Sprintf("delete issue %s (%s)", target.Key, issue.Summary)
 			var previewBody strings.Builder
 			fmt.Fprintf(&previewBody, "Key: %s | Type: %s | Status: %s\n", issue.Key, issue.Type, issue.Status)
 			fmt.Fprintf(&previewBody, "Creator: %s | Created: %s\n", formatJiraUser(issue.Creator), output.FormatTime(issue.Created))
 			fmt.Fprintf(&previewBody, "Subtasks: %d (deleteSubtasks=%t)\n", len(issue.Subtasks), withSubtasks)
+			subtasksToDelete := make([]map[string]any, 0, len(fetchedSubtasks))
+			subtaskKeys := make([]string, 0, len(fetchedSubtasks))
+			for _, sub := range fetchedSubtasks {
+				fmt.Fprintf(&previewBody, "  %s | %s | Creator: %s | Status: %s\n",
+					sub.Key, sub.Summary, formatJiraUser(sub.Creator), sub.Status)
+				subCreator := ""
+				if sub.Creator != nil {
+					subCreator = sub.Creator.Username
+				}
+				subtasksToDelete = append(subtasksToDelete, map[string]any{
+					"key":     sub.Key,
+					"summary": sub.Summary,
+					"creator": subCreator,
+					"status":  sub.Status,
+				})
+				subtaskKeys = append(subtaskKeys, sub.Key)
+			}
 
 			return safety.ExecuteWrite(safety.WriteRequest{
 				Profile:     res.ProfileName,
@@ -1122,7 +1161,7 @@ func newJiraIssueDeleteCmd(a *app) *cobra.Command {
 				Preview: output.PreviewData{
 					Operation: op,
 					Target:    map[string]any{"issue": target.Key, "summary": issue.Summary, "subtasks": len(issue.Subtasks)},
-					Changes:   map[string]any{"delete_subtasks": withSubtasks},
+					Changes:   map[string]any{"delete_subtasks": withSubtasks, "subtasks_to_delete": subtasksToDelete},
 					Warnings:  []string{},
 				},
 				RenderPreview: func() string {
@@ -1134,6 +1173,9 @@ func newJiraIssueDeleteCmd(a *app) *cobra.Command {
 					}
 					result := map[string]any{"deleted": true, "key": target.Key, "delete_subtasks": withSubtasks}
 					details := map[string]any{"key": target.Key, "delete_subtasks": withSubtasks}
+					if len(subtaskKeys) > 0 {
+						details["subtasks"] = subtaskKeys
+					}
 					render := func() string {
 						return output.FormatHeader(res.ProfileName, config.DisplayHost(res.InstanceURL)) + "\n" +
 							fmt.Sprintf("Deleted issue %s\n", target.Key)

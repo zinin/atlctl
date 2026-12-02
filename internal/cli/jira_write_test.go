@@ -28,6 +28,9 @@ type writeTestServer struct {
 	mutations       []recordedReq
 	myselfUser      string
 	myselfKey       string
+	subCreatorUser  string
+	subCreatorKey   string
+	subCreatorNil   bool
 	canDelete       bool
 	hasSubtasks     bool
 	attDeleted      bool
@@ -50,9 +53,11 @@ type recordedReq struct {
 func newWriteTestServer(t *testing.T) *writeTestServer {
 	t.Helper()
 	ws := &writeTestServer{
-		myselfUser: "ipetrov",
-		myselfKey:  "JIRAUSER100",
-		canDelete:  true,
+		myselfUser:     "ipetrov",
+		myselfKey:      "JIRAUSER100",
+		subCreatorUser: "ipetrov",
+		subCreatorKey:  "JIRAUSER100",
+		canDelete:      true,
 	}
 	ws.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bodyBytes, _ := io.ReadAll(r.Body)
@@ -83,6 +88,9 @@ func newWriteTestServer(t *testing.T) *writeTestServer {
 		}
 		myselfUser := ws.myselfUser
 		myselfKey := ws.myselfKey
+		subCreatorUser := ws.subCreatorUser
+		subCreatorKey := ws.subCreatorKey
+		subCreatorNil := ws.subCreatorNil
 		canDelete := ws.canDelete
 		hasSubtasks := ws.hasSubtasks
 		attDeleted := ws.attDeleted
@@ -137,6 +145,13 @@ func newWriteTestServer(t *testing.T) *writeTestServer {
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/issue/PROJ-123/remotelink":
 			_, _ = w.Write([]byte(`[]`))
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/issue/PROJ-124":
+			creatorJSON := `{"name":"` + subCreatorUser + `","key":"` + subCreatorKey + `","displayName":"Ivan Petrov"}`
+			if subCreatorUser != "ipetrov" {
+				creatorJSON = `{"name":"` + subCreatorUser + `","key":"` + subCreatorKey + `","displayName":"Other User"}`
+			}
+			if subCreatorNil {
+				creatorJSON = `null`
+			}
 			_, _ = w.Write([]byte(`{
 				"id":"10002","key":"PROJ-124",
 				"names":{"summary":"Summary"},
@@ -145,7 +160,7 @@ func newWriteTestServer(t *testing.T) *writeTestServer {
 					"issuetype":{"name":"Task"},
 					"status":{"name":"Open","statusCategory":{"name":"To Do"}},
 					"priority":{"name":"Minor"},
-					"creator":{"name":"ipetrov","key":"JIRAUSER100","displayName":"Ivan Petrov"},
+					"creator":` + creatorJSON + `,
 					"reporter":{"name":"ipetrov","key":"JIRAUSER100","displayName":"Ivan Petrov"},
 					"created":"2026-11-28T11:00:00.000+0300",
 					"updated":"2026-11-30T11:00:00.000+0300",
@@ -1395,5 +1410,139 @@ func TestJiraWriteRejectsWhitespacePositionalArgs(t *testing.T) {
 		if len(ws.allReqs) != 0 {
 			t.Fatalf("%v: expected 0 HTTP requests, got %+v", args, ws.allReqs)
 		}
+	}
+}
+
+func TestJiraIssueDeleteSubtaskOwnershipAndPreview(t *testing.T) {
+	ws := newWriteTestServer(t)
+	defer ws.srv.Close()
+	cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+	stateDir := filepath.Join(tmp, "state")
+	env := map[string]string{"XDG_STATE_HOME": stateDir}
+
+	// 1. Issue without subtasks: --json preview has empty subtasks_to_delete array (not null) and no subtask GET.
+	ws.allReqs = nil
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", env,
+		"jira", "issue", "delete", "PROJ-123", "--profile", "personal", "--json")
+	if code != output.ExitPreview {
+		t.Fatalf("delete no subtasks preview exit=%d err=%s", code, errOut)
+	}
+	if !strings.Contains(out, `"subtasks_to_delete":[]`) {
+		t.Fatalf("expected empty subtasks_to_delete array in JSON preview:\n%s", out)
+	}
+	for _, req := range ws.allReqs {
+		if req.Path == "/rest/api/2/issue/PROJ-124" {
+			t.Fatalf("unexpected subtask fetch when issue has no subtasks")
+		}
+	}
+
+	// 2. Issue with subtasks without --with-subtasks: exit 5 issue_has_subtasks and no subtask GET.
+	ws.hasSubtasks = true
+	ws.allReqs = nil
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", env,
+		"jira", "issue", "delete", "PROJ-123", "--profile", "personal", "--json")
+	if code != output.ExitPermission || !strings.Contains(errOut, `"issue_has_subtasks"`) {
+		t.Fatalf("without --with-subtasks: code=%d err=%s", code, errOut)
+	}
+	for _, req := range ws.allReqs {
+		if req.Path == "/rest/api/2/issue/PROJ-124" {
+			t.Fatalf("unexpected subtask fetch when --with-subtasks is not set")
+		}
+	}
+
+	// 3. --with-subtasks where all subtasks are created by current user:
+	// text preview lists each subtask with creator, JSON preview has changes.subtasks_to_delete,
+	// and --yes sends deleteSubtasks=true and records details.subtasks in journal.
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env,
+		"jira", "issue", "delete", "PROJ-123", "--with-subtasks", "--profile", "personal")
+	if code != output.ExitPreview {
+		t.Fatalf("owned subtask text preview exit=%d err=%s", code, errOut)
+	}
+	wantLine := "  PROJ-124 | Follow-up task | Creator: Ivan Petrov (ipetrov) | Status: Open"
+	if !strings.Contains(out, "Subtasks: 1 (deleteSubtasks=true)\n"+wantLine+"\n") {
+		t.Fatalf("text preview missing subtask detail line:\n%s", out)
+	}
+
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env,
+		"jira", "issue", "delete", "PROJ-123", "--with-subtasks", "--profile", "personal", "--json")
+	if code != output.ExitPreview {
+		t.Fatalf("owned subtask json preview exit=%d err=%s", code, errOut)
+	}
+	var prevEnv struct {
+		Data struct {
+			Target  map[string]any `json:"target"`
+			Changes map[string]any `json:"changes"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &prevEnv); err != nil {
+		t.Fatalf("unmarshal json preview: %v\n%s", err, out)
+	}
+	if prevEnv.Data.Target["subtasks"] != float64(1) {
+		t.Fatalf("target.subtasks = %#v, want 1", prevEnv.Data.Target["subtasks"])
+	}
+	wantSubs := []any{
+		map[string]any{
+			"key":     "PROJ-124",
+			"summary": "Follow-up task",
+			"creator": "ipetrov",
+			"status":  "Open",
+		},
+	}
+	if !reflect.DeepEqual(prevEnv.Data.Changes["subtasks_to_delete"], wantSubs) {
+		t.Fatalf("changes.subtasks_to_delete = %#v, want %#v", prevEnv.Data.Changes["subtasks_to_delete"], wantSubs)
+	}
+
+	ws.mutations = nil
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", env,
+		"jira", "issue", "delete", "PROJ-123", "--with-subtasks", "--profile", "personal", "--yes")
+	if code != 0 {
+		t.Fatalf("owned subtask delete --yes exit=%d err=%s", code, errOut)
+	}
+	if len(ws.mutations) != 1 || ws.mutations[0].Method != http.MethodDelete || ws.mutations[0].Query != "deleteSubtasks=true" {
+		t.Fatalf("expected DELETE with deleteSubtasks=true, got %+v", ws.mutations)
+	}
+	journalPath := filepath.Join(stateDir, "atlctl", "journal.jsonl")
+	rawJournal, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatalf("read journal: %v", err)
+	}
+	var jEntry struct {
+		Details map[string]any `json:"details"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(rawJournal))), &jEntry); err != nil {
+		t.Fatalf("unmarshal journal: %v\n%s", err, rawJournal)
+	}
+	if !reflect.DeepEqual(jEntry.Details["subtasks"], []any{"PROJ-124"}) {
+		t.Fatalf("journal details.subtasks = %#v, want [PROJ-124]", jEntry.Details)
+	}
+
+	// 4. Subtask created by another user -> exit 5 not_owner, no preview, no DELETE sent.
+	ws.mu.Lock()
+	ws.subCreatorUser = "asmirnova"
+	ws.subCreatorKey = "JIRAUSER200"
+	ws.mutations = nil
+	ws.mu.Unlock()
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env,
+		"jira", "issue", "delete", "PROJ-123", "--with-subtasks", "--profile", "personal", "--yes", "--json")
+	if code != output.ExitPermission || !strings.Contains(errOut, `"not_owner"`) || out != "" {
+		t.Fatalf("foreign subtask delete: code=%d out=%q err=%s, want exit 5 not_owner and empty stdout", code, out, errOut)
+	}
+	if len(ws.mutations) != 0 {
+		t.Fatalf("foreign subtask delete must send 0 DELETE requests, got %+v", ws.mutations)
+	}
+
+	// 5. Subtask with nil creator fails closed -> exit 5 not_owner, no DELETE sent.
+	ws.mu.Lock()
+	ws.subCreatorNil = true
+	ws.mutations = nil
+	ws.mu.Unlock()
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env,
+		"jira", "issue", "delete", "PROJ-123", "--with-subtasks", "--profile", "personal", "--yes", "--json")
+	if code != output.ExitPermission || !strings.Contains(errOut, `"not_owner"`) || out != "" {
+		t.Fatalf("nil-creator subtask delete: code=%d out=%q err=%s, want exit 5 not_owner and empty stdout", code, out, errOut)
+	}
+	if len(ws.mutations) != 0 {
+		t.Fatalf("nil-creator subtask delete must send 0 DELETE requests, got %+v", ws.mutations)
 	}
 }
