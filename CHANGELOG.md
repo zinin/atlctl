@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-02
+
 ### Added
 - **Stage 1 — Core & Read:**
   - Multi-instance YAML configuration (`config.yaml`, mode `0600`) with comment-preserving atomic saves, URL normalization, aliases, `Secret` masking, `TokenStore` interface, and `ATLCTL_URL`/`ATLCTL_TOKEN`/`ATLCTL_PRODUCT` env override.
@@ -27,3 +29,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - XHTML canonicalizer, deterministic 1-element-per-line diff pretty-printer, and lossless `Markdown editable` round-trip check (`internal/convert/canonical.go`).
   - Confluence DC write & version APIs and CLI commands: `wiki page versions`, `wiki page create|update|move|delete|restore`, `wiki comment add|delete`, `wiki label add|remove`, `wiki attachment upload [--replace]|delete` (with optimistic `--base-version`, case-insensitive duplicate title guard, `movepage.action` confirmation polling, and `#1729` post-delete re-list check).
   - Dev-only corpus converter comparison tool (`tools/convdiff`) and finalized Stage 3 skills and documentation.
+
+[Unreleased]: https://github.com/zinin/atlctl/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/zinin/atlctl/releases/tag/v0.1.0
