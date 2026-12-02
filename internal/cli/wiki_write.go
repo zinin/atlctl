@@ -1020,7 +1020,7 @@ func newWikiCommentDeleteCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "delete COMMENT_ID",
 		Short:   "Delete your own Confluence comment (preview unless --yes)",
-		Long:    "Delete COMMENT_ID. Pass --page TARGET (or --profile) to select the Confluence instance. Enforces ownership: only comments authored by the authenticated user can be deleted (exit 5 otherwise).",
+		Long:    "Delete COMMENT_ID. Pass --page TARGET (or --profile) to select the Confluence instance. Enforces ownership: only your own comments without replies can be deleted (exit 5 otherwise).",
 		Example: "  atlctl wiki comment delete 9001 --page 123456\n  atlctl wiki comment delete 9001 --page 123456 --yes",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -1070,6 +1070,15 @@ func newWikiCommentDeleteCmd(a *app) *cobra.Command {
 			}
 			if err := safety.CheckOwner("comment", cm.ID, authorUser, authorKey, me.Username, me.UserKey); err != nil {
 				return err
+			}
+			if cm.RepliesCount > 0 {
+				countStr := strconv.Itoa(cm.RepliesCount)
+				if cm.RepliesPartial {
+					countStr += "+"
+				}
+				return output.NewError(output.ExitPermission, "comment_has_replies",
+					fmt.Sprintf("cannot delete comment %s: it has %s reply(ies), which Confluence may delete with it", cm.ID, countStr),
+					"delete the replies first or use the web UI")
 			}
 
 			bodyPreview := cm.StorageBody

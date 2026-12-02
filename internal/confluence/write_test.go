@@ -310,6 +310,45 @@ func TestGetCommentByIDDoesNotFallbackToVersionAuthor(t *testing.T) {
 	}
 }
 
+func TestGetCommentByIDExpandsAndParsesRepliesCount(t *testing.T) {
+	var gotExpand string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotExpand = r.URL.Query().Get("expand")
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/rest/api/content/9001":
+			_, _ = w.Write([]byte(`{"id":"9001","type":"comment","container":{"id":"8001","type":"page"},"history":{"createdDate":"2026-11-30T10:00:00Z","createdBy":{"username":"ipetrov","userKey":"uk-1"}},"children":{"comment":{"size":2,"limit":25}},"body":{"storage":{"value":"<p>parent</p>"}}}`))
+		case "/rest/api/content/9002":
+			_, _ = w.Write([]byte(`{"id":"9002","type":"comment","container":{"id":"8001","type":"page"},"history":{"createdDate":"2026-11-30T10:00:00Z","createdBy":{"username":"ipetrov","userKey":"uk-1"}},"children":{"comment":{"size":25,"limit":25}},"body":{"storage":{"value":"<p>many replies</p>"}}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	c := New(hc)
+
+	cm, _, err := c.GetCommentByID(context.Background(), "9001")
+	if err != nil {
+		t.Fatalf("GetCommentByID(9001): %v", err)
+	}
+	if !strings.Contains(gotExpand, "children.comment") {
+		t.Fatalf("expected children.comment in expand query, got %q", gotExpand)
+	}
+	if cm.RepliesCount != 2 || cm.RepliesPartial {
+		t.Fatalf("9001 replies = (%d, partial=%v), want (2, false)", cm.RepliesCount, cm.RepliesPartial)
+	}
+
+	cm2, _, err := c.GetCommentByID(context.Background(), "9002")
+	if err != nil {
+		t.Fatalf("GetCommentByID(9002): %v", err)
+	}
+	if cm2.RepliesCount != 25 || !cm2.RepliesPartial {
+		t.Fatalf("9002 replies = (%d, partial=%v), want (25, true)", cm2.RepliesCount, cm2.RepliesPartial)
+	}
+}
+
 func TestMovePagePollsUntilConfirmedAndTimesOutWithExit7(t *testing.T) {
 	var polls atomic.Int32
 	var gotNoCheck string

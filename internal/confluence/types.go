@@ -92,13 +92,15 @@ type ChildItem struct {
 // Comment represents a Confluence page comment (body kept as storage XHTML in domain layer;
 // CLI converts to Markdown using internal/convert).
 type Comment struct {
-	ID          string `json:"id"`
-	Author      *User  `json:"author"`
-	Created     string `json:"created"`
-	Location    string `json:"location"`
-	ParentID    string `json:"parent_id"`
-	StorageBody string `json:"-"`
-	Body        string `json:"body"`
+	ID             string `json:"id"`
+	Author         *User  `json:"author"`
+	Created        string `json:"created"`
+	Location       string `json:"location"`
+	ParentID       string `json:"parent_id"`
+	StorageBody    string `json:"-"`
+	Body           string `json:"body"`
+	RepliesCount   int    `json:"-"`
+	RepliesPartial bool   `json:"-"`
 }
 
 // Attachment represents a Confluence page attachment (§9.4).

@@ -112,7 +112,7 @@ atlctl wiki page delete 123456 --yes
 # Comments (default --format md; pass --reply-to COMMENT_ID for threaded replies)
 atlctl wiki comment add 123456 --body "Reviewed, looks accurate."
 atlctl wiki comment add 123456 --body-file reply.md --reply-to 9001 --yes
-atlctl wiki comment delete 9001 --page 123456 --yes    # own comments only
+atlctl wiki comment delete 9001 --page 123456 --yes    # own comments without replies only
 
 # Labels (lowercase, no whitespace)
 atlctl wiki label add 123456 runbook ops --yes

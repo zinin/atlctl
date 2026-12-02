@@ -48,6 +48,8 @@ type wikiWriteTestServer struct {
 	commentAuthorUser     string
 	commentAuthorKey      string
 	commentContainerEmpty bool
+	commentRepliesCount   int
+	commentRepliesPartial bool
 }
 
 func newWikiWriteTestServer(t *testing.T) *wikiWriteTestServer {
@@ -117,6 +119,8 @@ func newWikiWriteTestServer(t *testing.T) *wikiWriteTestServer {
 		commentAuthorUser := ws.commentAuthorUser
 		commentAuthorKey := ws.commentAuthorKey
 		commentContainerEmpty := ws.commentContainerEmpty
+		commentRepliesCount := ws.commentRepliesCount
+		commentRepliesPartial := ws.commentRepliesPartial
 		ws.mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
@@ -181,6 +185,11 @@ func newWikiWriteTestServer(t *testing.T) *wikiWriteTestServer {
 			if commentContainerEmpty {
 				containerID = ""
 			}
+			replyColl := map[string]any{"size": commentRepliesCount, "limit": 25}
+			if commentRepliesPartial {
+				replyColl["limit"] = commentRepliesCount
+				replyColl["_links"] = map[string]any{"next": "/rest/api/content/9001/child/comment?start=25"}
+			}
 			cmObj := map[string]any{
 				"id":        "9001",
 				"type":      "comment",
@@ -189,7 +198,8 @@ func newWikiWriteTestServer(t *testing.T) *wikiWriteTestServer {
 					"createdDate": "2026-11-30T10:00:00Z",
 					"createdBy":   map[string]any{"username": commentAuthorUser, "userKey": commentAuthorKey, "displayName": "Comment Author"},
 				},
-				"body": map[string]any{"storage": map[string]any{"value": "<p>Comment text</p>"}},
+				"children": map[string]any{"comment": replyColl},
+				"body":     map[string]any{"storage": map[string]any{"value": "<p>Comment text</p>"}},
 			}
 			_ = json.NewEncoder(w).Encode(cmObj)
 
@@ -1077,5 +1087,48 @@ func TestWikiPageRestoreDuplicateTitleCheck(t *testing.T) {
 	ws.mu.Unlock()
 	if code != 0 || dupCalls != 0 {
 		t.Fatalf("same-title restore: code=%d dupCheckCalls=%d err=%s", code, dupCalls, errOut)
+	}
+}
+
+func TestWikiCommentDeleteRefusesCommentWithReplies(t *testing.T) {
+	ws := newWikiWriteTestServer(t)
+	defer ws.srv.Close()
+	cfgPath := writeWikiTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+	env := map[string]string{"XDG_STATE_HOME": filepath.Join(tmp, "state")}
+
+	// 1. Own comment with 1 reply -> exit 5, comment_has_replies, no DELETE.
+	ws.commentRepliesCount = 1
+	ws.commentRepliesPartial = false
+	ws.mutations = nil
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", env, "wiki", "comment", "delete", "9001", "--page", "100", "--yes", "--json")
+	if code != output.ExitPermission || len(ws.mutations) != 0 {
+		t.Fatalf("comment with replies delete: code=%d mutations=%d out=%s err=%s", code, len(ws.mutations), out, errOut)
+	}
+	var errEnv map[string]any
+	if err := json.Unmarshal([]byte(errOut), &errEnv); err != nil {
+		t.Fatalf("unmarshal comment_has_replies error: %v\nstderr=%s", err, errOut)
+	}
+	errObj := errEnv["error"].(map[string]any)
+	if errObj["code"] != "comment_has_replies" || !strings.Contains(errObj["message"].(string), "1 reply(ies)") {
+		t.Fatalf("unexpected comment_has_replies error: %#v", errObj)
+	}
+
+	// 2. Partial reply count appends '+'.
+	ws.commentRepliesCount = 25
+	ws.commentRepliesPartial = true
+	ws.mutations = nil
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "comment", "delete", "9001", "--page", "100", "--yes")
+	if code != output.ExitPermission || !strings.Contains(errOut, "25+ reply(ies)") || len(ws.mutations) != 0 {
+		t.Fatalf("comment with partial replies: code=%d mutations=%d err=%s", code, len(ws.mutations), errOut)
+	}
+
+	// 3. Own comment with 0 replies -> deletes cleanly.
+	ws.commentRepliesCount = 0
+	ws.commentRepliesPartial = false
+	ws.mutations = nil
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "comment", "delete", "9001", "--page", "100", "--yes")
+	if code != 0 || len(ws.mutations) != 1 || ws.mutations[0].Method != http.MethodDelete {
+		t.Fatalf("comment without replies delete: code=%d err=%s mutations=%+v", code, errOut, ws.mutations)
 	}
 }

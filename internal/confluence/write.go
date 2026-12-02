@@ -356,7 +356,7 @@ func (c *Client) AddComment(ctx context.Context, pageID, replyToID, storageBody 
 
 // GetCommentByID fetches a single Confluence comment and its container page ID for owner checks (§11.6).
 func (c *Client) GetCommentByID(ctx context.Context, commentID string) (*Comment, string, error) {
-	path := fmt.Sprintf("/rest/api/content/%s?expand=history,container,version,body.storage,extensions,ancestors", url.PathEscape(commentID))
+	path := fmt.Sprintf("/rest/api/content/%s?expand=history,container,version,body.storage,extensions,ancestors,children.comment", url.PathEscape(commentID))
 	var raw struct {
 		ID        string `json:"id"`
 		Type      string `json:"type"`
@@ -379,6 +379,9 @@ func (c *Client) GetCommentByID(ctx context.Context, commentID string) (*Comment
 			ID   string `json:"id"`
 			Type string `json:"type"`
 		} `json:"ancestors"`
+		Children struct {
+			Comment rawExpandedCollection `json:"comment"`
+		} `json:"children"`
 		Body struct {
 			Storage struct {
 				Value string `json:"value"`
@@ -409,12 +412,14 @@ func (c *Client) GetCommentByID(ctx context.Context, commentID string) (*Comment
 		}
 	}
 	return &Comment{
-		ID:          raw.ID,
-		Author:      author,
-		Created:     normalizeRFC3339(created),
-		Location:    loc,
-		ParentID:    parentID,
-		StorageBody: raw.Body.Storage.Value,
+		ID:             raw.ID,
+		Author:         author,
+		Created:        normalizeRFC3339(created),
+		Location:       loc,
+		ParentID:       parentID,
+		StorageBody:    raw.Body.Storage.Value,
+		RepliesCount:   raw.Children.Comment.Size,
+		RepliesPartial: raw.Children.Comment.isPartial(),
 	}, raw.Container.ID, nil
 }
 
