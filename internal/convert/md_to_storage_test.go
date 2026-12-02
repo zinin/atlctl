@@ -100,6 +100,105 @@ func TestMarkdownToStorageSplitsCDATASentinel(t *testing.T) {
 	}
 }
 
+func TestMarkdownToStorageEscapesEntitiesAndSpecialCases(t *testing.T) {
+	opts := MarkdownToStorageOptions{
+		BaseURL: "https://wiki.example.com",
+		PageID:  "123456",
+	}
+
+	cases := []struct {
+		name string
+		md   string
+		want string
+	}{
+		{
+			name: "backslash escapes in paragraph",
+			md:   `\*x\* \_y\_ \[z\]`,
+			want: `<p>*x* _y_ [z]</p>`,
+		},
+		{
+			name: "escaped pipe in table cell",
+			md:   "| Col |\n| --- |\n| a\\|b |\n",
+			want: `<table><tbody><tr><th>Col</th></tr><tr><td>a|b</td></tr></tbody></table>`,
+		},
+		{
+			name: "html entities and numeric references",
+			md:   `&amp; &copy; &#65; \&amp;`,
+			want: `<p>&amp; © A &amp;amp;</p>`,
+		},
+		{
+			name: "code span keeps raw text literal",
+			md:   "`\\*x\\* &copy;`",
+			want: `<p><code>\*x\* &amp;copy;</code></p>`,
+		},
+		{
+			name: "escaped callout title",
+			md:   "> [!info] A \\* B &amp; C\n> Body\n",
+			want: `<ac:structured-macro ac:name="info"><ac:parameter ac:name="title">A * B &amp; C</ac:parameter><ac:rich-text-body><p>Body</p></ac:rich-text-body></ac:structured-macro>`,
+		},
+		{
+			name: "escaped callout marker stays blockquote",
+			md:   "> \\[!note] Literal\n",
+			want: `<blockquote><p>[!note] Literal</p></blockquote>`,
+		},
+		{
+			name: "escaped link destination and title",
+			md:   `[click](https://example.org/a\(b\)?x=1&amp;y=2 "A \* B &copy;")`,
+			want: `<p><a href="https://example.org/a(b)?x=1&amp;y=2" title="A * B ©">click</a></p>`,
+		},
+		{
+			name: "escaped page link destination",
+			md:   `[A (B)](https://wiki.example.com/display/DEV/A+\(B\))`,
+			want: `<p><ac:link><ri:page ri:content-title="A (B)" ri:space-key="DEV"/></ac:link></p>`,
+		},
+		{
+			name: "escaped image alt and task item",
+			md:   "- [x] \\*done\\* &copy;\n\n![A \\* B](img\\_1.png)\n",
+			want: `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>complete</ac:task-status><ac:task-body>*done* ©</ac:task-body></ac:task></ac:task-list><p><ac:image ac:alt="A * B"><ri:attachment ri:filename="img_1.png"/></ac:image></p>`,
+		},
+		{
+			name: "multiline html block keeps closure line",
+			md:   "<!--\ncomment\n-->\n",
+			want: "<p>&lt;!--\ncomment\n--&gt;\n</p>",
+		},
+		{
+			name: "angle bracket email autolink",
+			md:   `<user@example.com>`,
+			want: `<p><a href="mailto:user@example.com">user@example.com</a></p>`,
+		},
+		{
+			name: "gfm linkified email autolink",
+			md:   `Contact user@example.com today.`,
+			want: `<p>Contact <a href="mailto:user@example.com">user@example.com</a> today.</p>`,
+		},
+		{
+			name: "rich inline page link equal to title preserves markup",
+			md:   `[**Home**](https://wiki.example.com/display/DEV/Home)`,
+			want: `<p><ac:link><ri:page ri:content-title="Home" ri:space-key="DEV"/><ac:link-body><strong>Home</strong></ac:link-body></ac:link></p>`,
+		},
+		{
+			name: "rich and plain attachment links",
+			md:   `[**doc.pdf**](https://wiki.example.com/download/attachments/123456/doc.pdf) [Download](https://wiki.example.com/download/attachments/123456/doc.pdf) [doc.pdf](https://wiki.example.com/download/attachments/123456/doc.pdf)`,
+			want: `<p><ac:link><ri:attachment ri:filename="doc.pdf"/><ac:link-body><strong>doc.pdf</strong></ac:link-body></ac:link> <ac:link><ri:attachment ri:filename="doc.pdf"/><ac:plain-text-link-body><![CDATA[Download]]></ac:plain-text-link-body></ac:link> <ac:link><ri:attachment ri:filename="doc.pdf"/></ac:link></p>`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := MarkdownToStorage(tc.md, opts)
+			if err != nil {
+				t.Fatalf("MarkdownToStorage: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got:\n%s\nwant:\n%s", got, tc.want)
+			}
+			if _, err := ParseStorage(got); err != nil {
+				t.Fatalf("ParseStorage failed: %v\n%s", err, got)
+			}
+		})
+	}
+}
+
 func FuzzMarkdownToStorage(f *testing.F) {
 	seeds := []string{
 		"# Hello\n\n**bold** `code`",

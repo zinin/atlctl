@@ -67,11 +67,17 @@ atlctl wiki page update 123456 --base-version 12 --body-file page.xml --message 
 ### Editing via Markdown (only when `Markdown editable: yes`)
 
 ```bash
+# 1. Export current page as Markdown and note the Version number
 atlctl wiki page get 123456 --format md -o page.md
+
+# 2. Edit page.md locally, then preview diff (exit 10)
+atlctl wiki page update 123456 --base-version 12 --body-file page.md
+
+# 3. Apply after user confirmation
 atlctl wiki page update 123456 --base-version 12 --body-file page.md --yes
 ```
 
-- If the page contains macros, merged cells, `colgroup`, image widths, dates, emoticons, or custom colors, `wiki page update --format md` refuses with exit code `6` and prints the `wiki page get --format storage -o page.xml` hint.
+- If the page contains macros other than `code` and the info/note/warning/tip/panel/expand callouts, macro parameters other than code `language` and callout `title`, merged cells, `colgroup`, image widths, dates, emoticons, or custom colors, `wiki page update --format md` refuses with exit code `6` and prints the `wiki page get --format storage -o page.xml` hint.
 - Invisible editor attributes (`ac:macro-id`, `ac:schema-version`, `ac:local-id`, `ac:task-id`) and empty paragraphs may be normalized away on Markdown edits.
 - If the canonical body and title match the server's current page, `wiki page update` prints `No changes.` and exits `0` without sending a PUT.
 - If someone edited the page after version `N`, `--base-version N` fails with exit code `6`; re-read and re-apply.
@@ -80,13 +86,13 @@ atlctl wiki page update 123456 --base-version 12 --body-file page.md --yes
 
 ```bash
 # Create (format inferred from .md vs .xml/.html/.storage, or pass --format)
-atlctl wiki page create --parent 360451 --title "New Runbook" --body-file runbook.md
+atlctl wiki page create --parent 654321 --title "New Runbook" --body-file runbook.md
 atlctl wiki page create --space DEV --title "Design" --body-file design.xml --yes
 # Case-insensitive duplicate titles in the same space exit 6 unless --allow-duplicate-title is passed
 
 # Move (polls Confluence up to 30s to confirm parent & space; exit 7 if unconfirmed — never blindly retry)
-atlctl wiki page move 123456 --parent 360451 --position append
-atlctl wiki page move 123456 --parent 360451 --yes
+atlctl wiki page move 123456 --parent 654321 --position append
+atlctl wiki page move 123456 --parent 654321 --yes
 
 # Restore historical version N as a new version (default message: "Restored from version N")
 atlctl wiki page restore 123456 --version 10
@@ -100,6 +106,8 @@ atlctl wiki page delete 123456 --yes
 ## Comments, Labels & Attachments (Write)
 
 ```bash
+# Each write previews without --yes (exit 10); add --yes only after the user confirms
+
 # Comments (default --format md; pass --reply-to COMMENT_ID for threaded replies)
 atlctl wiki comment add 123456 --body "Reviewed, looks accurate."
 atlctl wiki comment add 123456 --body-file reply.md --reply-to 9001 --yes

@@ -8,7 +8,7 @@ Built for coding agents (Claude Code, Codex CLI, Google Antigravity, Grok) and h
 
 - **Multi-instance profile resolution:** Store all profiles and Personal Access Tokens (PATs) in one `0600` config file. `atlctl` picks the right instance from `--profile`, URL (including aliases), Jira project key cache, working directory, or default profile — and asks instead of guessing when ambiguous.
 - **Attachments stay out of LLM context:** Downloads stream directly to disk (`docs/jira-attachments/<KEY>/`, `docs/wiki-attachments/<pageId>-<slug>/`) with symlink and path-traversal guards. Only metadata tables enter stdout.
-- **Data Center REST only:** Jira `/rest/api/2/*` (`POST /rest/api/2/search`, `username=` user search), Confluence DC `/rest/api/*`, `/rest/experimental/content/{id}/version`, `/rest/applinks/1.0/manifest`.
+- **Data Center REST only:** Jira `/rest/api/2/*` (`POST /rest/api/2/search`, `username=` user search), Confluence DC `/rest/api/*`, `/rest/experimental/content/{id}/version`, `/rest/applinks/1.0/manifest`, `/pages/movepage.action`.
 - **Clean Confluence Markdown:** Lenient XML parsing (`encoding/xml`) + `html-to-markdown/v2` with custom rules for Confluence macros, GFM tables, task lists, mentions, and links — no HTML metadata comments or raw HTML tables.
 - **Safe writes:** Every mutating operation previews without `--yes` (exit code `10`), enforces `read_only`, restricts deletions to your own objects, checks Confluence page versions and lossless Markdown editability, and appends to `journal.jsonl` without bodies or tokens.
 - **Single static binary:** Zero CGO, cross-compiled for Linux, macOS, and Windows (`amd64`/`arm64`).

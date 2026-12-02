@@ -222,6 +222,12 @@ func (r *Resolver) ResolvePair(ctx context.Context, req1, req2 ResolveRequest) (
 			return res1, nil
 		}
 		if res2.InstanceURL != res1.InstanceURL {
+			if req1.Product == ProductConfluence {
+				return Resolved{}, output.NewError(output.ExitConfig, "cross_instance_move",
+					fmt.Sprintf("targets belong to different Confluence instances (%s vs %s); cross-instance moves are not possible",
+						config.DisplayHost(res1.InstanceURL), config.DisplayHost(res2.InstanceURL)),
+					"verify both pages belong to the same Confluence instance")
+			}
 			return Resolved{}, output.NewError(output.ExitConfig, "cross_instance_link",
 				fmt.Sprintf("targets belong to different Jira instances (%s vs %s); cross-instance links are not possible",
 					config.DisplayHost(res1.InstanceURL), config.DisplayHost(res2.InstanceURL)),

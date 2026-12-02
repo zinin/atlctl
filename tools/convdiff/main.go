@@ -102,7 +102,7 @@ func runConvDiff(opts convDiffOptions) (convDiffSummary, error) {
 		rawBytes, err := os.ReadFile(fullPath)
 		if err != nil {
 			sum.Errors++
-			fmt.Fprintf(opts.Err, "[ERR] %s: read file: %v\n", name, err)
+			_, _ = fmt.Fprintf(opts.Err, "[ERR] %s: read file: %v\n", name, err)
 			continue
 		}
 		raw := string(rawBytes)
@@ -116,23 +116,25 @@ func runConvDiff(opts convDiffOptions) (convDiffSummary, error) {
 		atlctlMD, err := convert.StorageToMarkdown(raw, toMDOpts)
 		if err != nil {
 			sum.Errors++
-			fmt.Fprintf(opts.Err, "[ERR] %s: atlctl StorageToMarkdown: %v\n", name, err)
+			_, _ = fmt.Fprintf(opts.Err, "[ERR] %s: atlctl StorageToMarkdown: %v\n", name, err)
 			continue
 		}
 
-		ed, _ := convert.CheckMarkdownEditable(raw, toMDOpts, convert.MarkdownToStorageOptions{
+		ed, edErr := convert.CheckMarkdownEditable(raw, toMDOpts, convert.MarkdownToStorageOptions{
 			BaseURL: opts.BaseURL,
 			PageID:  pageID,
 		})
 		edLabel := "editable=yes"
-		if !ed.Editable {
+		if edErr != nil {
+			edLabel = fmt.Sprintf("editable=error (%v)", edErr)
+		} else if !ed.Editable {
 			edLabel = fmt.Sprintf("editable=no (%s)", strings.Join(ed.Reasons, ", "))
 		}
 
 		upstreamMD, err := invokeUpstream(opts.UpstreamArgv, raw, opts.BaseURL, opts.SpaceKey)
 		if err != nil {
 			sum.Errors++
-			fmt.Fprintf(opts.Err, "[ERR] %s: upstream converter: %v\n", name, err)
+			_, _ = fmt.Fprintf(opts.Err, "[ERR] %s: upstream converter: %v\n", name, err)
 			continue
 		}
 
@@ -140,16 +142,16 @@ func runConvDiff(opts convDiffOptions) (convDiffSummary, error) {
 		normAtl := strings.TrimSpace(strings.ReplaceAll(atlctlMD, "\r\n", "\n"))
 		if normUp == normAtl {
 			sum.Identical++
-			fmt.Fprintf(opts.Out, "[OK]   %s (%s)\n", name, edLabel)
+			_, _ = fmt.Fprintf(opts.Out, "[OK]   %s (%s)\n", name, edLabel)
 			continue
 		}
 
 		sum.Different++
 		diffText, added, removed, _ := safety.UnifiedDiff("upstream/"+name, "atlctl/"+name, normUp+"\n", normAtl+"\n", opts.MaxDiffLines)
-		fmt.Fprintf(opts.Out, "[DIFF] %s (+%d -%d lines; %s)\n%s\n", name, added, removed, edLabel, diffText)
+		_, _ = fmt.Fprintf(opts.Out, "[DIFF] %s (+%d -%d lines; %s)\n%s\n", name, added, removed, edLabel, diffText)
 	}
 
-	fmt.Fprintf(opts.Out, "Summary: total=%d identical=%d different=%d errors=%d\n",
+	_, _ = fmt.Fprintf(opts.Out, "Summary: total=%d identical=%d different=%d errors=%d\n",
 		sum.Total, sum.Identical, sum.Different, sum.Errors)
 	return sum, nil
 }

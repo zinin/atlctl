@@ -284,4 +284,54 @@ func TestTokenCanaryStage3WikiWrites(t *testing.T) {
 			t.Fatalf("WIKI SECRET %q LEAKED INTO journal.jsonl!\n%s", secret, jText)
 		}
 	}
+
+	// Failed --yes wiki writes (HTTP 400 and HTTP 500 echoing Authorization header)
+	// must never leak PAT or body secrets and must journal "result":"error".
+	for _, status := range []int{http.StatusBadRequest, http.StatusInternalServerError} {
+		fws := newWikiWriteTestServer(t)
+		fws.failWriteStatus = status
+		fCfg := writeWikiTestConfig(t, fws.srv.URL, false, canary)
+		fTmp := t.TempDir()
+		fState := filepath.Join(fTmp, "state")
+		fEnv := map[string]string{
+			"XDG_CACHE_HOME": filepath.Join(fTmp, "cache"),
+			"XDG_STATE_HOME": fState,
+		}
+		fMD := filepath.Join(fTmp, "secret.md")
+		_ = os.WriteFile(fMD, []byte("# Secret\n\n"+pageSecret+"\n"), 0o600)
+
+		failedInvocations := [][]string{
+			{"wiki", "page", "create", "--space", "DEV", "--title", "Fail Canary", "--body-file", fMD, "--yes", "--debug"},
+			{"wiki", "page", "create", "--space", "DEV", "--title", "Fail Canary", "--body-file", fMD, "--yes", "--debug", "--json"},
+			{"wiki", "page", "update", "100", "--base-version", "5", "--body-file", fMD, "--yes", "--debug"},
+			{"wiki", "comment", "add", "100", "--body", commentSecret, "--yes", "--debug", "--json"},
+		}
+		for _, args := range failedInvocations {
+			fCode, fOut, fErr := runCLI(t, fCfg, fTmp, "", fEnv, args...)
+			if fCode == 0 {
+				t.Fatalf("wiki status %d %v unexpectedly succeeded:\nstdout: %s\nstderr: %s", status, args, fOut, fErr)
+			}
+			for _, secret := range []string{canary, pageSecret, commentSecret} {
+				if strings.Contains(fOut, secret) || strings.Contains(fErr, secret) {
+					t.Fatalf("WIKI SECRET %q LEAKED on failed status %d %v!\nstdout: %s\nstderr: %s", secret, status, args, fOut, fErr)
+				}
+			}
+		}
+		fws.srv.Close()
+
+		fJournalPath := filepath.Join(fState, "atlctl", "journal.jsonl")
+		fRawJournal, err := os.ReadFile(fJournalPath)
+		if err != nil {
+			t.Fatalf("wiki status %d read journal %s: %v", status, fJournalPath, err)
+		}
+		fJText := string(fRawJournal)
+		for _, secret := range []string{canary, pageSecret, commentSecret} {
+			if strings.Contains(fJText, secret) {
+				t.Fatalf("WIKI SECRET %q LEAKED INTO failed status %d journal.jsonl!\n%s", secret, status, fJText)
+			}
+		}
+		if gotErrEntries := strings.Count(fJText, `"result":"error"`); gotErrEntries != len(failedInvocations) {
+			t.Fatalf("wiki status %d: expected %d error journal entries, got %d:\n%s", status, len(failedInvocations), gotErrEntries, fJText)
+		}
+	}
 }

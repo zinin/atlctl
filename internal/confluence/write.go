@@ -211,33 +211,54 @@ func (c *Client) MovePage(ctx context.Context, pageID, targetSpaceKey, targetID,
 	}
 
 	deadline := time.Now().Add(pollTimeout)
+	pollCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+
+	unconfirmedErr := func(lastErr error) error {
+		if lastErr != nil {
+			return output.NewError(output.ExitNetwork, "move_unconfirmed",
+				fmt.Sprintf("move requested but not confirmed (last poll error: %v); re-read the page before retrying", lastErr), "")
+		}
+		return output.NewError(output.ExitNetwork, "move_unconfirmed",
+			"move requested but not confirmed; re-read the page before retrying", "")
+	}
+
 	pollPath := fmt.Sprintf("/rest/api/content/%s?expand=ancestors,space,version", url.PathEscape(pageID))
+	var lastPollErr error
 	for {
 		var raw rawContent
-		if _, gerr := c.http.GetJSON(ctx, pollPath, &raw); gerr == nil {
+		if _, gerr := c.http.GetJSON(pollCtx, pollPath, &raw); gerr == nil {
+			lastPollErr = nil
 			p := c.parsePage(&raw)
 			if moveConfirmed(p, targetSpaceKey, expectedParentID) {
 				return p, nil
 			}
+		} else {
+			if ctx.Err() != nil {
+				return nil, output.WrapError(output.ExitNetwork, "move_cancelled",
+					"move requested but polling was cancelled; re-read the page before retrying", "", ctx.Err())
+			}
+			if pollCtx.Err() != nil {
+				return nil, unconfirmedErr(lastPollErr)
+			}
+			lastPollErr = gerr
 		}
-		if time.Now().After(deadline) {
-			return nil, output.NewError(output.ExitNetwork, "move_unconfirmed",
-				"move requested but not confirmed; re-read the page before retrying", "")
-		}
-		wait := pollInterval
-		if rem := time.Until(deadline); rem < wait {
-			wait = rem
-		}
-		if wait <= 0 {
-			return nil, output.NewError(output.ExitNetwork, "move_unconfirmed",
-				"move requested but not confirmed; re-read the page before retrying", "")
-		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if ctx.Err() != nil {
 			return nil, output.WrapError(output.ExitNetwork, "move_cancelled",
 				"move requested but polling was cancelled; re-read the page before retrying", "", ctx.Err())
+		}
+		if pollCtx.Err() != nil || !time.Now().Before(deadline) {
+			return nil, unconfirmedErr(lastPollErr)
+		}
+		timer := time.NewTimer(pollInterval)
+		select {
+		case <-pollCtx.Done():
+			timer.Stop()
+			if ctx.Err() != nil {
+				return nil, output.WrapError(output.ExitNetwork, "move_cancelled",
+					"move requested but polling was cancelled; re-read the page before retrying", "", ctx.Err())
+			}
+			return nil, unconfirmedErr(lastPollErr)
 		case <-timer.C:
 		}
 	}
@@ -396,9 +417,6 @@ func (c *Client) GetCommentByID(ctx context.Context, commentID string) (*Comment
 			fmt.Sprintf("content %s has type %q, expected comment", commentID, raw.Type), "")
 	}
 	author := raw.History.CreatedBy.toUser()
-	if author == nil {
-		author = raw.Version.By.toUser()
-	}
 	created := raw.History.CreatedDate
 	if created == "" {
 		created = raw.Version.When
@@ -496,6 +514,7 @@ func (c *Client) parseRawAttachment(pageID string, r rawAttachment) *Attachment 
 		MIMEType:    mimeType,
 		Created:     normalizeRFC3339(when),
 		Author:      author,
+		Creator:     r.History.CreatedBy.toUser(),
 		Version:     r.Version.Number,
 		PageID:      pageID,
 		DownloadURL: dl,
@@ -563,11 +582,11 @@ func (c *Client) UploadAttachment(ctx context.Context, pageID string, file Uploa
 	var wrapped struct {
 		Results []rawAttachment `json:"results"`
 	}
-	if err := json.Unmarshal(rawMsg, &wrapped); err == nil && len(wrapped.Results) > 0 {
+	if err := json.Unmarshal(rawMsg, &wrapped); err == nil && len(wrapped.Results) > 0 && strings.TrimSpace(wrapped.Results[0].ID) != "" {
 		return c.parseRawAttachment(pageID, wrapped.Results[0]), nil
 	}
 	var single rawAttachment
-	if err := json.Unmarshal(rawMsg, &single); err == nil && single.ID != "" {
+	if err := json.Unmarshal(rawMsg, &single); err == nil && strings.TrimSpace(single.ID) != "" {
 		return c.parseRawAttachment(pageID, single), nil
 	}
 	return nil, output.NewError(output.ExitError, "invalid_response", "Confluence returned no attachment metadata after upload", "")

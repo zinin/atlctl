@@ -3,11 +3,13 @@ package confluence
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -131,10 +133,55 @@ func TestCreateUpdateDeletePageAndComments(t *testing.T) {
 		t.Fatalf("DeletePage: %v", err)
 	}
 
-	// Verify reply ancestors on AddComment payload.
-	anc, ok := seen[2].body["ancestors"].([]any)
+	// Verify CreatePage request payload.
+	createBody := seen[0].body
+	if createBody["type"] != "page" || createBody["title"] != "New Page" {
+		t.Fatalf("CreatePage type/title mismatch: %#v", createBody)
+	}
+	if sp, ok := createBody["space"].(map[string]any); !ok || sp["key"] != "DEV" {
+		t.Fatalf("CreatePage space.key mismatch: %#v", createBody["space"])
+	}
+	if anc, ok := createBody["ancestors"].([]any); !ok || len(anc) != 1 || anc[0].(map[string]any)["id"] != "100" {
+		t.Fatalf("CreatePage ancestors mismatch: %#v", createBody["ancestors"])
+	}
+	if bodyMap, ok := createBody["body"].(map[string]any); !ok {
+		t.Fatalf("CreatePage body missing: %#v", createBody)
+	} else if st, ok := bodyMap["storage"].(map[string]any); !ok || st["representation"] != "storage" || st["value"] != "<p>hello</p>" {
+		t.Fatalf("CreatePage body.storage mismatch: %#v", bodyMap["storage"])
+	}
+
+	// Verify UpdatePage request payload.
+	updateBody := seen[1].body
+	if ver, ok := updateBody["version"].(map[string]any); !ok || ver["number"] != float64(2) || ver["minorEdit"] != true || ver["message"] != "edit" {
+		t.Fatalf("UpdatePage version payload mismatch: %#v", updateBody["version"])
+	}
+
+	// Verify AddComment container and reply ancestors payload.
+	commentBody := seen[2].body
+	if cont, ok := commentBody["container"].(map[string]any); !ok || cont["id"] != "8001" || cont["type"] != "page" {
+		t.Fatalf("AddComment container mismatch: %#v", commentBody["container"])
+	}
+	anc, ok := commentBody["ancestors"].([]any)
 	if !ok || len(anc) != 1 || anc[0].(map[string]any)["id"] != "9000" {
-		t.Fatalf("AddComment reply ancestors missing: %#v", seen[2].body)
+		t.Fatalf("AddComment reply ancestors missing: %#v", commentBody)
+	}
+}
+
+func TestGetCommentByIDDoesNotFallbackToVersionAuthor(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"9001","type":"comment","container":{"id":"8001","type":"page"},"version":{"when":"2026-11-30T10:00:00Z","by":{"username":"editor","userKey":"uk-2"}},"body":{"storage":{"value":"<p>hi</p>"}}}`))
+	}))
+	defer srv.Close()
+
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	c := New(hc)
+	cm, pageID, err := c.GetCommentByID(context.Background(), "9001")
+	if err != nil {
+		t.Fatalf("GetCommentByID: %v", err)
+	}
+	if pageID != "8001" || cm.Author != nil {
+		t.Fatalf("expected nil Author when history.createdBy absent, got author=%+v pageID=%q", cm.Author, pageID)
 	}
 }
 
@@ -186,6 +233,82 @@ func TestMovePagePollsUntilConfirmedAndTimesOutWithExit7(t *testing.T) {
 	if output.ExitCodeOf(err) != output.ExitNetwork {
 		t.Fatalf("timeout exit code = %d, want %d (err=%v)", output.ExitCodeOf(err), output.ExitNetwork, err)
 	}
+}
+
+func TestMovePagePollErrorsAndDeadlineBoundsInFlightRequest(t *testing.T) {
+	t.Run("poll_403_included_in_unconfirmed_error", func(t *testing.T) {
+		var postCount atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/pages/movepage.action":
+				postCount.Add(1)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("[]"))
+			case "/rest/api/content/123":
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"message":"permission denied"}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+		c := New(hc)
+
+		_, err := c.MovePage(context.Background(), "123", "TARGET", "500", "500", "append", 5*time.Millisecond, 35*time.Millisecond)
+		if output.ExitCodeOf(err) != output.ExitNetwork {
+			t.Fatalf("exit code = %d, want %d (err=%v)", output.ExitCodeOf(err), output.ExitNetwork, err)
+		}
+		var ce *output.CLIError
+		if !errors.As(err, &ce) || ce.Code != "move_unconfirmed" {
+			t.Fatalf("expected move_unconfirmed error, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "last poll error:") || !strings.Contains(strings.ToLower(err.Error()), "permission denied") {
+			t.Fatalf("expected last poll 403 error in message, got: %v", err)
+		}
+		if postCount.Load() != 1 {
+			t.Fatalf("expected movepage POST exactly once, got %d", postCount.Load())
+		}
+	})
+
+	t.Run("slow_poll_bounded_by_poll_deadline", func(t *testing.T) {
+		release := make(chan struct{})
+		defer close(release)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/pages/movepage.action":
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("[]"))
+			case "/rest/api/content/123":
+				select {
+				case <-r.Context().Done():
+				case <-release:
+				}
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok"), Timeout: 5 * time.Second})
+		c := New(hc)
+
+		start := time.Now()
+		_, err := c.MovePage(context.Background(), "123", "TARGET", "500", "500", "append", 10*time.Millisecond, 60*time.Millisecond)
+		elapsed := time.Since(start)
+		if output.ExitCodeOf(err) != output.ExitNetwork {
+			t.Fatalf("exit code = %d, want %d (err=%v)", output.ExitCodeOf(err), output.ExitNetwork, err)
+		}
+		var ce *output.CLIError
+		if !errors.As(err, &ce) || ce.Code != "move_unconfirmed" {
+			t.Fatalf("expected move_unconfirmed (not move_cancelled), got %v", err)
+		}
+		if elapsed > time.Second {
+			t.Fatalf("MovePage took %v despite 60ms poll timeout", elapsed)
+		}
+	})
 }
 
 func TestLabelsUploadReplaceAndDeleteAttachmentSilentFailureDetection(t *testing.T) {
@@ -279,5 +402,29 @@ func TestLabelsUploadReplaceAndDeleteAttachmentSilentFailureDetection(t *testing
 	stillPresent.Store(false)
 	if err := c.DeleteAttachment(ctx, "123", "att1"); err != nil {
 		t.Fatalf("DeleteAttachment(ok): %v", err)
+	}
+}
+
+func TestUploadAttachmentRejectsEmptyIDInResults(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "a.txt")
+	if err := os.WriteFile(p, []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[{"title":"a.txt"}]}`))
+	}))
+	defer srv.Close()
+
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	c := New(hc)
+	_, err := c.UploadAttachment(context.Background(), "123", UploadFile{Path: p}, "", "")
+	if err == nil {
+		t.Fatal("expected invalid_response error when results[0].id is empty")
+	}
+	var ce *output.CLIError
+	if !errors.As(err, &ce) || ce.Code != "invalid_response" {
+		t.Fatalf("expected invalid_response error, got %v", err)
 	}
 }

@@ -59,6 +59,10 @@ func TestCheckMarkdownEditableLosslessPages(t *testing.T) {
 			name:    "confluence 10.2 invisible editor attributes and none code language",
 			storage: `<ac:task-list data-uuid="u-1"><ac:task contenteditable="false"><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>Check</ac:task-body></ac:task></ac:task-list><ac:structured-macro ac:name="code"><ac:parameter ac:name="language">none</ac:parameter><ac:plain-text-body><![CDATA[plain]]></ac:plain-text-body></ac:structured-macro><table data-snooker-col-series="1" data-snooker-locked-cols="0" data-mce-resize="false"><tbody><tr><th>H</th></tr><tr><td>V</td></tr></tbody></table>`,
 		},
+		{
+			name:    "markdown special characters escaped on export",
+			storage: `<p>snake_case [x] a &lt; b &amp; c</p>`,
+		},
 	}
 
 	for _, tc := range cases {
@@ -179,7 +183,7 @@ func TestCanonicalEqualAndFormatCanonical(t *testing.T) {
 	a := `<p><b>Hello</b>   world</p><p></p><ac:structured-macro ac:schema-version="1" ac:name="code" ac:macro-id="111"><ac:plain-text-body><![CDATA[x < y]]></ac:plain-text-body></ac:structured-macro>`
 	b := `<p><strong>Hello</strong> world</p><ac:structured-macro ac:name="code"><ac:plain-text-body>x &lt; y</ac:plain-text-body></ac:structured-macro>`
 
-	eq, err := CanonicalEqual(a, b, nil)
+	eq, err := CanonicalEqual(a, b, nil, "")
 	if err != nil {
 		t.Fatalf("CanonicalEqual: %v", err)
 	}
@@ -187,12 +191,24 @@ func TestCanonicalEqualAndFormatCanonical(t *testing.T) {
 		t.Fatal("expected CanonicalEqual=true for equivalent storage fragments")
 	}
 
-	diffEq, err := CanonicalEqual(`<p>Hello</p>`, `<p>Goodbye</p>`, nil)
+	diffEq, err := CanonicalEqual(`<p>Hello</p>`, `<p>Goodbye</p>`, nil, "")
 	if err != nil {
 		t.Fatalf("CanonicalEqual(diff): %v", err)
 	}
 	if diffEq {
 		t.Fatal("expected CanonicalEqual=false for different text")
+	}
+
+	sameSpaceEq, err := CanonicalEqual(
+		`<p>See <ac:link><ri:page ri:content-title="Home"/></ac:link>.</p>`,
+		`<p>See <ac:link><ri:page ri:content-title="Home" ri:space-key="DEV"/></ac:link>.</p>`,
+		nil, "DEV",
+	)
+	if err != nil {
+		t.Fatalf("CanonicalEqual(defaultSpace): %v", err)
+	}
+	if !sameSpaceEq {
+		t.Fatal("expected CanonicalEqual=true for same-space link with defaultSpace")
 	}
 
 	formatted, err := FormatCanonical(`<p b="2" a="1">Hello</p><ul><li>One</li><li>Two</li></ul>`)
@@ -205,5 +221,33 @@ func TestCanonicalEqualAndFormatCanonical(t *testing.T) {
 	}
 	if !strings.Contains(formatted, `<p a="1" b="2">`) {
 		t.Fatalf("expected sorted attributes in FormatCanonical:\n%s", formatted)
+	}
+}
+
+func TestCanonicalizeLinearMergeAdjacentText(t *testing.T) {
+	const count = 100000
+	children := make([]*Node, 0, count*2)
+	for i := 0; i < count; i++ {
+		children = append(children,
+			&Node{Kind: TextNode, Text: " a "},
+			&Node{Kind: ElementNode, Name: "ac:task-id"},
+		)
+	}
+	root := &Node{
+		Kind: ElementNode,
+		Name: syntheticRootTag,
+		Children: []*Node{{
+			Kind:     ElementNode,
+			Name:     "p",
+			Children: children,
+		}},
+	}
+	canon := Canonicalize(root, nil)
+	if len(canon.Children) != 1 || len(canon.Children[0].Children) != 1 {
+		t.Fatalf("unexpected canonical tree shape: %d / %d", len(canon.Children), len(canon.Children[0].Children))
+	}
+	want := strings.TrimSpace(strings.Repeat("a ", count))
+	if got := canon.Children[0].Children[0].Text; got != want {
+		t.Fatalf("merged text length=%d, want=%d", len(got), len(want))
 	}
 }

@@ -46,6 +46,7 @@ type Ancestor struct {
 // Page represents a Confluence page (§9.4).
 type Page struct {
 	ID                      string     `json:"id"`
+	Type                    string     `json:"-"`
 	Title                   string     `json:"title"`
 	Status                  string     `json:"status"`
 	URL                     string     `json:"url"`
@@ -108,6 +109,7 @@ type Attachment struct {
 	MIMEType    string `json:"mime_type"`
 	Created     string `json:"created"`
 	Author      *User  `json:"author"`
+	Creator     *User  `json:"-"`
 	Version     int    `json:"version"`
 	PageID      string `json:"page_id"`
 	DownloadURL string `json:"-"`

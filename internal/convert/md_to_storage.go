@@ -4,6 +4,8 @@
 package convert
 
 import (
+	"bufio"
+	"bytes"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -14,7 +16,9 @@ import (
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
 	extast "github.com/yuin/goldmark/extension/ast"
+	mdhtml "github.com/yuin/goldmark/renderer/html"
 	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 )
 
 // MarkdownToStorageOptions configures Markdown -> Confluence storage conversion (§12.3).
@@ -102,6 +106,9 @@ func (r *storageRenderer) renderNode(n ast.Node) {
 
 	case *ast.HTMLBlock:
 		raw := collectBlockLines(node, r.src)
+		if node.HasClosure() {
+			raw += string(node.ClosureLine.Value(r.src))
+		}
 		if strings.TrimSpace(raw) != "" {
 			r.b.WriteString("<p>")
 			r.b.WriteString(xmlEscapeText(raw))
@@ -139,6 +146,9 @@ func (r *storageRenderer) renderNode(n ast.Node) {
 	case *ast.AutoLink:
 		dest := string(node.URL(r.src))
 		label := string(node.Label(r.src))
+		if node.AutoLinkType == ast.AutoLinkEmail && !strings.HasPrefix(strings.ToLower(dest), "mailto:") {
+			dest = "mailto:" + dest
+		}
 		r.b.WriteString(`<a href="`)
 		r.b.WriteString(xmlEscapeAttr(dest))
 		r.b.WriteString(`">`)
@@ -162,7 +172,13 @@ func (r *storageRenderer) renderNode(n ast.Node) {
 		}
 
 	case *ast.Text:
-		val := string(node.Segment.Value(r.src))
+		raw := node.Segment.Value(r.src)
+		var val string
+		if node.IsRaw() {
+			val = string(raw)
+		} else {
+			val = decodeMarkdownInline(raw)
+		}
 		r.b.WriteString(xmlEscapeText(val))
 		if node.HardLineBreak() {
 			r.b.WriteString("<br/>")
@@ -171,7 +187,11 @@ func (r *storageRenderer) renderNode(n ast.Node) {
 		}
 
 	case *ast.String:
-		r.b.WriteString(xmlEscapeText(string(node.Value)))
+		val := string(node.Value)
+		if !node.IsRaw() && !node.IsCode() {
+			val = decodeMarkdownInline(node.Value)
+		}
+		r.b.WriteString(xmlEscapeText(val))
 
 	case *extast.TaskCheckBox:
 		// Handled at list-item level inside renderTaskList.
@@ -239,7 +259,7 @@ func (r *storageRenderer) parseCallout(bq *ast.Blockquote) (macroName, title str
 				break
 			}
 		} else {
-			lineBuf.WriteString(collectInlineText(c, r.src))
+			lineBuf.WriteString(collectRawInlineText(c, r.src))
 		}
 	}
 
@@ -250,7 +270,7 @@ func (r *storageRenderer) parseCallout(bq *ast.Blockquote) (macroName, title str
 	}
 
 	macroName = strings.ToLower(m[1])
-	title = strings.TrimSpace(m[2])
+	title = strings.TrimSpace(decodeMarkdownInline([]byte(m[2])))
 	for c := afterBreak; c != nil; c = c.NextSibling() {
 		firstRest = append(firstRest, c)
 	}
@@ -340,7 +360,13 @@ func (r *storageRenderer) renderTaskItem(li *ast.ListItem, checked bool) {
 			if trimLead {
 				trimLead = false
 				if tn, ok := c.(*ast.Text); ok {
-					val := strings.TrimLeft(string(tn.Segment.Value(r.src)), " \t")
+					raw := bytes.TrimLeft(tn.Segment.Value(r.src), " \t")
+					var val string
+					if tn.IsRaw() {
+						val = string(raw)
+					} else {
+						val = decodeMarkdownInline(raw)
+					}
 					r.b.WriteString(xmlEscapeText(val))
 					if tn.HardLineBreak() {
 						r.b.WriteString("<br/>")
@@ -391,7 +417,7 @@ func (r *storageRenderer) renderTable(tbl *extast.Table) {
 }
 
 func (r *storageRenderer) renderLink(link *ast.Link) {
-	dest := strings.TrimSpace(string(link.Destination))
+	dest := decodeMarkdownDestination(link.Destination)
 
 	// 1. User mention: [@Name](user:username) or [@user](user:key:<userkey>) (§12.3).
 	if strings.HasPrefix(dest, "user:") {
@@ -419,17 +445,14 @@ func (r *storageRenderer) renderLink(link *ast.Link) {
 		r.b.WriteString(`" ri:space-key="`)
 		r.b.WriteString(xmlEscapeAttr(space))
 		r.b.WriteString(`"/>`)
-		plain := strings.TrimSpace(collectInlineText(link, r.src))
-		if plain != "" && plain != title {
-			if hasRichInlineChildren(link) {
-				r.b.WriteString(`<ac:link-body>`)
-				r.renderChildren(link)
-				r.b.WriteString(`</ac:link-body>`)
-			} else {
-				r.b.WriteString(`<ac:plain-text-link-body><![CDATA[`)
-				r.b.WriteString(escapeCDATA(plain))
-				r.b.WriteString(`]]></ac:plain-text-link-body>`)
-			}
+		if hasRichInlineChildren(link) {
+			r.b.WriteString(`<ac:link-body>`)
+			r.renderChildren(link)
+			r.b.WriteString(`</ac:link-body>`)
+		} else if plain := strings.TrimSpace(collectInlineText(link, r.src)); plain != "" && plain != title {
+			r.b.WriteString(`<ac:plain-text-link-body><![CDATA[`)
+			r.b.WriteString(escapeCDATA(plain))
+			r.b.WriteString(`]]></ac:plain-text-link-body>`)
 		}
 		r.b.WriteString(`</ac:link>`)
 		return
@@ -440,8 +463,11 @@ func (r *storageRenderer) renderLink(link *ast.Link) {
 		r.b.WriteString(`<ac:link><ri:attachment ri:filename="`)
 		r.b.WriteString(xmlEscapeAttr(filename))
 		r.b.WriteString(`"/>`)
-		plain := strings.TrimSpace(collectInlineText(link, r.src))
-		if plain != "" && plain != filename {
+		if hasRichInlineChildren(link) {
+			r.b.WriteString(`<ac:link-body>`)
+			r.renderChildren(link)
+			r.b.WriteString(`</ac:link-body>`)
+		} else if plain := strings.TrimSpace(collectInlineText(link, r.src)); plain != "" && plain != filename {
 			r.b.WriteString(`<ac:plain-text-link-body><![CDATA[`)
 			r.b.WriteString(escapeCDATA(plain))
 			r.b.WriteString(`]]></ac:plain-text-link-body>`)
@@ -456,7 +482,7 @@ func (r *storageRenderer) renderLink(link *ast.Link) {
 	r.b.WriteByte('"')
 	if len(link.Title) > 0 {
 		r.b.WriteString(` title="`)
-		r.b.WriteString(xmlEscapeAttr(string(link.Title)))
+		r.b.WriteString(xmlEscapeAttr(decodeMarkdownInline(link.Title)))
 		r.b.WriteByte('"')
 	}
 	r.b.WriteByte('>')
@@ -465,7 +491,7 @@ func (r *storageRenderer) renderLink(link *ast.Link) {
 }
 
 func (r *storageRenderer) renderImage(img *ast.Image) {
-	dest := strings.TrimSpace(string(img.Destination))
+	dest := decodeMarkdownDestination(img.Destination)
 	alt := strings.TrimSpace(collectInlineText(img, r.src))
 
 	r.b.WriteString(`<ac:image`)
@@ -582,6 +608,44 @@ func collectInlineText(n ast.Node, src []byte) string {
 	walk = func(cur ast.Node) {
 		switch node := cur.(type) {
 		case *ast.Text:
+			raw := node.Segment.Value(src)
+			if node.IsRaw() {
+				b.Write(raw)
+			} else {
+				b.WriteString(decodeMarkdownInline(raw))
+			}
+			if node.SoftLineBreak() || node.HardLineBreak() {
+				b.WriteByte(' ')
+			}
+		case *ast.String:
+			if node.IsRaw() || node.IsCode() {
+				b.Write(node.Value)
+			} else {
+				b.WriteString(decodeMarkdownInline(node.Value))
+			}
+		case *ast.RawHTML:
+			for i := 0; i < node.Segments.Len(); i++ {
+				seg := node.Segments.At(i)
+				b.Write(seg.Value(src))
+			}
+		default:
+			for c := cur.FirstChild(); c != nil; c = c.NextSibling() {
+				walk(c)
+			}
+		}
+	}
+	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+		walk(c)
+	}
+	return b.String()
+}
+
+func collectRawInlineText(n ast.Node, src []byte) string {
+	var b strings.Builder
+	var walk func(ast.Node)
+	walk = func(cur ast.Node) {
+		switch node := cur.(type) {
+		case *ast.Text:
 			b.Write(node.Segment.Value(src))
 			if node.SoftLineBreak() || node.HardLineBreak() {
 				b.WriteByte(' ')
@@ -603,6 +667,37 @@ func collectInlineText(n ast.Node, src []byte) string {
 		walk(c)
 	}
 	return b.String()
+}
+
+var goldmarkHTMLUnescaper = strings.NewReplacer(
+	"&amp;", "&",
+	"&lt;", "<",
+	"&gt;", ">",
+	"&quot;", `"`,
+)
+
+// decodeMarkdownInline decodes CommonMark backslash escapes and HTML5 named/numeric
+// character references with the exact semantics of goldmark's html.DefaultWriter.Write,
+// returning the plain unescaped string ready for XML/CDATA escaping.
+func decodeMarkdownInline(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var buf bytes.Buffer
+	buf.Grow(len(raw))
+	bw := bufio.NewWriter(&buf)
+	mdhtml.DefaultWriter.Write(bw, raw)
+	_ = bw.Flush()
+	return goldmarkHTMLUnescaper.Replace(buf.String())
+}
+
+// decodeMarkdownDestination unescapes link and image destinations the way goldmark
+// does for hrefs (without percent-encoding).
+func decodeMarkdownDestination(raw []byte) string {
+	b := util.UnescapePunctuations(raw)
+	b = util.ResolveNumericReferences(b)
+	b = util.ResolveEntityNames(b)
+	return strings.TrimSpace(string(b))
 }
 
 // sanitizeXMLText removes invalid XML 1.0 control runes and replaces invalid UTF-8 bytes

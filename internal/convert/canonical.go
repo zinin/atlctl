@@ -432,16 +432,32 @@ func mergeAdjacentText(children []*Node, preserveWS bool) []*Node {
 		return nil
 	}
 	out := make([]*Node, 0, len(children))
-	for _, ch := range children {
-		if ch.Kind == TextNode && len(out) > 0 && out[len(out)-1].Kind == TextNode {
-			combined := out[len(out)-1].Text + ch.Text
+	for i := 0; i < len(children); {
+		ch := children[i]
+		if ch.Kind != TextNode {
+			out = append(out, ch)
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(children) && children[j].Kind == TextNode {
+			j++
+		}
+		if j == i+1 {
+			out = append(out, ch)
+		} else {
+			var b strings.Builder
+			for k := i; k < j; k++ {
+				b.WriteString(children[k].Text)
+			}
+			combined := b.String()
 			if !preserveWS {
 				combined = collapseWhitespace(combined)
 			}
-			out[len(out)-1].Text = combined
-			continue
+			ch.Text = combined
+			out = append(out, ch)
 		}
-		out = append(out, ch)
+		i = j
 	}
 	return out
 }
@@ -514,7 +530,7 @@ func nodesEqual(a, b *Node) bool {
 }
 
 // CanonicalEqual compares two Confluence storage XHTML fragments after §12.4 canonicalization.
-func CanonicalEqual(storageA, storageB string, resolveUser UserResolver) (bool, error) {
+func CanonicalEqual(storageA, storageB string, resolveUser UserResolver, defaultSpace string) (bool, error) {
 	rootA, err := ParseStorage(storageA)
 	if err != nil {
 		return false, err
@@ -523,7 +539,7 @@ func CanonicalEqual(storageA, storageB string, resolveUser UserResolver) (bool, 
 	if err != nil {
 		return false, err
 	}
-	return nodesEqual(Canonicalize(rootA, resolveUser), Canonicalize(rootB, resolveUser)), nil
+	return nodesEqual(canonicalizeWithSpace(rootA, resolveUser, defaultSpace), canonicalizeWithSpace(rootB, resolveUser, defaultSpace)), nil
 }
 
 // CheckMarkdownEditable verifies whether storage survives XHTML -> Markdown -> XHTML
@@ -667,7 +683,7 @@ func collectLossyReasons(root *Node) []string {
 					filtered = append(filtered, Attr{Name: an, Value: a.Value})
 				}
 			}
-			if !isPureLineThroughSpan(filtered) && !(parentTag == "ac:task-body" && isPlaceholderTaskSpan(filtered)) {
+			if !isPureLineThroughSpan(filtered) && (parentTag != "ac:task-body" || !isPlaceholderTaskSpan(filtered)) {
 				if len(filtered) > 0 {
 					add("text color/styling")
 				}

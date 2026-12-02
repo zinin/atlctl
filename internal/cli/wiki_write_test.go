@@ -16,37 +16,61 @@ import (
 )
 
 type wikiWriteTestServer struct {
-	srv             *httptest.Server
-	mu              sync.Mutex
-	failMutate      bool
-	mutations       []recordedReq
-	currentUser     string
-	currentUserKey  string
-	pageVersion     int
-	pageTitle       string
-	pageStorage     string
-	pageChildrenCnt int
-	dupTitleInSpace string
-	dupIDInSpace    string
-	movedToParent   string
-	movedToSpace    string
-	attExists       bool
-	attDeleted      bool
+	srv                   *httptest.Server
+	mu                    sync.Mutex
+	failMutate            bool
+	failWriteStatus       int
+	requests              int
+	mutations             []recordedReq
+	currentUser           string
+	currentUserKey        string
+	pageVersion           int
+	pageTitle             string
+	pageStorage           string
+	pageChildrenCnt       int
+	pageChildrenPartial   bool
+	histVersion2Title     string
+	histVersion2Storage   string
+	dupTitleInSpace       string
+	dupIDInSpace          string
+	movedToParent         string
+	movedToSpace          string
+	attExists             bool
+	attDeleted            bool
+	attCreatorUser        string
+	attCreatorKey         string
+	attVersionByUser      string
+	attVersionByKey       string
+	failUploadOnCall      int
+	uploadCalls           int
+	commentAuthorUser     string
+	commentAuthorKey      string
+	commentContainerEmpty bool
 }
 
 func newWikiWriteTestServer(t *testing.T) *wikiWriteTestServer {
 	t.Helper()
 	ws := &wikiWriteTestServer{
-		currentUser:    "ipetrov",
-		currentUserKey: "uk-100",
-		pageVersion:    5,
-		pageTitle:      "Architecture",
-		pageStorage:    "<p>Current body.</p>",
-		attExists:      true,
+		currentUser:         "ipetrov",
+		currentUserKey:      "uk-100",
+		pageVersion:         5,
+		pageTitle:           "Architecture",
+		pageStorage:         "<p>Current body.</p>",
+		histVersion2Title:   "Old Architecture",
+		histVersion2Storage: "<p>Version 2 body.</p>",
+		attExists:           true,
+		attCreatorUser:      "ipetrov",
+		attCreatorKey:       "uk-100",
+		attVersionByUser:    "ipetrov",
+		attVersionByKey:     "uk-100",
+		commentAuthorUser:   "ipetrov",
+		commentAuthorKey:    "uk-100",
 	}
 	ws.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bodyBytes, _ := io.ReadAll(r.Body)
 		ws.mu.Lock()
+		ws.requests++
+		failWriteStatus := ws.failWriteStatus
 		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete {
 			ws.mutations = append(ws.mutations, recordedReq{
 				Method: r.Method,
@@ -60,6 +84,13 @@ func newWikiWriteTestServer(t *testing.T) *wikiWriteTestServer {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
+			if failWriteStatus > 0 {
+				ws.mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(failWriteStatus)
+				_, _ = w.Write([]byte(`{"message":"echoed auth: ` + r.Header.Get("Authorization") + `"}`))
+				return
+			}
 		}
 		curUser := ws.currentUser
 		curKey := ws.currentUserKey
@@ -67,12 +98,23 @@ func newWikiWriteTestServer(t *testing.T) *wikiWriteTestServer {
 		title := ws.pageTitle
 		storage := ws.pageStorage
 		childrenCnt := ws.pageChildrenCnt
+		childrenPartial := ws.pageChildrenPartial
+		hist2Title := ws.histVersion2Title
+		hist2Storage := ws.histVersion2Storage
 		dupTitle := ws.dupTitleInSpace
 		dupID := ws.dupIDInSpace
 		movedParent := ws.movedToParent
 		movedSpace := ws.movedToSpace
 		attExists := ws.attExists
 		attDeleted := ws.attDeleted
+		attCreatorUser := ws.attCreatorUser
+		attCreatorKey := ws.attCreatorKey
+		attVersionByUser := ws.attVersionByUser
+		attVersionByKey := ws.attVersionByKey
+		failUploadOnCall := ws.failUploadOnCall
+		commentAuthorUser := ws.commentAuthorUser
+		commentAuthorKey := ws.commentAuthorKey
+		commentContainerEmpty := ws.commentContainerEmpty
 		ws.mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
@@ -85,7 +127,15 @@ func newWikiWriteTestServer(t *testing.T) *wikiWriteTestServer {
 
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/content/100":
 			if r.URL.Query().Get("status") == "historical" && r.URL.Query().Get("version") == "2" {
-				_, _ = w.Write([]byte(`{"id":"100","type":"page","status":"historical","title":"Old Architecture","space":{"key":"DEV","name":"Dev"},"version":{"number":2,"when":"2026-11-28T10:00:00Z","by":{"username":"ipetrov","userKey":"uk-100","displayName":"Ivan Petrov"}},"history":{"createdDate":"2026-11-20T10:00:00Z","createdBy":{"username":"ipetrov","userKey":"uk-100","displayName":"Ivan Petrov"}},"body":{"storage":{"value":"<p>Version 2 body.</p>"}},"_links":{"webui":"/pages/viewpage.action?pageId=100"}}`))
+				histObj := map[string]any{
+					"id": "100", "type": "page", "status": "historical", "title": hist2Title,
+					"space":   map[string]any{"key": "DEV", "name": "Dev"},
+					"version": map[string]any{"number": 2, "when": "2026-11-28T10:00:00Z", "by": map[string]any{"username": "ipetrov", "userKey": "uk-100", "displayName": "Ivan Petrov"}},
+					"history": map[string]any{"createdDate": "2026-11-20T10:00:00Z", "createdBy": map[string]any{"username": "ipetrov", "userKey": "uk-100", "displayName": "Ivan Petrov"}},
+					"body":    map[string]any{"storage": map[string]any{"value": hist2Storage}},
+					"_links":  map[string]any{"webui": "/pages/viewpage.action?pageId=100"},
+				}
+				_ = json.NewEncoder(w).Encode(histObj)
 				return
 			}
 			sp := "DEV"
@@ -93,6 +143,11 @@ func newWikiWriteTestServer(t *testing.T) *wikiWriteTestServer {
 			if movedParent != "" {
 				sp = movedSpace
 				ancJSON = `[{"id":"` + movedParent + `","title":"Target Parent"}]`
+			}
+			pageChildrenObj := map[string]any{"size": childrenCnt}
+			if childrenPartial {
+				pageChildrenObj["limit"] = childrenCnt
+				pageChildrenObj["_links"] = map[string]any{"next": "/rest/api/content/100/child/page?start=25"}
 			}
 			respObj := map[string]any{
 				"id": "100", "type": "page", "status": "current", "title": title,
@@ -102,7 +157,7 @@ func newWikiWriteTestServer(t *testing.T) *wikiWriteTestServer {
 				"ancestors": json.RawMessage(ancJSON),
 				"metadata":  map[string]any{"labels": map[string]any{"results": []map[string]any{{"name": "ops"}}}},
 				"children": map[string]any{
-					"page":       map[string]any{"size": childrenCnt},
+					"page":       pageChildrenObj,
 					"attachment": map[string]any{"size": 1},
 				},
 				"body":   map[string]any{"storage": map[string]any{"value": storage}},
@@ -110,11 +165,28 @@ func newWikiWriteTestServer(t *testing.T) *wikiWriteTestServer {
 			}
 			_ = json.NewEncoder(w).Encode(respObj)
 
+		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/content/150":
+			_, _ = w.Write([]byte(`{"id":"150","type":"page","status":"current","title":"Child Page","space":{"key":"DEV","name":"Dev"},"version":{"number":1,"when":"2026-11-20T10:00:00Z"},"history":{"createdDate":"2026-11-20T10:00:00Z","createdBy":{"username":"ipetrov","userKey":"uk-100","displayName":"Ivan Petrov"}},"ancestors":[{"id":"50","title":"Root"},{"id":"100","title":"Architecture"}],"children":{"page":{"size":0},"attachment":{"size":0}},"body":{"storage":{"value":"<p>Child</p>"}},"_links":{"webui":"/pages/viewpage.action?pageId=150"}}`))
+
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/content/200":
 			_, _ = w.Write([]byte(`{"id":"200","type":"page","status":"current","title":"Target Parent","space":{"key":"TARGET","name":"Target"},"version":{"number":1,"when":"2026-11-20T10:00:00Z"},"history":{"createdDate":"2026-11-20T10:00:00Z","createdBy":{"username":"ipetrov","userKey":"uk-100","displayName":"Ivan Petrov"}},"ancestors":[{"id":"10","title":"Space Home"}],"children":{"page":{"size":0},"attachment":{"size":0}},"body":{"storage":{"value":"<p>Parent</p>"}},"_links":{"webui":"/pages/viewpage.action?pageId=200"}}`))
 
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/content/9001":
-			_, _ = w.Write([]byte(`{"id":"9001","type":"comment","container":{"id":"100","type":"page"},"history":{"createdDate":"2026-11-30T10:00:00Z","createdBy":{"username":"ipetrov","userKey":"uk-100","displayName":"Ivan Petrov"}},"body":{"storage":{"value":"<p>Comment text</p>"}}}`))
+			containerID := "100"
+			if commentContainerEmpty {
+				containerID = ""
+			}
+			cmObj := map[string]any{
+				"id":        "9001",
+				"type":      "comment",
+				"container": map[string]any{"id": containerID, "type": "page"},
+				"history": map[string]any{
+					"createdDate": "2026-11-30T10:00:00Z",
+					"createdBy":   map[string]any{"username": commentAuthorUser, "userKey": commentAuthorKey, "displayName": "Comment Author"},
+				},
+				"body": map[string]any{"storage": map[string]any{"value": "<p>Comment text</p>"}},
+			}
+			_ = json.NewEncoder(w).Encode(cmObj)
 
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/content":
 			_, _ = w.Write([]byte(`{"results":[]}`))
@@ -174,12 +246,35 @@ func newWikiWriteTestServer(t *testing.T) *wikiWriteTestServer {
 
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/content/100/child/attachment":
 			if attExists && !attDeleted {
-				_, _ = w.Write([]byte(`{"results":[{"id":"att1","title":"existing.png","version":{"number":1,"when":"2026-11-30T10:00:00Z","by":{"username":"ipetrov","userKey":"uk-100","displayName":"Ivan Petrov"}},"history":{"createdDate":"2026-11-30T10:00:00Z","createdBy":{"username":"ipetrov","userKey":"uk-100","displayName":"Ivan Petrov"}},"extensions":{"mediaType":"image/png","fileSize":10}}]}`))
+				attObj := map[string]any{
+					"id":    "att1",
+					"title": "existing.png",
+					"version": map[string]any{
+						"number": 2,
+						"when":   "2026-11-30T10:00:00Z",
+						"by":     map[string]any{"username": attVersionByUser, "userKey": attVersionByKey, "displayName": "Version Uploader"},
+					},
+					"history": map[string]any{
+						"createdDate": "2026-11-29T10:00:00Z",
+						"createdBy":   map[string]any{"username": attCreatorUser, "userKey": attCreatorKey, "displayName": "Original Creator"},
+					},
+					"extensions": map[string]any{"mediaType": "image/png", "fileSize": 10},
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{attObj}})
 				return
 			}
 			_, _ = w.Write([]byte(`{"results":[]}`))
 
 		case r.Method == http.MethodPost && r.URL.Path == "/rest/api/content/100/child/attachment":
+			ws.mu.Lock()
+			ws.uploadCalls++
+			call := ws.uploadCalls
+			ws.mu.Unlock()
+			if failUploadOnCall > 0 && call == failUploadOnCall {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"message":"upload failed"}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"results":[{"id":"att2","title":"new.txt","version":{"number":1},"extensions":{"mediaType":"text/plain","fileSize":5}}]}`))
 
 		case r.Method == http.MethodPost && r.URL.Path == "/rest/api/content/100/child/attachment/att1/data":
@@ -384,10 +479,15 @@ func TestWikiPageMoveRestoreCommentsLabelsAttachments(t *testing.T) {
 	tmp := t.TempDir()
 	env := map[string]string{"XDG_STATE_HOME": filepath.Join(tmp, "state")}
 
-	// 1. Versions read command.
+	// 1. Versions read command (column order: NUMBER, WHEN, BY, MESSAGE, MINOR).
 	code, out, errOut := runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "versions", "100")
 	if code != 0 || !strings.Contains(out, "Updated diagram") {
 		t.Fatalf("page versions: code=%d err=%s out=\n%s", code, errOut, out)
+	}
+	msgIdx := strings.Index(out, "MESSAGE")
+	minorIdx := strings.Index(out, "MINOR")
+	if msgIdx < 0 || minorIdx < 0 || msgIdx > minorIdx {
+		t.Fatalf("expected MESSAGE before MINOR in versions table header:\n%s", out)
 	}
 
 	// 2. Move preview shows old -> new path; --yes confirms move.
@@ -454,5 +554,268 @@ func TestWikiPageMoveRestoreCommentsLabelsAttachments(t *testing.T) {
 	code, _, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "comment", "delete", "9001", "--page", "100", "--yes")
 	if code != 0 {
 		t.Fatalf("comment delete --yes: code=%d err=%s", code, errOut)
+	}
+}
+
+func TestWikiAttachmentDeleteChecksCreatorNotVersionBy(t *testing.T) {
+	ws := newWikiWriteTestServer(t)
+	defer ws.srv.Close()
+	cfgPath := writeWikiTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+	env := map[string]string{"XDG_STATE_HOME": filepath.Join(tmp, "state")}
+
+	// Case 1: version.by is current user, but history.createdBy is another user -> exit 5, no DELETE.
+	ws.attCreatorUser = "other"
+	ws.attCreatorKey = "uk-999"
+	ws.attVersionByUser = "ipetrov"
+	ws.attVersionByKey = "uk-100"
+	ws.mutations = nil
+	code, _, errOut := runCLI(t, cfgPath, tmp, "", env, "wiki", "attachment", "delete", "100", "att1", "--yes")
+	if code != output.ExitPermission || len(ws.mutations) != 0 {
+		t.Fatalf("non-creator attachment delete: code=%d mutations=%d err=%s", code, len(ws.mutations), errOut)
+	}
+
+	// Case 2: history.createdBy is current user while version.by is someone else -> preview & delete allowed.
+	ws.attCreatorUser = "ipetrov"
+	ws.attCreatorKey = "uk-100"
+	ws.attVersionByUser = "other"
+	ws.attVersionByKey = "uk-999"
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", env, "wiki", "attachment", "delete", "100", "att1")
+	if code != output.ExitPreview || !strings.Contains(out, "Creator:") || !strings.Contains(out, "Last version: v2 by") {
+		t.Fatalf("attachment delete preview: code=%d err=%s out=\n%s", code, errOut, out)
+	}
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "attachment", "delete", "100", "att1", "--json")
+	if code != output.ExitPreview {
+		t.Fatalf("attachment delete JSON preview: code=%d err=%s", code, errOut)
+	}
+	var envJSON map[string]any
+	if err := json.Unmarshal([]byte(out), &envJSON); err != nil {
+		t.Fatalf("unmarshal preview JSON: %v\n%s", err, out)
+	}
+	target := envJSON["data"].(map[string]any)["target"].(map[string]any)
+	if target["creator"] != "ipetrov" {
+		t.Fatalf("expected target.creator=ipetrov, got %#v", target)
+	}
+	if _, hasAuthor := target["author"]; hasAuthor {
+		t.Fatalf("unexpected target.author key in JSON preview: %#v", target)
+	}
+
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "attachment", "delete", "100", "att1", "--yes")
+	if code != 0 {
+		t.Fatalf("creator attachment delete --yes: code=%d err=%s", code, errOut)
+	}
+}
+
+func TestWikiPageUpdateSameSpaceRoundTripNoOpAndHappyPathMD(t *testing.T) {
+	ws := newWikiWriteTestServer(t)
+	defer ws.srv.Close()
+	cfgPath := writeWikiTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+	env := map[string]string{"XDG_STATE_HOME": filepath.Join(tmp, "state")}
+
+	// 1. Export page with same-space link without ri:space-key, re-apply unchanged -> No changes., exit 0, no PUT.
+	ws.pageStorage = `<p>See <ac:link><ri:page ri:content-title="Home"/></ac:link>.</p>`
+	mdPath := filepath.Join(tmp, "page.md")
+	code, _, errOut := runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "get", "100", "--format", "md", "-o", mdPath)
+	if code != 0 {
+		t.Fatalf("wiki page get -o: code=%d err=%s", code, errOut)
+	}
+	ws.mutations = nil
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "update", "100", "--base-version", "5", "--body-file", mdPath, "--yes")
+	if code != 0 || !strings.Contains(out, "No changes.") || len(ws.mutations) != 0 {
+		t.Fatalf("unchanged export round-trip: code=%d mutations=%d out=%q err=%q", code, len(ws.mutations), out, errOut)
+	}
+
+	// 2. Empty diff with unchanged title prints whitespace/markup notice instead of "(title change only)".
+	ws.pageStorage = `<p><span style="color:red"> </span></p>`
+	xmlPath := filepath.Join(tmp, "empty_diff.xml")
+	_ = os.WriteFile(xmlPath, []byte(`<p><span style="color:red"/></p>`), 0o600)
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "update", "100", "--base-version", "5", "--body-file", xmlPath)
+	if code != output.ExitPreview || strings.Contains(out, "(title change only)") || !strings.Contains(out, "body differs only in whitespace or markup that this diff does not show") {
+		t.Fatalf("empty diff unchanged title: code=%d err=%s out=\n%s", code, errOut, out)
+	}
+
+	// 3. wiki page update --format md --yes happy path asserts PUT body storage.
+	ws.pageStorage = `<p>Current body.</p>`
+	editMD := filepath.Join(tmp, "edit.md")
+	_ = os.WriteFile(editMD, []byte("# Updated\n\nWith **bold** text.\n"), 0o600)
+	ws.mutations = nil
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "update", "100", "--base-version", "5", "--body-file", editMD, "--format", "md", "--yes")
+	if code != 0 || len(ws.mutations) != 1 || ws.mutations[0].Method != http.MethodPut {
+		t.Fatalf("md update --yes: code=%d err=%s mutations=%+v", code, errOut, ws.mutations)
+	}
+	var putBody map[string]any
+	if err := json.Unmarshal([]byte(ws.mutations[0].Body), &putBody); err != nil {
+		t.Fatalf("unmarshal PUT body: %v", err)
+	}
+	storageVal := putBody["body"].(map[string]any)["storage"].(map[string]any)["value"].(string)
+	if storageVal != "<h1>Updated</h1><p>With <strong>bold</strong> text.</p>" {
+		t.Fatalf("unexpected PUT storage body: %q", storageVal)
+	}
+}
+
+func TestWikiPageWriteSafetyChecksAndEdgeCases(t *testing.T) {
+	ws := newWikiWriteTestServer(t)
+	defer ws.srv.Close()
+	cfgPath := writeWikiTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+	env := map[string]string{"XDG_STATE_HOME": filepath.Join(tmp, "state")}
+
+	// 1. Non-page content ID (comment 9001) rejected by wiki page delete -> exit 2, no DELETE.
+	ws.mutations = nil
+	code, _, errOut := runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "delete", "9001", "--yes")
+	if code != output.ExitUsage || !strings.Contains(errOut, "expected page") || len(ws.mutations) != 0 {
+		t.Fatalf("page delete on comment: code=%d mutations=%d err=%s", code, len(ws.mutations), errOut)
+	}
+
+	// 2. Move into own subtree rejected before preview for every position.
+	for _, pos := range []string{"append", "above", "below"} {
+		ws.mutations = nil
+		code, _, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "move", "100", "--parent", "150", "--position", pos)
+		if code != output.ExitUsage || !strings.Contains(errOut, "own subtree") || len(ws.mutations) != 0 {
+			t.Fatalf("move into subtree (%s): code=%d mutations=%d err=%s", pos, code, len(ws.mutations), errOut)
+		}
+	}
+
+	// 3. Duplicate upload filenames rejected before preview (with and without --replace).
+	d1 := filepath.Join(tmp, "dir1")
+	d2 := filepath.Join(tmp, "dir2")
+	_ = os.MkdirAll(d1, 0o700)
+	_ = os.MkdirAll(d2, 0o700)
+	f1 := filepath.Join(d1, "report.pdf")
+	f2 := filepath.Join(d2, "report.pdf")
+	_ = os.WriteFile(f1, []byte("a"), 0o600)
+	_ = os.WriteFile(f2, []byte("b"), 0o600)
+	for _, extra := range [][]string{{}, {"--replace"}} {
+		args := append([]string{"wiki", "attachment", "upload", "100", f1, f2}, extra...)
+		ws.mutations = nil
+		code, _, errOut = runCLI(t, cfgPath, tmp, "", env, args...)
+		if code != output.ExitUsage || !strings.Contains(errOut, "duplicate") || len(ws.mutations) != 0 {
+			t.Fatalf("duplicate upload %v: code=%d mutations=%d err=%s", extra, code, len(ws.mutations), errOut)
+		}
+	}
+
+	// 4. wiki page create --json preview includes raw body in changes.body.
+	mdFile := filepath.Join(tmp, "create.md")
+	rawMD := "# Hello\n\nPreview body.\n"
+	_ = os.WriteFile(mdFile, []byte(rawMD), 0o600)
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "create", "--space", "DEV", "--title", "Fresh", "--body-file", mdFile, "--json")
+	if code != output.ExitPreview {
+		t.Fatalf("create JSON preview: code=%d err=%s", code, errOut)
+	}
+	var createEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &createEnv); err != nil {
+		t.Fatalf("unmarshal create preview: %v", err)
+	}
+	if gotBody := createEnv["data"].(map[string]any)["changes"].(map[string]any)["body"]; gotBody != rawMD {
+		t.Fatalf("create preview changes.body = %#v, want %q", gotBody, rawMD)
+	}
+
+	// 5. wiki page restore to identical version -> No changes., exit 0, no PUT.
+	ws.histVersion2Title = ws.pageTitle
+	ws.histVersion2Storage = ws.pageStorage
+	ws.mutations = nil
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "restore", "100", "--version", "2", "--yes")
+	if code != 0 || !strings.Contains(out, "No changes.") || len(ws.mutations) != 0 {
+		t.Fatalf("restore identical text: code=%d mutations=%d out=%q err=%q", code, len(ws.mutations), out, errOut)
+	}
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "restore", "100", "--version", "2", "--json")
+	if code != 0 || !strings.Contains(out, `"changed":false`) || len(ws.mutations) != 0 {
+		t.Fatalf("restore identical json: code=%d mutations=%d out=%q err=%q", code, len(ws.mutations), out, errOut)
+	}
+
+	// 6. Partial children count appends '+' on wiki page delete.
+	ws.pageChildrenCnt = 25
+	ws.pageChildrenPartial = true
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "delete", "100")
+	if code != output.ExitPermission || !strings.Contains(errOut, "25+ child page(s)") {
+		t.Fatalf("partial children delete: code=%d err=%s", code, errOut)
+	}
+	ws.pageChildrenCnt = 0
+	ws.pageChildrenPartial = false
+
+	// 7. Comment delete with empty container ID refuses when --page is specified.
+	ws.commentContainerEmpty = true
+	ws.mutations = nil
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "comment", "delete", "9001", "--page", "100", "--yes")
+	if code != output.ExitPermission || !strings.Contains(errOut, "cannot verify that comment 9001 belongs to page 100") || len(ws.mutations) != 0 {
+		t.Fatalf("empty container comment delete: code=%d mutations=%d err=%s", code, len(ws.mutations), errOut)
+	}
+	ws.commentContainerEmpty = false
+
+	// 8. Comment delete of another user's comment -> exit 5, no DELETE.
+	ws.commentAuthorUser = "someoneelse"
+	ws.commentAuthorKey = "uk-777"
+	ws.mutations = nil
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "comment", "delete", "9001", "--page", "100", "--yes")
+	if code != output.ExitPermission || len(ws.mutations) != 0 {
+		t.Fatalf("foreign comment delete: code=%d mutations=%d err=%s", code, len(ws.mutations), errOut)
+	}
+	ws.commentAuthorUser = "ipetrov"
+	ws.commentAuthorKey = "uk-100"
+
+	// 9. Invalid UTF-8 Markdown rejected before conversion in page create, page update, and comment add.
+	badMD := filepath.Join(tmp, "cp1251.md")
+	_ = os.WriteFile(badMD, []byte{0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2}, 0o600)
+	for _, args := range [][]string{
+		{"wiki", "page", "create", "--space", "DEV", "--title", "BadUTF8", "--body-file", badMD},
+		{"wiki", "page", "update", "100", "--base-version", "5", "--body-file", badMD},
+		{"wiki", "comment", "add", "100", "--body-file", badMD},
+	} {
+		ws.mutations = nil
+		code, _, errOut = runCLI(t, cfgPath, tmp, "", env, args...)
+		if code != output.ExitUsage || !strings.Contains(errOut, "UTF-8") || len(ws.mutations) != 0 {
+			t.Fatalf("invalid UTF-8 %v: code=%d mutations=%d err=%s", args, code, len(ws.mutations), errOut)
+		}
+	}
+
+	// 10. Read-only instance blocks wiki writes with exit 5 before any HTTP request.
+	roCfg := writeWikiTestConfig(t, ws.srv.URL, true, "tok")
+	ws.mu.Lock()
+	reqBefore := ws.requests
+	ws.mu.Unlock()
+	code, _, errOut = runCLI(t, roCfg, tmp, "", env, "wiki", "comment", "add", "100", "--body", "hi", "--yes")
+	ws.mu.Lock()
+	reqAfter := ws.requests
+	ws.mu.Unlock()
+	if code != output.ExitPermission || reqAfter != reqBefore {
+		t.Fatalf("read_only wiki write: code=%d requests=%d->%d err=%s", code, reqBefore, reqAfter, errOut)
+	}
+
+	// 11. Partial upload: two files, second fails -> exit 8 with per-file table.
+	up1 := filepath.Join(tmp, "one.txt")
+	up2 := filepath.Join(tmp, "two.txt")
+	_ = os.WriteFile(up1, []byte("111"), 0o600)
+	_ = os.WriteFile(up2, []byte("222"), 0o600)
+	ws.mu.Lock()
+	ws.uploadCalls = 0
+	ws.failUploadOnCall = 2
+	ws.mu.Unlock()
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "attachment", "upload", "100", up1, up2, "--yes")
+	if code != output.ExitPartial || !strings.Contains(out, "uploaded") || !strings.Contains(out, "failed") || !strings.Contains(out, "two.txt") {
+		t.Fatalf("partial upload: code=%d err=%s out=\n%s", code, errOut, out)
+	}
+
+	// 12. wiki page get text and JSON for a non-editable page.
+	ws.pageStorage = `<p><ac:structured-macro ac:name="status"><ac:parameter ac:name="title">DONE</ac:parameter></ac:structured-macro></p>`
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "get", "100")
+	if code != 0 || !strings.Contains(out, "Markdown editable: no (") || !strings.Contains(out, "status macro") {
+		t.Fatalf("wiki page get non-editable text: code=%d err=%s out=\n%s", code, errOut, out)
+	}
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "get", "100", "--json")
+	if code != 0 {
+		t.Fatalf("wiki page get non-editable json: code=%d err=%s", code, errOut)
+	}
+	var getEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &getEnv); err != nil {
+		t.Fatalf("unmarshal get JSON: %v", err)
+	}
+	getData := getEnv["data"].(map[string]any)
+	if getData["markdown_editable"] != false {
+		t.Fatalf("expected markdown_editable=false, got %#v", getData["markdown_editable"])
+	}
+	reasons, ok := getData["markdown_editable_reasons"].([]any)
+	if !ok || len(reasons) == 0 {
+		t.Fatalf("expected non-empty markdown_editable_reasons, got %#v", getData["markdown_editable_reasons"])
 	}
 }

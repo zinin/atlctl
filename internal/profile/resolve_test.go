@@ -197,6 +197,39 @@ func TestResolveMissingProductAndCrossInstancePair(t *testing.T) {
 	if output.ExitCodeOf(err) != output.ExitConfig {
 		t.Fatalf("cross-instance pair exit = %d, want 3", output.ExitCodeOf(err))
 	}
+	var jErr *output.CLIError
+	if !errors.As(err, &jErr) || !strings.Contains(jErr.Message, "Jira instances") || !strings.Contains(jErr.Hint, "issue keys") {
+		t.Fatalf("unexpected Jira cross-instance error: %+v", err)
+	}
+
+	wikiCfg := &config.Config{
+		Version: 1,
+		Profiles: map[string]config.Profile{
+			"w1": {Confluence: "https://w1.example.com"},
+			"w2": {Confluence: "https://w2.example.com"},
+		},
+		ProfileOrder: []string{"w1", "w2"},
+		Instances: map[string]config.Instance{
+			"https://w1.example.com": {Token: config.NewSecret("t1")},
+			"https://w2.example.com": {Token: config.NewSecret("t2")},
+		},
+		InstanceOrder: []string{"https://w1.example.com", "https://w2.example.com"},
+	}
+	wr := &Resolver{Cfg: wikiCfg}
+	_, err = wr.ResolvePair(ctx,
+		ResolveRequest{Product: ProductConfluence, TargetURL: "https://w1.example.com/pages/viewpage.action?pageId=1"},
+		ResolveRequest{Product: ProductConfluence, TargetURL: "https://w2.example.com/pages/viewpage.action?pageId=2"},
+	)
+	if output.ExitCodeOf(err) != output.ExitConfig {
+		t.Fatalf("cross-instance Confluence pair exit = %d, want 3", output.ExitCodeOf(err))
+	}
+	var cErr *output.CLIError
+	if !errors.As(err, &cErr) ||
+		!strings.Contains(cErr.Message, "targets belong to different Confluence instances") ||
+		!strings.Contains(cErr.Message, "cross-instance moves are not possible") ||
+		cErr.Hint != "verify both pages belong to the same Confluence instance" {
+		t.Fatalf("unexpected Confluence cross-instance error: %+v", err)
+	}
 }
 
 func TestRule3ProjectCacheTTL(t *testing.T) {

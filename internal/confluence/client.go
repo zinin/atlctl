@@ -554,27 +554,8 @@ func (c *Client) GetAttachments(ctx context.Context, pageID string) ([]Attachmen
 		seen[canonicalNext] = struct{}{}
 
 		var page struct {
-			Results []struct {
-				ID      string `json:"id"`
-				Title   string `json:"title"`
-				Version struct {
-					Number int      `json:"number"`
-					When   string   `json:"when"`
-					By     *rawUser `json:"by"`
-				} `json:"version"`
-				History struct {
-					CreatedDate string   `json:"createdDate"`
-					CreatedBy   *rawUser `json:"createdBy"`
-				} `json:"history"`
-				Extensions struct {
-					MediaType string `json:"mediaType"`
-					FileSize  int64  `json:"fileSize"`
-				} `json:"extensions"`
-				Links struct {
-					Download string `json:"download"`
-				} `json:"_links"`
-			} `json:"results"`
-			Links struct {
+			Results []rawAttachment `json:"results"`
+			Links   struct {
 				Next string `json:"next"`
 			} `json:"_links"`
 		}
@@ -582,35 +563,7 @@ func (c *Client) GetAttachments(ctx context.Context, pageID string) ([]Attachmen
 			return nil, err
 		}
 		for _, r := range page.Results {
-			dl := ""
-			if r.Links.Download != "" {
-				if abs, err := c.http.RewriteToBase(r.Links.Download); err == nil {
-					dl = abs
-				}
-			}
-			author := r.Version.By.toUser()
-			if author == nil {
-				author = r.History.CreatedBy.toUser()
-			}
-			when := r.Version.When
-			if when == "" {
-				when = r.History.CreatedDate
-			}
-			mimeType := r.Extensions.MediaType
-			if mimeType == "" {
-				mimeType = "application/octet-stream"
-			}
-			out = append(out, Attachment{
-				ID:          r.ID,
-				Filename:    r.Title,
-				Size:        r.Extensions.FileSize,
-				MIMEType:    mimeType,
-				Created:     normalizeRFC3339(when),
-				Author:      author,
-				Version:     r.Version.Number,
-				PageID:      pageID,
-				DownloadURL: dl,
-			})
+			out = append(out, *c.parseRawAttachment(pageID, r))
 		}
 		nextPath = strings.TrimSpace(page.Links.Next)
 	}
@@ -729,6 +682,7 @@ func (c *Client) parsePage(raw *rawContent) *Page {
 	}
 	return &Page{
 		ID:     raw.ID,
+		Type:   raw.Type,
 		Title:  raw.Title,
 		Status: raw.Status,
 		URL:    pageURL,

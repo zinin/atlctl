@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -114,6 +115,22 @@ func validateStorageInput(raw string) error {
 	return nil
 }
 
+func validateMarkdownInput(raw string) error {
+	if !utf8.ValidString(raw) {
+		return output.NewError(output.ExitUsage, "invalid_utf8",
+			"Markdown input is not valid UTF-8", "save the file as UTF-8")
+	}
+	return nil
+}
+
+func requirePageContent(p *confluence.Page) error {
+	if p != nil && p.Type != "" && p.Type != "page" {
+		return output.NewError(output.ExitUsage, "not_a_page",
+			fmt.Sprintf("content %s has type %q, expected page", p.ID, p.Type), "")
+	}
+	return nil
+}
+
 func validateWikiLabel(label string) error {
 	if label == "" {
 		return output.NewError(output.ExitUsage, "invalid_label", "label must not be empty", "")
@@ -188,14 +205,14 @@ func newWikiPageVersionsCmd(a *app) *cobra.Command {
 				fmt.Fprintf(&b, "Page %s: no versions found\n", pageID)
 				return w.WriteText(b.String())
 			}
-			tbl := output.Table{Headers: []string{"NUMBER", "WHEN", "BY", "MINOR", "MESSAGE"}}
+			tbl := output.Table{Headers: []string{"NUMBER", "WHEN", "BY", "MESSAGE", "MINOR"}}
 			for _, v := range versions {
 				tbl.Rows = append(tbl.Rows, []string{
 					strconv.Itoa(v.Number),
 					output.FormatTime(v.When),
 					formatWikiUser(v.By),
-					strconv.FormatBool(v.MinorEdit),
 					v.Message,
+					strconv.FormatBool(v.MinorEdit),
 				})
 			}
 			b.WriteString(tbl.Render(""))
@@ -214,7 +231,7 @@ func newWikiPageCreateCmd(a *app) *cobra.Command {
 		Use:     "create",
 		Short:   "Create a new Confluence page from Markdown or storage XHTML (preview unless --yes)",
 		Long:    "Create a Confluence page in --space S or under --parent TARGET (which determines the space). Format is inferred from --body-file extension (.md -> md; .xml/.html/.storage -> storage) or set via --format. Checks case-insensitive title uniqueness in the space unless --allow-duplicate-title is set.",
-		Example: "  atlctl wiki page create --parent 360451 --title 'New Guide' --body-file guide.md\n  atlctl wiki page create --space DEV --title 'Runbook' --body-file runbook.xml --yes",
+		Example: "  atlctl wiki page create --parent 654321 --title 'New Guide' --body-file guide.md\n  atlctl wiki page create --space DEV --title 'Runbook' --body-file runbook.xml --yes",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			spaceKey := strings.TrimSpace(spaceFlag)
@@ -243,6 +260,8 @@ func newWikiPageCreateCmd(a *app) *cobra.Command {
 				if err := validateStorageInput(rawBody); err != nil {
 					return err
 				}
+			} else if err := validateMarkdownInput(rawBody); err != nil {
+				return err
 			}
 
 			res, _, cc, parentTarget, err := a.resolveWiki(cmd.Context(), parentSpec)
@@ -258,6 +277,9 @@ func newWikiPageCreateCmd(a *app) *cobra.Command {
 			if parentSpec != "" {
 				parentPage, err := a.fetchWikiPage(cmd.Context(), cc, parentTarget, 0)
 				if err != nil {
+					return err
+				}
+				if err := requirePageContent(parentPage); err != nil {
 					return err
 				}
 				parentID = parentPage.ID
@@ -303,7 +325,7 @@ func newWikiPageCreateCmd(a *app) *cobra.Command {
 				output.PreviewData{
 					Operation: op,
 					Target:    map[string]any{"space": spaceKey, "parent_id": parentID, "title": title},
-					Changes:   map[string]any{"format": format, "body_bytes": len(storageBody)},
+					Changes:   map[string]any{"format": format, "body_bytes": len(storageBody), "body": rawBody},
 					Warnings:  []string{},
 				},
 				func() string {
@@ -368,6 +390,8 @@ func newWikiPageUpdateCmd(a *app) *cobra.Command {
 				if err := validateStorageInput(rawBody); err != nil {
 					return err
 				}
+			} else if err := validateMarkdownInput(rawBody); err != nil {
+				return err
 			}
 
 			res, cfg, cc, target, err := a.resolveWiki(cmd.Context(), args[0])
@@ -380,6 +404,9 @@ func newWikiPageUpdateCmd(a *app) *cobra.Command {
 
 			cur, err := a.fetchWikiPage(cmd.Context(), cc, target, 0)
 			if err != nil {
+				return err
+			}
+			if err := requirePageContent(cur); err != nil {
 				return err
 			}
 			if err := safety.CheckVersion(baseVersion, cur.Version.Number, formatWikiUser(cur.Version.By), output.FormatTime(cur.Version.When)); err != nil {
@@ -431,7 +458,7 @@ func newWikiPageUpdateCmd(a *app) *cobra.Command {
 			}
 
 			// Detect no-op edits after §12.4 canonicalization (§11.6).
-			same, err := convert.CanonicalEqual(cur.StorageBody, newStorage, convOpts.ResolveUser)
+			same, err := convert.CanonicalEqual(cur.StorageBody, newStorage, convOpts.ResolveUser, cur.Space.Key)
 			if err == nil && same && newTitle == cur.Title {
 				w := a.writer()
 				if w.JSON {
@@ -473,8 +500,10 @@ func newWikiPageUpdateCmd(a *app) *cobra.Command {
 			}
 			if diffText != "" {
 				previewBody.WriteString(diffText)
-			} else {
+			} else if newTitle != cur.Title {
 				previewBody.WriteString("(title change only)\n")
+			} else {
+				previewBody.WriteString("(body differs only in whitespace or markup that this diff does not show)\n")
 			}
 
 			return a.executeWrite(
@@ -532,7 +561,7 @@ func newWikiPageMoveCmd(a *app) *cobra.Command {
 		Use:     "move TARGET",
 		Short:   "Move a Confluence page under a new parent (preview unless --yes)",
 		Long:    "Move TARGET relative to --parent TARGET with --position append|above|below via Confluence Data Center's movepage.action and confirm the move by polling GET /rest/api/content/{id} (up to 30s; exit 7 if unconfirmed, never auto-retried).",
-		Example: "  atlctl wiki page move 123456 --parent 360451\n  atlctl wiki page move 123456 --parent 360451 --position append --yes",
+		Example: "  atlctl wiki page move 123456 --parent 654321\n  atlctl wiki page move 123456 --parent 654321 --position append --yes",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if strings.TrimSpace(parentFlag) == "" {
@@ -559,13 +588,25 @@ func newWikiPageMoveCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := requirePageContent(page); err != nil {
+				return err
+			}
 			destPage, err := a.fetchWikiPage(cmd.Context(), cc, parentTarget, 0)
 			if err != nil {
+				return err
+			}
+			if err := requirePageContent(destPage); err != nil {
 				return err
 			}
 			if page.ID == destPage.ID {
 				return output.NewError(output.ExitUsage, "invalid_move_target",
 					fmt.Sprintf("cannot move page %s relative to itself", page.ID), "")
+			}
+			for _, anc := range destPage.Ancestors {
+				if anc.ID == page.ID {
+					return output.NewError(output.ExitUsage, "invalid_move_target",
+						fmt.Sprintf("cannot move page %s into its own subtree (target %s is its descendant)", page.ID, destPage.ID), "")
+				}
 			}
 
 			expectedParentID := destPage.ID
@@ -645,6 +686,9 @@ func newWikiPageDeleteCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := requirePageContent(page); err != nil {
+				return err
+			}
 			me, _, err := cc.CurrentUser(cmd.Context())
 			if err != nil {
 				return err
@@ -657,9 +701,13 @@ func newWikiPageDeleteCmd(a *app) *cobra.Command {
 			if err := safety.CheckOwner("page", page.ID, creatorUser, creatorKey, me.Username, me.UserKey); err != nil {
 				return err
 			}
-			if page.ChildrenCount > 0 {
+			if page.ChildrenCount > 0 || page.ChildrenCountPartial {
+				countStr := strconv.Itoa(page.ChildrenCount)
+				if page.ChildrenCountPartial {
+					countStr += "+"
+				}
 				return output.NewError(output.ExitPermission, "page_has_children",
-					fmt.Sprintf("cannot delete page %s (%s): page has %d child page(s)", page.ID, page.Title, page.ChildrenCount),
+					fmt.Sprintf("cannot delete page %s (%s): page has %s child page(s)", page.ID, page.Title, countStr),
 					"move or delete child pages first")
 			}
 
@@ -708,7 +756,7 @@ func newWikiPageRestoreCmd(a *app) *cobra.Command {
 			if versionFlag <= 0 {
 				return output.NewError(output.ExitUsage, "missing_version", "--version N (positive integer) is required", "")
 			}
-			res, _, cc, target, err := a.resolveWiki(cmd.Context(), args[0])
+			res, cfg, cc, target, err := a.resolveWiki(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
@@ -719,9 +767,27 @@ func newWikiPageRestoreCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := requirePageContent(cur); err != nil {
+				return err
+			}
 			hist, _, err := cc.GetPageByID(cmd.Context(), cur.ID, versionFlag)
 			if err != nil {
 				return err
+			}
+
+			convOpts := wikiConvertOpts(cmd.Context(), cfg, res, cc, cur.Space.Key, cur.ID)
+			same, eqErr := convert.CanonicalEqual(cur.StorageBody, hist.StorageBody, convOpts.ResolveUser, cur.Space.Key)
+			if eqErr == nil && same && hist.Title == cur.Title {
+				w := a.writer()
+				if w.JSON {
+					return w.WriteJSON(res.ProfileName, res.InstanceURL, safety.WriteResult{
+						Operation: fmt.Sprintf("restore page %s (%s) from version %d", cur.ID, cur.Title, versionFlag),
+						Target:    map[string]any{"page_id": cur.ID, "current_version": cur.Version.Number, "restore_version": versionFlag},
+						Result:    map[string]any{"page_id": cur.ID, "changed": false},
+						Journal:   false,
+					})
+				}
+				return w.WriteText(output.FormatHeader(res.ProfileName, config.DisplayHost(res.InstanceURL)) + "\nNo changes.\n")
 			}
 
 			msg := strings.TrimSpace(messageFlag)
@@ -747,8 +813,10 @@ func newWikiPageRestoreCmd(a *app) *cobra.Command {
 			fmt.Fprintf(&previewBody, "Message: %s\n", msg)
 			if diffText != "" {
 				previewBody.WriteString(diffText)
-			} else {
+			} else if eqErr == nil && same {
 				previewBody.WriteString("(no body changes)\n")
+			} else {
+				previewBody.WriteString("(body differs only in whitespace or markup that this diff does not show)\n")
 			}
 
 			return a.executeWrite(
@@ -812,6 +880,8 @@ func newWikiCommentAddCmd(a *app) *cobra.Command {
 				if err := validateStorageInput(rawBody); err != nil {
 					return err
 				}
+			} else if err := validateMarkdownInput(rawBody); err != nil {
+				return err
 			}
 
 			res, _, cc, target, err := a.resolveWiki(cmd.Context(), args[0])
@@ -922,9 +992,15 @@ func newWikiCommentDeleteCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if expectedPageID != "" && containerPageID != "" && expectedPageID != containerPageID {
-				return output.NewError(output.ExitPermission, "comment_not_on_page",
-					fmt.Sprintf("comment %s does not belong to page %s", commentID, expectedPageID), "")
+			if expectedPageID != "" {
+				if containerPageID == "" {
+					return output.NewError(output.ExitPermission, "comment_not_on_page",
+						fmt.Sprintf("cannot verify that comment %s belongs to page %s", commentID, expectedPageID), "")
+				}
+				if expectedPageID != containerPageID {
+					return output.NewError(output.ExitPermission, "comment_not_on_page",
+						fmt.Sprintf("comment %s does not belong to page %s", commentID, expectedPageID), "")
+				}
 			}
 			me, _, err := cc.CurrentUser(cmd.Context())
 			if err != nil {
@@ -1153,6 +1229,7 @@ func newWikiAttachmentUploadCmd(a *app) *cobra.Command {
 				replaceID string
 			}
 			planned := make([]plannedUpload, 0, len(paths))
+			plannedNames := make(map[string]string, len(paths))
 			for _, p := range paths {
 				fi, err := os.Stat(p)
 				if err != nil {
@@ -1173,6 +1250,12 @@ func newWikiAttachmentUploadCmd(a *app) *cobra.Command {
 				if cmd.Flags().Changed("name") {
 					name = nameFlag
 				}
+				if prevPath, dup := plannedNames[name]; dup {
+					return output.NewError(output.ExitUsage, "duplicate_upload_name",
+						fmt.Sprintf("duplicate upload target name %q (from %s and %s)", name, prevPath, p),
+						"rename one of the files or upload them separately with --name")
+				}
+				plannedNames[name] = p
 				replaceID := ""
 				if ex, dup := existingByName[name]; dup {
 					if !replaceFlag {
@@ -1336,19 +1419,19 @@ func newWikiAttachmentDeleteCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var authorUser, authorKey string
-			if found.Author != nil {
-				authorUser = found.Author.Username
-				authorKey = found.Author.UserKey
+			var creatorUser, creatorKey string
+			if found.Creator != nil {
+				creatorUser = found.Creator.Username
+				creatorKey = found.Creator.UserKey
 			}
-			if err := safety.CheckOwner("attachment", found.ID, authorUser, authorKey, me.Username, me.UserKey); err != nil {
+			if err := safety.CheckOwner("attachment", found.ID, creatorUser, creatorKey, me.Username, me.UserKey); err != nil {
 				return err
 			}
 
 			op := fmt.Sprintf("delete attachment %s (%s) from page %s (%s)", found.ID, found.Filename, page.ID, page.Title)
-			previewBody := fmt.Sprintf("ID: %s | Name: %s | Size: %s | Type: %s | Version: v%d\nAuthor: %s | Created: %s\n",
-				found.ID, found.Filename, output.FormatBytes(found.Size), found.MIMEType, found.Version,
-				formatWikiUser(found.Author), output.FormatTime(found.Created))
+			previewBody := fmt.Sprintf("ID: %s | Name: %s | Size: %s | Type: %s\nCreator: %s | Last version: v%d by %s at %s\n",
+				found.ID, found.Filename, output.FormatBytes(found.Size), found.MIMEType,
+				formatWikiUser(found.Creator), found.Version, formatWikiUser(found.Author), output.FormatTime(found.Created))
 
 			return a.executeWrite(
 				res, "wiki attachment delete", page.ID+"/"+found.ID,
@@ -1359,7 +1442,7 @@ func newWikiAttachmentDeleteCmd(a *app) *cobra.Command {
 						"attachment_id": found.ID,
 						"filename":      found.Filename,
 						"size":          found.Size,
-						"author":        authorUser,
+						"creator":       creatorUser,
 						"created":       found.Created,
 					},
 					Warnings: []string{},
