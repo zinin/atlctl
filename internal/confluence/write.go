@@ -278,41 +278,6 @@ func moveConfirmed(p *Page, targetSpaceKey, expectedParentID string) bool {
 	return p.Parent != nil && p.Parent.ID == expParent
 }
 
-// MovePageViaAncestors is the §11.6 / §20.1 fallback that moves a page via PUT /rest/api/content/{id}
-// with updated ancestors and space while keeping the existing body unchanged (version +1).
-func (c *Client) MovePageViaAncestors(ctx context.Context, page *Page, targetSpaceKey, targetParentID string) (*Page, error) {
-	if page == nil {
-		return nil, output.NewError(output.ExitError, "invalid_page", "page is nil", "")
-	}
-	ancestors := []map[string]string{}
-	if strings.TrimSpace(targetParentID) != "" {
-		ancestors = append(ancestors, map[string]string{"id": strings.TrimSpace(targetParentID)})
-	}
-	payload := map[string]any{
-		"id":        page.ID,
-		"type":      "page",
-		"title":     page.Title,
-		"space":     map[string]string{"key": targetSpaceKey},
-		"ancestors": ancestors,
-		"version": map[string]any{
-			"number":    page.Version.Number + 1,
-			"minorEdit": true,
-		},
-		"body": map[string]any{
-			"storage": map[string]string{
-				"value":          page.StorageBody,
-				"representation": "storage",
-			},
-		},
-	}
-	path := fmt.Sprintf("/rest/api/content/%s", url.PathEscape(page.ID))
-	var raw rawContent
-	if _, err := c.http.PutJSON(ctx, path, payload, &raw); err != nil {
-		return nil, err
-	}
-	return c.parsePage(&raw), nil
-}
-
 // DeletePage moves pageID to the Confluence space trash via DELETE /rest/api/content/{id} (§11.6).
 func (c *Client) DeletePage(ctx context.Context, pageID string) error {
 	path := fmt.Sprintf("/rest/api/content/%s", url.PathEscape(pageID))
