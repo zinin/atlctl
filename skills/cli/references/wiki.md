@@ -109,7 +109,7 @@ atlctl wiki page delete 123456 --yes
 ```bash
 # Each write previews without --yes (exit 10); add --yes only after the user confirms
 
-# Comments (default --format md; pass --reply-to COMMENT_ID for threaded replies)
+# Comments (default md; .xml/.html/.xhtml/.storage --body-file implies storage unless --format is given; pass --reply-to COMMENT_ID for threaded replies)
 atlctl wiki comment add 123456 --body "Reviewed, looks accurate."
 atlctl wiki comment add 123456 --body-file reply.md --reply-to 9001 --yes
 atlctl wiki comment delete 9001 --page 123456 --yes    # own comments without replies only

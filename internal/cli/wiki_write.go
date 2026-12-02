@@ -86,6 +86,18 @@ func (a *app) resolveWikiPair(ctx context.Context, rawA, rawB string) (profile.R
 	return res, cfg, confluence.New(hc), tA, tB, nil
 }
 
+func inferWikiFormatFromFile(filePath string) (string, bool) {
+	if filePath != "" && filePath != "-" {
+		switch strings.ToLower(filepath.Ext(filePath)) {
+		case ".md", ".markdown":
+			return "md", true
+		case ".xml", ".html", ".xhtml", ".storage":
+			return "storage", true
+		}
+	}
+	return "", false
+}
+
 func resolveWikiInputFormat(explicitFlag, filePath string) (string, error) {
 	if f := strings.ToLower(strings.TrimSpace(explicitFlag)); f != "" {
 		if f != "md" && f != "storage" {
@@ -94,13 +106,8 @@ func resolveWikiInputFormat(explicitFlag, filePath string) (string, error) {
 		}
 		return f, nil
 	}
-	if filePath != "" && filePath != "-" {
-		switch strings.ToLower(filepath.Ext(filePath)) {
-		case ".md", ".markdown":
-			return "md", nil
-		case ".xml", ".html", ".xhtml", ".storage":
-			return "storage", nil
-		}
+	if f, ok := inferWikiFormatFromFile(filePath); ok {
+		return f, nil
 	}
 	return "", output.NewError(output.ExitUsage, "format_required",
 		"cannot infer input format; pass --format md or --format storage",
@@ -917,7 +924,7 @@ func newWikiCommentAddCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "add TARGET",
 		Short:   "Add a comment (or threaded reply) to a Confluence page (preview unless --yes)",
-		Long:    "Post a footer comment or threaded reply (--reply-to COMMENT_ID) to TARGET. Defaults to --format md (converted to Confluence storage XHTML).",
+		Long:    "Post a footer comment or threaded reply (--reply-to COMMENT_ID) to TARGET. Defaults to md (converted to Confluence storage XHTML); with --body-file, .xml/.html/.xhtml/.storage extensions imply storage unless --format is given.",
 		Example: "  atlctl wiki comment add 123456 --body 'Looks good!'\n  atlctl wiki comment add 123456 --body-file reply.md --reply-to 9001 --yes",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -925,13 +932,20 @@ func newWikiCommentAddCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			format := strings.ToLower(strings.TrimSpace(formatFlag))
-			if format == "" {
+			var format string
+			if cmd.Flags().Changed("format") {
+				format = strings.ToLower(strings.TrimSpace(formatFlag))
+				if format == "" {
+					format = "md"
+				}
+				if format != "md" && format != "storage" {
+					return output.NewError(output.ExitUsage, "invalid_format",
+						fmt.Sprintf("invalid --format %q (use md or storage)", formatFlag), "")
+				}
+			} else if inferred, ok := inferWikiFormatFromFile(bodyFileFlag); ok {
+				format = inferred
+			} else {
 				format = "md"
-			}
-			if format != "md" && format != "storage" {
-				return output.NewError(output.ExitUsage, "invalid_format",
-					fmt.Sprintf("invalid --format %q (use md or storage)", formatFlag), "")
 			}
 			if format == "storage" {
 				if err := validateStorageInput(rawBody); err != nil {

@@ -1132,3 +1132,88 @@ func TestWikiCommentDeleteRefusesCommentWithReplies(t *testing.T) {
 		t.Fatalf("comment without replies delete: code=%d err=%s mutations=%+v", code, errOut, ws.mutations)
 	}
 }
+
+func TestWikiCommentAddInfersFormatFromBodyFileExtension(t *testing.T) {
+	ws := newWikiWriteTestServer(t)
+	defer ws.srv.Close()
+	cfgPath := writeWikiTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+	env := map[string]string{"XDG_STATE_HOME": filepath.Join(tmp, "state")}
+
+	extractPostedStorage := func(t *testing.T) string {
+		t.Helper()
+		if len(ws.mutations) != 1 || ws.mutations[0].Method != http.MethodPost {
+			t.Fatalf("expected 1 POST mutation, got %+v", ws.mutations)
+		}
+		var reqBody map[string]any
+		if err := json.Unmarshal([]byte(ws.mutations[0].Body), &reqBody); err != nil {
+			t.Fatalf("unmarshal POST body: %v", err)
+		}
+		return reqBody["body"].(map[string]any)["storage"].(map[string]any)["value"].(string)
+	}
+
+	// 1. --body-file reply.xml infers storage: preview shows Body (storage) and --yes posts unchanged.
+	xmlStorage := `<p>Hi <strong>there</strong></p>`
+	xmlFile := filepath.Join(tmp, "reply.xml")
+	_ = os.WriteFile(xmlFile, []byte(xmlStorage), 0o600)
+
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", env, "wiki", "comment", "add", "100", "--body-file", xmlFile)
+	if code != output.ExitPreview || !strings.Contains(out, "Body (storage") {
+		t.Fatalf("reply.xml preview: code=%d err=%s out=\n%s", code, errOut, out)
+	}
+	ws.mutations = nil
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "comment", "add", "100", "--body-file", xmlFile, "--yes")
+	if code != 0 {
+		t.Fatalf("reply.xml --yes: code=%d err=%s", code, errOut)
+	}
+	if got := extractPostedStorage(t); got != xmlStorage {
+		t.Fatalf("reply.xml posted storage = %q, want %q", got, xmlStorage)
+	}
+
+	// 2. --body-file reply.xml --format md overrides extension and escapes HTML as Markdown.
+	ws.mutations = nil
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "comment", "add", "100", "--body-file", xmlFile, "--format", "md", "--yes")
+	if code != 0 {
+		t.Fatalf("reply.xml --format md --yes: code=%d err=%s", code, errOut)
+	}
+	if got := extractPostedStorage(t); !strings.Contains(got, "&lt;p&gt;Hi &lt;strong&gt;there&lt;/strong&gt;&lt;/p&gt;") {
+		t.Fatalf("reply.xml --format md posted storage = %q, want escaped HTML", got)
+	}
+
+	// 3. --body and --body-file with unknown extension (.txt) default to md.
+	ws.mutations = nil
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "comment", "add", "100", "--body", "Hello **inline**", "--yes")
+	if code != 0 {
+		t.Fatalf("--body --yes: code=%d err=%s", code, errOut)
+	}
+	if got := extractPostedStorage(t); got != "<p>Hello <strong>inline</strong></p>" {
+		t.Fatalf("--body posted storage = %q, want Markdown conversion", got)
+	}
+
+	txtFile := filepath.Join(tmp, "reply.txt")
+	_ = os.WriteFile(txtFile, []byte("Hello **txt**"), 0o600)
+	ws.mutations = nil
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "comment", "add", "100", "--body-file", txtFile, "--yes")
+	if code != 0 {
+		t.Fatalf("reply.txt --yes: code=%d err=%s", code, errOut)
+	}
+	if got := extractPostedStorage(t); got != "<p>Hello <strong>txt</strong></p>" {
+		t.Fatalf("reply.txt posted storage = %q, want Markdown conversion", got)
+	}
+
+	// 4. Invalid XHTML in reply.xml exits 2 with invalid_storage_xhtml and sends no POST.
+	badXMLFile := filepath.Join(tmp, "bad_reply.xml")
+	_ = os.WriteFile(badXMLFile, []byte("<p><b>unclosed</p>"), 0o600)
+	ws.mutations = nil
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "comment", "add", "100", "--body-file", badXMLFile, "--yes", "--json")
+	if code != output.ExitUsage || len(ws.mutations) != 0 {
+		t.Fatalf("bad_reply.xml: code=%d mutations=%d out=%s err=%s", code, len(ws.mutations), out, errOut)
+	}
+	var errEnv map[string]any
+	if err := json.Unmarshal([]byte(errOut), &errEnv); err != nil {
+		t.Fatalf("unmarshal bad_reply.xml JSON error: %v\nstderr=%s", err, errOut)
+	}
+	if errObj := errEnv["error"].(map[string]any); errObj["code"] != "invalid_storage_xhtml" {
+		t.Fatalf("bad_reply.xml error.code = %#v, want invalid_storage_xhtml", errObj["code"])
+	}
+}
