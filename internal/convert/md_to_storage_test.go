@@ -1,10 +1,14 @@
 package convert
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/zinin/atlctl/internal/output"
 )
 
 func TestNormalizeCodeLanguage(t *testing.T) {
@@ -199,6 +203,56 @@ func TestMarkdownToStorageEscapesEntitiesAndSpecialCases(t *testing.T) {
 	}
 }
 
+func TestMarkdownToStorageNestingDepthGuards(t *testing.T) {
+	assertTooDeep := func(t *testing.T, err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("expected markdown_too_deep error, got nil")
+		}
+		var ce *output.CLIError
+		if !errors.As(err, &ce) || ce.Code != "markdown_too_deep" || ce.ExitCode != output.ExitUsage {
+			t.Fatalf("expected ExitUsage/markdown_too_deep, got %#v (%v)", err, err)
+		}
+	}
+
+	t.Run("300_blockquotes_rejected_pre_parse", func(t *testing.T) {
+		_, err := MarkdownToStorage(strings.Repeat(">", 300)+"x", MarkdownToStorageOptions{})
+		assertTooDeep(t, err)
+	})
+
+	t.Run("100k_list_markers_single_line_fast", func(t *testing.T) {
+		in := strings.Repeat("+ ", 100000) + "x"
+		start := time.Now()
+		_, err := MarkdownToStorage(in, MarkdownToStorageOptions{})
+		elapsed := time.Since(start)
+		assertTooDeep(t, err)
+		if elapsed >= time.Second {
+			t.Fatalf("100k markers took %v, want well under 1s", elapsed)
+		}
+	})
+
+	t.Run("200_blockquotes_fuzz_counterexample", func(t *testing.T) {
+		out, err := MarkdownToStorage(strings.Repeat(">", 200)+"0", MarkdownToStorageOptions{})
+		if err != nil {
+			assertTooDeep(t, err)
+			return
+		}
+		if _, perr := ParseStorage(out); perr != nil {
+			t.Fatalf("ParseStorage rejected output: %v", perr)
+		}
+	})
+
+	t.Run("multiline_indented_list_rejected_post_render", func(t *testing.T) {
+		var b strings.Builder
+		for i := 0; i < 205; i++ {
+			b.WriteString(strings.Repeat("  ", i))
+			b.WriteString("- x\n")
+		}
+		_, err := MarkdownToStorage(b.String(), MarkdownToStorageOptions{})
+		assertTooDeep(t, err)
+	})
+}
+
 func FuzzMarkdownToStorage(f *testing.F) {
 	seeds := []string{
 		"# Hello\n\n**bold** `code`",
@@ -207,6 +261,7 @@ func FuzzMarkdownToStorage(f *testing.F) {
 		"| a | b |\n| - | - |\n| 1<br>2 | <script>x</script> |\n",
 		"![alt](pic.png) [@u](user:u) [p](https://wiki.example.com/display/S/T)",
 		"\x00\x07\x0b<div>raw</div>]]>",
+		strings.Repeat(">", 200) + "0",
 	}
 	for _, s := range seeds {
 		f.Add(s)

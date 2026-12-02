@@ -6,6 +6,7 @@ package convert
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -19,6 +20,8 @@ import (
 	mdhtml "github.com/yuin/goldmark/renderer/html"
 	"github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
+
+	"github.com/zinin/atlctl/internal/output"
 )
 
 // MarkdownToStorageOptions configures Markdown -> Confluence storage conversion (§12.3).
@@ -32,12 +35,77 @@ var (
 	reCalloutHeader = regexp.MustCompile(`(?i)^\[!(info|note|warning|tip|panel|expand)\](?:\s+(.*))?$`)
 )
 
+func markdownTooDeepError() error {
+	return output.NewError(
+		output.ExitUsage,
+		"markdown_too_deep",
+		fmt.Sprintf("Markdown nesting exceeds %d levels", MaxDepth),
+		"flatten deeply nested quotes or lists",
+	)
+}
+
+func exceedsMarkdownNestingLimit(norm string) bool {
+	for start := 0; start < len(norm); {
+		end := strings.IndexByte(norm[start:], '\n')
+		var line string
+		if end < 0 {
+			line = norm[start:]
+			start = len(norm)
+		} else {
+			line = norm[start : start+end]
+			start += end + 1
+		}
+
+		i := 0
+		n := len(line)
+		for i < n && (line[i] == ' ' || line[i] == '\t') {
+			i++
+		}
+		depth := 0
+		for i < n {
+			switch {
+			case line[i] == '>':
+				i++
+				depth++
+			case (line[i] == '-' || line[i] == '+' || line[i] == '*') && i+1 < n && (line[i+1] == ' ' || line[i+1] == '\t'):
+				i += 2
+				depth++
+			case line[i] >= '0' && line[i] <= '9':
+				j := i
+				for j < n && j-i < 9 && line[j] >= '0' && line[j] <= '9' {
+					j++
+				}
+				if j+1 < n && (line[j] == '.' || line[j] == ')') && (line[j+1] == ' ' || line[j+1] == '\t') {
+					i = j + 2
+					depth++
+				} else {
+					i = n
+					continue
+				}
+			default:
+				i = n
+				continue
+			}
+			if depth > MaxDepth {
+				return true
+			}
+			for i < n && (line[i] == ' ' || line[i] == '\t') {
+				i++
+			}
+		}
+	}
+	return false
+}
+
 // MarkdownToStorage parses GFM Markdown and renders strict Confluence DC storage XHTML (§12.3).
 // Raw HTML is escaped as literal text, with <br> inside GFM table cells as the sole exception.
 func MarkdownToStorage(md string, opts MarkdownToStorageOptions) (string, error) {
 	norm := strings.ReplaceAll(md, "\r\n", "\n")
 	if strings.TrimSpace(norm) == "" {
 		return "", nil
+	}
+	if exceedsMarkdownNestingLimit(norm) {
+		return "", markdownTooDeepError()
 	}
 	src := []byte(norm)
 	doc := mdParser.Parser().Parse(text.NewReader(src))
@@ -48,7 +116,14 @@ func MarkdownToStorage(md string, opts MarkdownToStorageOptions) (string, error)
 		pageID:  strings.TrimSpace(opts.PageID),
 	}
 	r.renderChildren(doc)
-	return r.b.String(), nil
+	out := r.b.String()
+	if _, err := ParseStorage(out); err != nil {
+		var ce *output.CLIError
+		if errors.As(err, &ce) && ce.Code == "storage_too_deep" {
+			return "", markdownTooDeepError()
+		}
+	}
+	return out, nil
 }
 
 type storageRenderer struct {

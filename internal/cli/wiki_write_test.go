@@ -818,4 +818,21 @@ func TestWikiPageWriteSafetyChecksAndEdgeCases(t *testing.T) {
 	if !ok || len(reasons) == 0 {
 		t.Fatalf("expected non-empty markdown_editable_reasons, got %#v", getData["markdown_editable_reasons"])
 	}
+
+	// 13. Deeply nested Markdown exits 2 with markdown_too_deep (not invalid_storage_xhtml).
+	deepMD := filepath.Join(tmp, "deep.md")
+	_ = os.WriteFile(deepMD, []byte(strings.Repeat(">", 200)+"0\n"), 0o600)
+	ws.mutations = nil
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "create", "--space", "DEV", "--title", "Deep", "--body-file", deepMD, "--format", "md", "--json")
+	if code != output.ExitUsage || len(ws.mutations) != 0 {
+		t.Fatalf("deep markdown create: code=%d mutations=%d out=%s err=%s", code, len(ws.mutations), out, errOut)
+	}
+	var deepEnv map[string]any
+	if err := json.Unmarshal([]byte(errOut), &deepEnv); err != nil {
+		t.Fatalf("unmarshal deep markdown JSON error: %v\nstderr=%s\nstdout=%s", err, errOut, out)
+	}
+	errObj := deepEnv["error"].(map[string]any)
+	if errObj["code"] != "markdown_too_deep" {
+		t.Fatalf("deep markdown error.code = %#v, want markdown_too_deep", errObj["code"])
+	}
 }
