@@ -25,6 +25,7 @@ var confluenceCodeLanguages = map[string]string{
 	"javascript":    "javascript",
 	"json":          "json",
 	"kotlin":        "kotlin",
+	"none":          "none",
 	"perl":          "perl",
 	"php":           "php",
 	"powershell":    "powershell",

@@ -15,13 +15,18 @@ type Editability struct {
 	Reasons  []string `json:"reasons,omitempty"`
 }
 
-// invisibleEditorAttrs are Confluence editor metadata attributes that carry no visible content (§12.4).
+// invisibleEditorAttrs are Confluence 10.2 editor metadata attributes that carry no visible content (§12.4, §20.9).
 var invisibleEditorAttrs = map[string]bool{
-	"ac:macro-id":       true,
-	"ac:schema-version": true,
-	"ac:local-id":       true,
-	"local-id":          true,
-	"data-local-id":     true,
+	"ac:macro-id":              true,
+	"ac:schema-version":        true,
+	"ac:local-id":              true,
+	"local-id":                 true,
+	"data-local-id":            true,
+	"data-uuid":                true,
+	"contenteditable":          true,
+	"data-snooker-col-series":  true,
+	"data-snooker-locked-cols": true,
+	"data-mce-resize":          true,
 }
 
 var containerOnlyTags = map[string]bool{
@@ -650,6 +655,8 @@ func collectLossyReasons(root *Node) []string {
 			add("template placeholder")
 		case "u", "sub", "sup":
 			add("underline/subscript/superscript")
+		case "pre":
+			add("preformatted block (pre)")
 		case "font":
 			add("text color/styling")
 		case "span":

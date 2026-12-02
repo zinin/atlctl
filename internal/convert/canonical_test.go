@@ -55,6 +55,10 @@ func TestCheckMarkdownEditableLosslessPages(t *testing.T) {
 			name:    "empty page",
 			storage: ``,
 		},
+		{
+			name:    "confluence 10.2 invisible editor attributes and none code language",
+			storage: `<ac:task-list data-uuid="u-1"><ac:task contenteditable="false"><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>Check</ac:task-body></ac:task></ac:task-list><ac:structured-macro ac:name="code"><ac:parameter ac:name="language">none</ac:parameter><ac:plain-text-body><![CDATA[plain]]></ac:plain-text-body></ac:structured-macro><table data-snooker-col-series="1" data-snooker-locked-cols="0" data-mce-resize="false"><tbody><tr><th>H</th></tr><tr><td>V</td></tr></tbody></table>`,
+		},
 	}
 
 	for _, tc := range cases {
@@ -128,6 +132,11 @@ func TestCheckMarkdownEditableRejectsLossyFeatures(t *testing.T) {
 			name:       "span color",
 			storage:    `<p><span style="color: rgb(255,0,0);">Alert</span></p>`,
 			wantReason: "color",
+		},
+		{
+			name:       "preformatted block",
+			storage:    `<pre>raw pre block</pre>`,
+			wantReason: "preformatted",
 		},
 	}
 

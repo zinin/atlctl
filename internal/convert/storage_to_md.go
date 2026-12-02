@@ -50,6 +50,7 @@ var (
 		"viewpdf":              true,
 		"viewxls":              true,
 		"viewppt":              true,
+		"view-file":            true,
 	}
 	calloutMacros = map[string]bool{
 		"info":    true,

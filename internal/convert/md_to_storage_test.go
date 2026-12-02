@@ -22,6 +22,7 @@ func TestNormalizeCodeLanguage(t *testing.T) {
 		{"ps1", "powershell", true},
 		{"Go", "go", true},
 		{"c++", "cpp", true},
+		{"none", "none", true},
 		{"unknownlang", "", false},
 		{"", "", false},
 	}
