@@ -89,6 +89,13 @@ func newAuthLoginCmd(a *app) *cobra.Command {
 			if err := fresh.Save(); err != nil {
 				return err
 			}
+			if prod == profile.ProductJira {
+				if cachePath, cerr := config.DefaultCachePath(a.rt.LookupEnv); cerr == nil {
+					if pc, lerr := profile.LoadProjectCache(cachePath); lerr == nil && pc.Invalidate(normURL) {
+						_ = pc.Save()
+					}
+				}
+			}
 
 			w := a.writer()
 			if w.JSON {

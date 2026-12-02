@@ -122,6 +122,14 @@ func (r *Resolver) Resolve(ctx context.Context, req ResolveRequest) (Resolved, e
 				}
 			}
 		}
+		if !needRefresh {
+			for _, u := range jiraInstances(r.Cfg) {
+				if !r.Cfg.Instances[u].Token.IsEmpty() && !r.Cache.Has(u) {
+					needRefresh = true
+					break
+				}
+			}
+		}
 		if needRefresh && r.FetchProjects != nil {
 			r.Cache.Refresh(ctx, r.Cfg, r.FetchProjects, r.WarnOut)
 			candidates = r.filterConfiguredJira(r.Cache.Lookup(key))

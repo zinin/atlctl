@@ -108,6 +108,33 @@ func (c *ProjectCache) Lookup(projectKey string) []string {
 	return matches
 }
 
+// Has reports whether instanceURL has an entry in the cache (regardless of freshness).
+func (c *ProjectCache) Has(instanceURL string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	norm, err := config.NormalizeURL(instanceURL)
+	if err != nil {
+		norm = instanceURL
+	}
+	_, ok := c.entries[norm]
+	return ok
+}
+
+// Invalidate removes any cached project list for instanceURL and reports whether an entry was removed.
+func (c *ProjectCache) Invalidate(instanceURL string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	norm, err := config.NormalizeURL(instanceURL)
+	if err != nil {
+		norm = instanceURL
+	}
+	if _, ok := c.entries[norm]; !ok {
+		return false
+	}
+	delete(c.entries, norm)
+	return true
+}
+
 // IsStale reports whether instanceURL is missing from the cache or older than projectCacheTTL at now.
 func (c *ProjectCache) IsStale(instanceURL string, now time.Time) bool {
 	c.mu.Lock()

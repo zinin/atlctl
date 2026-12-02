@@ -389,6 +389,78 @@ func TestRule3ProjectCacheTTL(t *testing.T) {
 			t.Fatalf("miss fetches = %d, want 2 (one per configured Jira)", fetches.Load())
 		}
 	})
+
+	// (f) A newly configured Jira instance with a token that is absent from the cache must be
+	// fetched before trusting a unique cached match on another instance.
+	t.Run("uncached_instance_with_token_triggers_refresh_before_unique_match", func(t *testing.T) {
+		cache, _ := LoadProjectCache(filepath.Join(t.TempDir(), "projects.json"))
+		cache.Set(jiraA, []string{"SHARED"}, now.Add(-1*time.Hour))
+		// jiraB is configured with a token but not yet present in projects.json.
+		cfg := makeCfg()
+		cfg.DefaultProfile = "b"
+		var fetches atomic.Int32
+		r := &Resolver{
+			Cfg:   cfg,
+			Cache: cache,
+			FetchProjects: func(_ context.Context, u string, _ config.Instance) ([]string, error) {
+				fetches.Add(1)
+				if u == jiraB {
+					return []string{"SHARED", "ONLYB"}, nil
+				}
+				return []string{"SHARED"}, nil
+			},
+		}
+		res, err := r.Resolve(ctx, ResolveRequest{Product: ProductJira, ProjectKey: "SHARED"})
+		if err != nil || res.InstanceURL != jiraB || res.ProfileName != "b" {
+			t.Fatalf("Resolve(SHARED) with uncached jiraB = %+v err=%v, want disambiguated to %s", res, err, jiraB)
+		}
+		if fetches.Load() != 2 {
+			t.Fatalf("expected refresh of both configured Jira instances, got %d fetch(es)", fetches.Load())
+		}
+	})
+
+	// (g) Without dir/default tiebreaker, discovering the shared project on an uncached instance
+	// produces ambiguous_project rather than silently picking the previously cached instance.
+	t.Run("uncached_instance_discovers_ambiguity", func(t *testing.T) {
+		cache, _ := LoadProjectCache(filepath.Join(t.TempDir(), "projects.json"))
+		cache.Set(jiraA, []string{"SHARED"}, now.Add(-1*time.Hour))
+		r := &Resolver{
+			Cfg:   makeCfg(),
+			Cache: cache,
+			FetchProjects: func(_ context.Context, _ string, _ config.Instance) ([]string, error) {
+				return []string{"SHARED"}, nil
+			},
+		}
+		_, err := r.Resolve(ctx, ResolveRequest{Product: ProductJira, ProjectKey: "SHARED"})
+		var ce *output.CLIError
+		if !errors.As(err, &ce) || ce.ExitCode != output.ExitConfig || ce.Code != "ambiguous_project" {
+			t.Fatalf("expected ambiguous_project (exit 3), got err=%v", err)
+		}
+	})
+
+	// (h) An uncached Jira instance without a token cannot be queried and must not trigger fetches.
+	t.Run("uncached_instance_without_token_does_not_trigger_fetch", func(t *testing.T) {
+		cache, _ := LoadProjectCache(filepath.Join(t.TempDir(), "projects.json"))
+		cache.Set(jiraA, []string{"ALPHA"}, now.Add(-1*time.Hour))
+		cfg := makeCfg()
+		cfg.Instances[jiraB] = config.Instance{} // no token
+		var fetches atomic.Int32
+		r := &Resolver{
+			Cfg:   cfg,
+			Cache: cache,
+			FetchProjects: func(_ context.Context, _ string, _ config.Instance) ([]string, error) {
+				fetches.Add(1)
+				return []string{"ALPHA"}, nil
+			},
+		}
+		res, err := r.Resolve(ctx, ResolveRequest{Product: ProductJira, ProjectKey: "ALPHA"})
+		if err != nil || res.InstanceURL != jiraA {
+			t.Fatalf("Resolve(ALPHA) = %+v err=%v, want %s", res, err, jiraA)
+		}
+		if fetches.Load() != 0 {
+			t.Fatalf("uncached tokenless instance triggered %d fetch(es), want 0", fetches.Load())
+		}
+	})
 }
 
 func TestResolvePairPropagatesAmbiguousSecondProject(t *testing.T) {

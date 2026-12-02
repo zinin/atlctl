@@ -76,3 +76,27 @@ func TestProjectCacheTTLRefreshAndUnreachablePreservation(t *testing.T) {
 		t.Fatalf("expected once-per-run refresh guard, calls went %d -> %d", before, calls.Load())
 	}
 }
+
+func TestProjectCacheHasAndInvalidate(t *testing.T) {
+	c, err := LoadProjectCache(filepath.Join(t.TempDir(), "projects.json"))
+	if err != nil {
+		t.Fatalf("LoadProjectCache: %v", err)
+	}
+	const u = "https://jira-a.example.com"
+	if c.Has(u) {
+		t.Fatalf("empty cache should not have %s", u)
+	}
+	if c.Invalidate(u) {
+		t.Fatalf("Invalidate on absent entry should return false")
+	}
+	c.Set(u, []string{"ALPHA"}, time.Now().UTC())
+	if !c.Has(u) || !c.Has(u+"/") {
+		t.Fatalf("Has should match normalized URL %s", u)
+	}
+	if !c.Invalidate(u + "/") {
+		t.Fatalf("Invalidate should return true for present entry")
+	}
+	if c.Has(u) || len(c.Lookup("ALPHA")) != 0 {
+		t.Fatalf("entry should be gone after Invalidate")
+	}
+}
