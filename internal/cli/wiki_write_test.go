@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -165,6 +166,9 @@ func newWikiWriteTestServer(t *testing.T) *wikiWriteTestServer {
 			}
 			_ = json.NewEncoder(w).Encode(respObj)
 
+		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/content/101":
+			_, _ = w.Write([]byte(`{"id":"101","type":"page","status":"current","title":"Sibling Page","space":{"key":"DEV","name":"Dev"},"version":{"number":1,"when":"2026-11-20T10:00:00Z"},"history":{"createdDate":"2026-11-20T10:00:00Z","createdBy":{"username":"ipetrov","userKey":"uk-100","displayName":"Ivan Petrov"}},"ancestors":[{"id":"50","title":"Root"}],"children":{"page":{"size":0},"attachment":{"size":0}},"body":{"storage":{"value":"<p>Sibling</p>"}},"_links":{"webui":"/pages/viewpage.action?pageId=101"}}`))
+
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/content/150":
 			_, _ = w.Write([]byte(`{"id":"150","type":"page","status":"current","title":"Child Page","space":{"key":"DEV","name":"Dev"},"version":{"number":1,"when":"2026-11-20T10:00:00Z"},"history":{"createdDate":"2026-11-20T10:00:00Z","createdBy":{"username":"ipetrov","userKey":"uk-100","displayName":"Ivan Petrov"}},"ancestors":[{"id":"50","title":"Root"},{"id":"100","title":"Architecture"}],"children":{"page":{"size":0},"attachment":{"size":0}},"body":{"storage":{"value":"<p>Child</p>"}},"_links":{"webui":"/pages/viewpage.action?pageId=150"}}`))
 
@@ -228,9 +232,12 @@ func newWikiWriteTestServer(t *testing.T) *wikiWriteTestServer {
 			_ = json.NewEncoder(w).Encode(resp)
 
 		case r.Method == http.MethodPost && r.URL.Path == "/pages/movepage.action":
+			form, _ := url.ParseQuery(string(bodyBytes))
 			ws.mu.Lock()
-			ws.movedToParent = "200"
-			ws.movedToSpace = "TARGET"
+			if form.Get("position") == "append" || form.Get("targetId") == "200" {
+				ws.movedToParent = form.Get("targetId")
+				ws.movedToSpace = form.Get("spaceKey")
+			}
 			ws.mu.Unlock()
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("[]"))
@@ -490,13 +497,16 @@ func TestWikiPageMoveRestoreCommentsLabelsAttachments(t *testing.T) {
 		t.Fatalf("expected MESSAGE before MINOR in versions table header:\n%s", out)
 	}
 
-	// 2. Move preview shows old -> new path; --yes confirms move.
+	// 2. Move preview shows old -> new path without sibling warning; --yes confirms move.
 	code, out, _ = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "move", "100", "--parent", "200")
 	if code != output.ExitPreview || !strings.Contains(out, "DEV › Root") || !strings.Contains(out, "TARGET › Space Home › Target Parent") {
 		t.Fatalf("move preview: code=%d out=\n%s", code, out)
 	}
+	if strings.Contains(out, "cannot be confirmed") {
+		t.Fatalf("unexpected sibling warning on move to different parent:\n%s", out)
+	}
 	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "move", "100", "--parent", "200", "--yes")
-	if code != 0 || !strings.Contains(out, "Moved page 100") {
+	if code != 0 || !strings.Contains(out, "Moved page 100") || strings.Contains(out, "could not be confirmed") {
 		t.Fatalf("move --yes: code=%d err=%s out=%q", code, errOut, out)
 	}
 
@@ -851,5 +861,91 @@ func TestWikiPageWriteSafetyChecksAndEdgeCases(t *testing.T) {
 	unsafeErrObj := unsafeEnv["error"].(map[string]any)
 	if unsafeErrObj["code"] != "unsafe_url" {
 		t.Fatalf("unsafe url error.code = %#v, want unsafe_url", unsafeErrObj["code"])
+	}
+}
+
+func TestWikiPageMoveSameParentUnconfirmedReporting(t *testing.T) {
+	ws := newWikiWriteTestServer(t)
+	defer ws.srv.Close()
+	cfgPath := writeWikiTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+	stateDir := filepath.Join(tmp, "state")
+	env := map[string]string{"XDG_STATE_HOME": stateDir}
+
+	const wantWarn = "page is already under this parent: the move can be requested but its new position among siblings cannot be confirmed"
+	const wantNote = "Note: the page was already under this parent, so its new position could not be confirmed; check the order in the browser."
+
+	// 1. Sibling reorder under same parent: preview warns (text and JSON).
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "move", "100", "--parent", "101", "--position", "below")
+	if code != output.ExitPreview || !strings.Contains(out, wantWarn) {
+		t.Fatalf("same-parent preview text: code=%d err=%s out=\n%s", code, errOut, out)
+	}
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "move", "100", "--parent", "101", "--position", "below", "--json")
+	if code != output.ExitPreview || !strings.Contains(out, wantWarn) {
+		t.Fatalf("same-parent preview json: code=%d err=%s out=\n%s", code, errOut, out)
+	}
+
+	// 2. Sibling reorder with --yes: text prints note; JSON + journal report move_confirmed: false.
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "move", "100", "--parent", "101", "--position", "below", "--yes")
+	if code != 0 || !strings.Contains(out, "Moved page 100") || !strings.Contains(out, wantNote) {
+		t.Fatalf("same-parent --yes text: code=%d err=%s out=\n%s", code, errOut, out)
+	}
+
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "move", "100", "--parent", "101", "--position", "below", "--yes", "--json")
+	if code != 0 {
+		t.Fatalf("same-parent --yes json: code=%d err=%s out=\n%s", code, errOut, out)
+	}
+	var sibEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &sibEnv); err != nil {
+		t.Fatalf("unmarshal sibling move json: %v\n%s", err, out)
+	}
+	sibResult := sibEnv["data"].(map[string]any)["result"].(map[string]any)
+	if sibResult["move_confirmed"] != false {
+		t.Fatalf("sibling move result.move_confirmed = %#v, want false", sibResult["move_confirmed"])
+	}
+
+	journalPath := filepath.Join(stateDir, "atlctl", "journal.jsonl")
+	rawJournal, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatalf("read journal: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawJournal)), "\n")
+	var lastEntry map[string]any
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &lastEntry); err != nil {
+		t.Fatalf("unmarshal journal entry: %v", err)
+	}
+	details := lastEntry["details"].(map[string]any)
+	if details["move_confirmed"] != false {
+		t.Fatalf("sibling move journal details.move_confirmed = %#v, want false", details["move_confirmed"])
+	}
+
+	// 3. Move to a different parent: no warning, JSON result + journal report move_confirmed: true.
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "move", "100", "--parent", "200", "--json")
+	if code != output.ExitPreview || strings.Contains(out, wantWarn) {
+		t.Fatalf("different-parent preview json: code=%d err=%s out=\n%s", code, errOut, out)
+	}
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "move", "100", "--parent", "200", "--yes", "--json")
+	if code != 0 {
+		t.Fatalf("different-parent --yes json: code=%d err=%s out=\n%s", code, errOut, out)
+	}
+	var diffEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &diffEnv); err != nil {
+		t.Fatalf("unmarshal different-parent move json: %v\n%s", err, out)
+	}
+	diffResult := diffEnv["data"].(map[string]any)["result"].(map[string]any)
+	if diffResult["move_confirmed"] != true {
+		t.Fatalf("different-parent move result.move_confirmed = %#v, want true", diffResult["move_confirmed"])
+	}
+	rawJournal, err = os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatalf("re-read journal: %v", err)
+	}
+	lines = strings.Split(strings.TrimSpace(string(rawJournal)), "\n")
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &lastEntry); err != nil {
+		t.Fatalf("unmarshal journal entry 2: %v", err)
+	}
+	details = lastEntry["details"].(map[string]any)
+	if details["move_confirmed"] != true {
+		t.Fatalf("different-parent move journal details.move_confirmed = %#v, want true", details["move_confirmed"])
 	}
 }

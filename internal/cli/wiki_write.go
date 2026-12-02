@@ -623,6 +623,15 @@ func newWikiPageMoveCmd(a *app) *cobra.Command {
 				newPath = formatPagePath(destPage.Space.Key, destPage.Ancestors, page.Title) + fmt.Sprintf(" (%s %s)", pos, destPage.Title)
 			}
 			oldPath := formatPagePath(page.Space.Key, page.Ancestors, page.Title)
+			currentParentID := ""
+			if page.Parent != nil {
+				currentParentID = page.Parent.ID
+			}
+			alreadyThere := strings.EqualFold(strings.TrimSpace(page.Space.Key), strings.TrimSpace(destPage.Space.Key)) && currentParentID == expectedParentID
+			warnings := []string{}
+			if alreadyThere {
+				warnings = append(warnings, "page is already under this parent: the move can be requested but its new position among siblings cannot be confirmed")
+			}
 
 			op := fmt.Sprintf("move page %s (%s)", page.ID, page.Title)
 			previewBody := fmt.Sprintf("From: %s\nTo:   %s\nPosition: %s (target %s)\n", oldPath, newPath, pos, destPage.ID)
@@ -638,23 +647,26 @@ func newWikiPageMoveCmd(a *app) *cobra.Command {
 						"target_id": destPage.ID,
 						"position":  pos,
 					},
-					Warnings: []string{},
+					Warnings: warnings,
 				},
 				func() string {
-					return output.RenderPreviewText(res.ProfileName, config.DisplayHost(res.InstanceURL), op, previewBody, nil)
+					return output.RenderPreviewText(res.ProfileName, config.DisplayHost(res.InstanceURL), op, previewBody, warnings)
 				},
 				func() (any, map[string]any, func() string, error) {
 					moved, err := cc.MovePage(cmd.Context(), page.ID, destPage.Space.Key, destPage.ID, expectedParentID, pos, 0, 0)
 					if err != nil {
 						return nil, nil, nil, err
 					}
-					result := map[string]any{"id": moved.ID, "space": moved.Space.Key, "parent": moved.Parent, "url": moved.URL}
-					details := map[string]any{"page_id": moved.ID, "from_space": page.Space.Key, "to_space": moved.Space.Key, "target_id": destPage.ID, "position": pos}
+					result := map[string]any{"id": moved.ID, "space": moved.Space.Key, "parent": moved.Parent, "url": moved.URL, "move_confirmed": !alreadyThere}
+					details := map[string]any{"page_id": moved.ID, "from_space": page.Space.Key, "to_space": moved.Space.Key, "target_id": destPage.ID, "position": pos, "move_confirmed": !alreadyThere}
 					render := func() string {
 						var b strings.Builder
 						b.WriteString(output.FormatHeader(res.ProfileName, config.DisplayHost(res.InstanceURL)))
 						b.WriteByte('\n')
 						fmt.Fprintf(&b, "Moved page %s (%s) -> %s\n", moved.ID, page.Title, formatPagePath(moved.Space.Key, moved.Ancestors, page.Title))
+						if alreadyThere {
+							b.WriteString("Note: the page was already under this parent, so its new position could not be confirmed; check the order in the browser.\n")
+						}
 						return b.String()
 					}
 					return result, details, render, nil
