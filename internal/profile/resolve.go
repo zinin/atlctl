@@ -2,6 +2,7 @@ package profile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -218,8 +219,12 @@ func (r *Resolver) ResolvePair(ctx context.Context, req1, req2 ResolveRequest) (
 			if req2.TargetURL != "" {
 				return Resolved{}, err2
 			}
-			// If second key simply isn't in cache yet, assume same Jira as first.
-			return res1, nil
+			var ce *output.CLIError
+			if errors.As(err2, &ce) && ce.Code == "profile_unresolved" {
+				// Second key simply isn't in cache yet; assume same Jira as first.
+				return res1, nil
+			}
+			return Resolved{}, err2
 		}
 		if res2.InstanceURL != res1.InstanceURL {
 			if req1.Product == ProductConfluence {

@@ -390,3 +390,49 @@ func TestRule3ProjectCacheTTL(t *testing.T) {
 		}
 	})
 }
+
+func TestResolvePairPropagatesAmbiguousSecondProject(t *testing.T) {
+	const (
+		jiraA = "https://jira-a.example.com"
+		jiraB = "https://jira-b.example.com"
+	)
+	cfg := &config.Config{
+		Version: 1,
+		Profiles: map[string]config.Profile{
+			"a": {Jira: jiraA},
+			"b": {Jira: jiraB},
+		},
+		ProfileOrder: []string{"a", "b"},
+		Instances: map[string]config.Instance{
+			jiraA: {Token: config.NewSecret("ta")},
+			jiraB: {Token: config.NewSecret("tb")},
+		},
+		InstanceOrder: []string{jiraA, jiraB},
+	}
+	cache, _ := LoadProjectCache(filepath.Join(t.TempDir(), "projects.json"))
+	now := time.Now().UTC()
+	cache.Set(jiraA, []string{"ONLYA", "SHARED"}, now)
+	cache.Set(jiraB, []string{"ONLYB", "SHARED"}, now)
+
+	r := &Resolver{Cfg: cfg, Cache: cache}
+	ctx := context.Background()
+
+	// FROM is a full URL for jiraA, TO is a bare key whose project exists on BOTH instances -> must fail ambiguous_project.
+	_, err := r.ResolvePair(ctx,
+		ResolveRequest{Product: ProductJira, TargetURL: jiraA + "/browse/ONLYA-1", ProjectKey: "ONLYA"},
+		ResolveRequest{Product: ProductJira, ProjectKey: "SHARED"},
+	)
+	var ce *output.CLIError
+	if !errors.As(err, &ce) || ce.ExitCode != output.ExitConfig || ce.Code != "ambiguous_project" {
+		t.Fatalf("expected ambiguous_project (exit 3), got err=%v", err)
+	}
+
+	// FROM is a full URL for jiraA, TO is a genuinely unknown/uncached bare key -> falls back to jiraA.
+	res, err := r.ResolvePair(ctx,
+		ResolveRequest{Product: ProductJira, TargetURL: jiraA + "/browse/ONLYA-1", ProjectKey: "ONLYA"},
+		ResolveRequest{Product: ProductJira, ProjectKey: "NEWPROJ"},
+	)
+	if err != nil || res.InstanceURL != jiraA {
+		t.Fatalf("expected fallback to %s for uncached second key, got res=%+v err=%v", jiraA, res, err)
+	}
+}

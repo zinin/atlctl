@@ -59,12 +59,29 @@ try {
         throw "Checksum entry for $Archive not found in checksums.txt."
     }
 
-    $Actual = (Get-FileHash -Path $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if (Get-Command Get-FileHash -ErrorAction SilentlyContinue) {
+        $Actual = (Get-FileHash -Path $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    } else {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        $stream = [System.IO.File]::OpenRead($ArchivePath)
+        try {
+            $hashBytes = $sha.ComputeHash($stream)
+        } finally {
+            $stream.Dispose()
+            $sha.Dispose()
+        }
+        $Actual = ([System.BitConverter]::ToString($hashBytes) -replace "-", "").ToLowerInvariant()
+    }
     if ($Actual -ne $Expected) {
         throw "SHA-256 checksum mismatch for $Archive (expected $Expected, got $Actual)."
     }
 
-    Expand-Archive -Path $ArchivePath -DestinationPath $TmpDir -Force
+    if (Get-Command Expand-Archive -ErrorAction SilentlyContinue) {
+        Expand-Archive -Path $ArchivePath -DestinationPath $TmpDir -Force
+    } else {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($ArchivePath, $TmpDir)
+    }
     $BinSrc = Join-Path $TmpDir "atlctl.exe"
     if (-not (Test-Path $BinSrc)) {
         throw "atlctl.exe not found in archive $Archive."

@@ -182,13 +182,12 @@ func TestInstallScriptLinuxMacOSAndWindows(t *testing.T) {
 			args := append([]string{"install.sh", "--version", ver}, extraArgs...)
 			cmd = exec.Command("sh", args...)
 		}
-		env := append(os.Environ(),
-			"ATLCTL_INSTALL_BASE_URL="+srv.URL,
-			"HOME="+fakeHome,
-			"USERPROFILE="+fakeHome,
-		)
-		env = append(env, extraEnv...)
-		cmd.Env = env
+		overrides := append([]string{
+			"ATLCTL_INSTALL_BASE_URL=" + srv.URL,
+			"HOME=" + fakeHome,
+			"USERPROFILE=" + fakeHome,
+		}, extraEnv...)
+		cmd.Env = mergeEnv(os.Environ(), overrides)
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
@@ -329,4 +328,30 @@ func TestInstallScriptLinuxMacOSAndWindows(t *testing.T) {
 			t.Fatalf("expected unsupported architecture error on Windows, err=%v out=%q", err, outArch)
 		}
 	}
+}
+
+func mergeEnv(base, overrides []string) []string {
+	fold := runtime.GOOS == "windows"
+	normKey := func(k string) string {
+		if fold {
+			return strings.ToUpper(k)
+		}
+		return k
+	}
+	overrideKeys := make(map[string]struct{}, len(overrides))
+	for _, kv := range overrides {
+		if k, _, ok := strings.Cut(kv, "="); ok {
+			overrideKeys[normKey(k)] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(base)+len(overrides))
+	for _, kv := range base {
+		if k, _, ok := strings.Cut(kv, "="); ok {
+			if _, replaced := overrideKeys[normKey(k)]; replaced {
+				continue
+			}
+		}
+		out = append(out, kv)
+	}
+	return append(out, overrides...)
 }
