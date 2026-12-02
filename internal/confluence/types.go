@@ -112,3 +112,19 @@ type Attachment struct {
 	PageID      string `json:"page_id"`
 	DownloadURL string `json:"-"`
 }
+
+// VersionEntry represents one entry from /rest/experimental/content/{id}/version (§11.5).
+type VersionEntry struct {
+	Number    int    `json:"number"`
+	When      string `json:"when"`
+	By        *User  `json:"by"`
+	Message   string `json:"message,omitempty"`
+	MinorEdit bool   `json:"minor"`
+}
+
+// UploadFile describes one local file to upload to a Confluence page.
+type UploadFile struct {
+	Path        string
+	Name        string
+	ContentType string
+}
