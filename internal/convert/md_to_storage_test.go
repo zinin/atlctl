@@ -185,6 +185,31 @@ func TestMarkdownToStorageEscapesEntitiesAndSpecialCases(t *testing.T) {
 			md:   `[**doc.pdf**](https://wiki.example.com/download/attachments/123456/doc.pdf) [Download](https://wiki.example.com/download/attachments/123456/doc.pdf) [doc.pdf](https://wiki.example.com/download/attachments/123456/doc.pdf)`,
 			want: `<p><ac:link><ri:attachment ri:filename="doc.pdf"/><ac:link-body><strong>doc.pdf</strong></ac:link-body></ac:link> <ac:link><ri:attachment ri:filename="doc.pdf"/><ac:plain-text-link-body><![CDATA[Download]]></ac:plain-text-link-body></ac:link> <ac:link><ri:attachment ri:filename="doc.pdf"/></ac:link></p>`,
 		},
+		{
+			name: "page link with fragment stays standard hyperlink",
+			md:   `[s](https://wiki.example.com/display/DEV/Page#Section)`,
+			want: `<p><a href="https://wiki.example.com/display/DEV/Page#Section">s</a></p>`,
+		},
+		{
+			name: "page link with query stays standard hyperlink",
+			md:   `[s](https://wiki.example.com/display/DEV/Page?focusedCommentId=1)`,
+			want: `<p><a href="https://wiki.example.com/display/DEV/Page?focusedCommentId=1">s</a></p>`,
+		},
+		{
+			name: "attachment link with fragment stays standard hyperlink",
+			md:   `[r](https://wiki.example.com/download/attachments/123456/report.pdf#page=3)`,
+			want: `<p><a href="https://wiki.example.com/download/attachments/123456/report.pdf#page=3">r</a></p>`,
+		},
+		{
+			name: "attachment link with query strips query into ri:attachment",
+			md:   `[r](https://wiki.example.com/download/attachments/123456/report.pdf?version=2&modificationDate=1&api=v2)`,
+			want: `<p><ac:link><ri:attachment ri:filename="report.pdf"/><ac:plain-text-link-body><![CDATA[r]]></ac:plain-text-link-body></ac:link></p>`,
+		},
+		{
+			name: "attachment image with query strips query into ri:attachment",
+			md:   `![a](https://wiki.example.com/download/attachments/123456/pic.png?version=1)`,
+			want: `<p><ac:image ac:alt="a"><ri:attachment ri:filename="pic.png"/></ac:image></p>`,
+		},
 	}
 
 	for _, tc := range cases {

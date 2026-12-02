@@ -588,21 +588,23 @@ func (r *storageRenderer) renderLink(link *ast.Link) {
 	}
 
 	// 3. Confluence attachment link on the same page: [text](<base>/download/attachments/<pageId>/<file>).
-	if filename, ok := r.parsePageAttachmentURL(dest); ok {
-		r.b.WriteString(`<ac:link><ri:attachment ri:filename="`)
-		r.b.WriteString(xmlEscapeAttr(filename))
-		r.b.WriteString(`"/>`)
-		if hasRichInlineChildren(link) {
-			r.b.WriteString(`<ac:link-body>`)
-			r.renderChildren(link)
-			r.b.WriteString(`</ac:link-body>`)
-		} else if plain := strings.TrimSpace(collectInlineText(link, r.src)); plain != "" && plain != filename {
-			r.b.WriteString(`<ac:plain-text-link-body><![CDATA[`)
-			r.b.WriteString(escapeCDATA(plain))
-			r.b.WriteString(`]]></ac:plain-text-link-body>`)
+	if !strings.Contains(dest, "#") {
+		if filename, ok := r.parsePageAttachmentURL(dest); ok {
+			r.b.WriteString(`<ac:link><ri:attachment ri:filename="`)
+			r.b.WriteString(xmlEscapeAttr(filename))
+			r.b.WriteString(`"/>`)
+			if hasRichInlineChildren(link) {
+				r.b.WriteString(`<ac:link-body>`)
+				r.renderChildren(link)
+				r.b.WriteString(`</ac:link-body>`)
+			} else if plain := strings.TrimSpace(collectInlineText(link, r.src)); plain != "" && plain != filename {
+				r.b.WriteString(`<ac:plain-text-link-body><![CDATA[`)
+				r.b.WriteString(escapeCDATA(plain))
+				r.b.WriteString(`]]></ac:plain-text-link-body>`)
+			}
+			r.b.WriteString(`</ac:link>`)
+			return
 		}
-		r.b.WriteString(`</ac:link>`)
-		return
 	}
 
 	// 4. Standard hyperlink.
@@ -657,8 +659,8 @@ func (r *storageRenderer) parseDisplayPageURL(dest string) (space, title string,
 		return "", "", false
 	}
 	rest := strings.TrimPrefix(dest, prefix)
-	if idx := strings.IndexAny(rest, "?#"); idx >= 0 {
-		rest = rest[:idx]
+	if strings.ContainsAny(rest, "?#") {
+		return "", "", false
 	}
 	rawSpace, rawTitle, hasSlash := strings.Cut(rest, "/")
 	if !hasSlash || rawSpace == "" || rawTitle == "" || strings.Contains(rawTitle, "/") {
