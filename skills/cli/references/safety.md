@@ -176,3 +176,52 @@ prefix_rule(pattern=["atlctl", "wiki", "attachment", "delete"], decision="prompt
 ```
 
 Note: Prefix rules cannot exclude flags, so allowing `jira issue get`, `jira search`, `wiki page get`, `wiki search`, and the `attachment download` commands also allows `-o FILE`/`--dir DIR` writes of untrusted content to any path the user can write. Omit those rules if you want them to prompt.
+
+### OpenCode v2 (`~/.config/opencode/opencode.json` or `opencode.jsonc`)
+
+OpenCode v2 ships with a default base policy of `{ "action": "*", "resource": "*", "effect": "allow" }` and evaluates `permissions` rules **last-match-wins**. Place a broad `*atlctl*` `ask` rule first (so every write subcommand, `auth`, `profile add`/`remove`, `atlctl.exe`, and full-path invocation prompts), allow only read subcommands after it, and place flag-guard `ask` rules last:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    { "action": "read", "resource": "~/.config/atlctl/config.yaml", "effect": "deny" },
+    { "action": "read", "resource": "~/AppData/Roaming/atlctl/config.yaml", "effect": "deny" },
+    { "action": "shell", "resource": "*atlctl*", "effect": "ask" },
+    { "action": "shell", "resource": "atlctl version *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl profile list *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl profile resolve *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl auth status *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl config show *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl config path *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl doctor *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl jira issue get *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl jira issue transitions *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl jira comment get *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl jira project meta *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl jira project components *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl jira field search *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl jira field options *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl jira link types *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl jira user search *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl jira search *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl jira attachment list *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl jira attachment download *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl wiki page get *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl wiki page versions *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl wiki search *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl wiki page children *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl wiki comment list *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl wiki attachment list *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl wiki attachment download *", "effect": "allow" },
+    { "action": "shell", "resource": "*atlctl*--yes*", "effect": "ask" },
+    { "action": "shell", "resource": "*atlctl* -y", "effect": "ask" },
+    { "action": "shell", "resource": "*atlctl* -y *", "effect": "ask" },
+    { "action": "shell", "resource": "*atlctl* -o*", "effect": "ask" },
+    { "action": "shell", "resource": "*atlctl*--output*", "effect": "ask" },
+    { "action": "shell", "resource": "*atlctl*--dir*", "effect": "ask" }
+  ]
+}
+```
+
+Note: OpenCode v2's shell scanner covers Bash, Zsh, POSIX `sh`, and PowerShell, and a trailing ` *` pattern matches both with and without arguments (e.g. `atlctl doctor *` matches `atlctl doctor`). Because `shell` patterns match scanned command text lexically, treat the trailing `--yes`/`-y`/`-o`/`--output`/`--dir` rules as accidental-write guards rather than a hard security boundary.

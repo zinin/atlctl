@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **OpenCode v2 plugin support:** zero-dependency ESM plugin (`package.json`, `index.js`) registering `atlctl-cli` and `atlctl-setup` skills via `ctx.skill.transform` and the `/atlctl-setup` slash command via `ctx.command.transform`, cross-platform unit tests (`tests/opencode/plugin.test.mjs`), OpenCode v2 install docs, and ordered V2 `permissions` recipe.
+
 ## [0.1.0] - 2026-12-02
 
 ### Added

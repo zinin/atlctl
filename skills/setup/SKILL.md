@@ -18,7 +18,7 @@ Tell the user the exact version and target path (`~/.local/bin/atlctl` on Linux/
 
 Locate the install script from the plugin root:
 - **Claude Code:** `${CLAUDE_PLUGIN_ROOT}/scripts/install.sh` (or `${CLAUDE_PLUGIN_ROOT}/scripts/install.ps1` on Windows).
-- **Antigravity, Codex, Grok:** resolve the plugin root as two levels up (`../..`) from this skill's `SKILL.md` path in `<skills>` (i.e. `<plugin_root>/skills/setup/SKILL.md` → `<plugin_root>`), and invoke `<plugin_root>/scripts/install.sh` (or `install.ps1` on Windows) with the literal absolute path.
+- **Antigravity, Codex, Grok, OpenCode:** resolve the plugin root as two levels up (`../..`) from this skill's directory / `SKILL.md` path (i.e. `<plugin_root>/skills/setup/SKILL.md` → `<plugin_root>`), and invoke `<plugin_root>/scripts/install.sh` (or `install.ps1` on Windows) with the literal absolute path.
 
 Run:
 - Linux / macOS: `sh "<plugin_root>/scripts/install.sh"`
