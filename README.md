@@ -25,8 +25,8 @@ Install the `atlctl` plugin in your agent host and run setup:
   ```sh
   opencode plugin add github:zinin/atlctl
   ```
-  Or add `"github:zinin/atlctl"` to `"plugins"` in `~/.config/opencode/opencode.jsonc` (pin a release tag with `github:zinin/atlctl#v0.1.0` or track the default branch with `github:zinin/atlctl#master`). Then run `/atlctl-setup` (or `@atlctl-setup`) inside OpenCode.
-  - *Windows fallback:* if Git-backed plugin installation fails in a restricted Windows environment, clone the repository locally and add its absolute directory path (not `~/...`) to `"plugins"` in `opencode.jsonc`.
+  Or add `"github:zinin/atlctl"` to `"plugins"` in `~/.config/opencode/opencode.jsonc` (pin a release tag with `github:zinin/atlctl#vX.Y.Z` once published, or track the default branch with `github:zinin/atlctl#master`). Then run `/atlctl-setup` (or `@atlctl-setup`) inside OpenCode.
+  - *Windows fallback:* if Git-backed plugin installation fails in a restricted Windows environment, clone the repository locally and add its absolute directory path (not `~/...`; use forward slashes like `C:/path/to/atlctl` or escaped backslashes `C:\\path\\to\\atlctl`) to `"plugins"` in `opencode.jsonc`.
 
 ### Via Install Scripts
 

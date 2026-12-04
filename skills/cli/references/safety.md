@@ -185,8 +185,7 @@ OpenCode v2 ships with a default base policy of `{ "action": "*", "resource": "*
 {
   "$schema": "https://opencode.ai/config.json",
   "permissions": [
-    { "action": "read", "resource": "~/.config/atlctl/config.yaml", "effect": "deny" },
-    { "action": "read", "resource": "~/AppData/Roaming/atlctl/config.yaml", "effect": "deny" },
+    { "action": "read", "resource": "*/atlctl/config.yaml", "effect": "deny" },
     { "action": "shell", "resource": "*atlctl*", "effect": "ask" },
     { "action": "shell", "resource": "atlctl version *", "effect": "allow" },
     { "action": "shell", "resource": "atlctl profile list *", "effect": "allow" },
@@ -215,8 +214,7 @@ OpenCode v2 ships with a default base policy of `{ "action": "*", "resource": "*
     { "action": "shell", "resource": "atlctl wiki attachment list *", "effect": "allow" },
     { "action": "shell", "resource": "atlctl wiki attachment download *", "effect": "allow" },
     { "action": "shell", "resource": "*atlctl*--yes*", "effect": "ask" },
-    { "action": "shell", "resource": "*atlctl* -y", "effect": "ask" },
-    { "action": "shell", "resource": "*atlctl* -y *", "effect": "ask" },
+    { "action": "shell", "resource": "*atlctl* -y*", "effect": "ask" },
     { "action": "shell", "resource": "*atlctl* -o*", "effect": "ask" },
     { "action": "shell", "resource": "*atlctl*--output*", "effect": "ask" },
     { "action": "shell", "resource": "*atlctl*--dir*", "effect": "ask" }
@@ -224,4 +222,4 @@ OpenCode v2 ships with a default base policy of `{ "action": "*", "resource": "*
 }
 ```
 
-Note: OpenCode v2's shell scanner covers Bash, Zsh, POSIX `sh`, and PowerShell, and a trailing ` *` pattern matches both with and without arguments (e.g. `atlctl doctor *` matches `atlctl doctor`). Because `shell` patterns match scanned command text lexically, treat the trailing `--yes`/`-y`/`-o`/`--output`/`--dir` rules as accidental-write guards rather than a hard security boundary.
+Note: OpenCode v2 normalizes backslashes to `/` before matching `read` paths (so `*/atlctl/config.yaml` covers default Linux/macOS/Windows locations as well as custom `$XDG_CONFIG_HOME` or `%APPDATA%` paths). OpenCode v2's shell scanner covers Bash, Zsh, POSIX `sh`, and PowerShell, and a trailing ` *` pattern matches both with and without arguments (e.g. `atlctl doctor *` matches `atlctl doctor`). Because `shell` patterns match scanned command text lexically, treat these `shell` rules as accidental-write guards rather than a hard security boundary.

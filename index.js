@@ -18,7 +18,7 @@ const SETUP_PROMPT_BASE =
  */
 export function parseFrontmatter(raw) {
   const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
-  const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/);
+  const match = text.match(/^---\r?\n(?:([\s\S]*?)\r?\n)?---(?:\r?\n|$)([\s\S]*)$/);
   if (!match) {
     return { frontmatter: {}, content: text };
   }
@@ -26,8 +26,11 @@ export function parseFrontmatter(raw) {
   const frontmatter = {};
   let lastKey = null;
 
-  for (const rawLine of match[1].split('\n')) {
+  for (const rawLine of (match[1] ?? '').split('\n')) {
     const line = rawLine.replace(/\r$/, '');
+    if (/^\s*#/.test(line)) {
+      continue;
+    }
     const colonIdx = line.indexOf(':');
     if (colonIdx > 0 && !/^\s/.test(line)) {
       const key = line.slice(0, colonIdx).trim();
@@ -61,7 +64,7 @@ export function loadSkills(skillsDir = defaultSkillsDir) {
 
   const skills = [];
   for (const entry of entries) {
-    const skillPath = path.join(skillsDir, entry.name, 'SKILL.md');
+    const skillPath = path.resolve(skillsDir, entry.name, 'SKILL.md');
     if (!fs.existsSync(skillPath)) {
       continue;
     }
@@ -109,22 +112,29 @@ async function setup(ctx) {
   if (typeof ctx.command?.transform === 'function') {
     try {
       await ctx.command.transform((editor) => {
-        editor.add({
-          name: SETUP_COMMAND_NAME,
-          description: SETUP_COMMAND_DESCRIPTION,
-          execute: async ({ sessionID, prompt, delivery }) => {
-            if (typeof ctx.session?.prompt !== 'function') {
-              return;
-            }
-            const extra = typeof prompt?.text === 'string' ? prompt.text.trim() : '';
-            await ctx.session.prompt({
-              ...(prompt ?? {}),
-              sessionID,
-              text: extra ? `${SETUP_PROMPT_BASE}\n\n${extra}` : SETUP_PROMPT_BASE,
-              delivery,
-            });
-          },
-        });
+        try {
+          editor.add({
+            name: SETUP_COMMAND_NAME,
+            description: SETUP_COMMAND_DESCRIPTION,
+            execute: async ({ sessionID, prompt, delivery } = {}) => {
+              if (typeof ctx.session?.prompt !== 'function') {
+                return;
+              }
+              const promptFields =
+                prompt && typeof prompt === 'object' && !Array.isArray(prompt) ? prompt : {};
+              const extra =
+                typeof promptFields.text === 'string' ? promptFields.text.trim() : '';
+              await ctx.session.prompt({
+                ...promptFields,
+                sessionID,
+                text: extra ? `${SETUP_PROMPT_BASE}\n\n${extra}` : SETUP_PROMPT_BASE,
+                ...(delivery !== undefined ? { delivery } : {}),
+              });
+            },
+          });
+        } catch (err) {
+          console.error(`[atlctl] command "${SETUP_COMMAND_NAME}" rejected by host, skipping:`, err);
+        }
       });
     } catch (err) {
       console.error('[atlctl] command registration failed:', err);

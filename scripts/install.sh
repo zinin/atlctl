@@ -56,9 +56,14 @@ fetch_stdout() {
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 MANIFEST="$SCRIPT_DIR/../.claude-plugin/plugin.json"
+PKG_MANIFEST="$SCRIPT_DIR/../package.json"
 
 if [ -z "$VERSION" ] && [ -f "$MANIFEST" ]; then
   VERSION="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$MANIFEST" | head -n 1)"
+fi
+
+if [ -z "$VERSION" ] && [ -f "$PKG_MANIFEST" ]; then
+  VERSION="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PKG_MANIFEST" | head -n 1)"
 fi
 
 if [ -z "$VERSION" ]; then

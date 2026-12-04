@@ -27,6 +27,11 @@ test('package.json manifest and cross-agent invariants', async () => {
   assert.equal(pkg.type, 'module');
   assert.equal(pkg.main, './index.js');
   assert.equal(pkg.exports?.['.'], './index.js');
+  assert.ok(fs.existsSync(path.join(repoRoot, pkg.main)), 'package.json main must exist on disk');
+  assert.ok(
+    fs.existsSync(path.join(repoRoot, pkg.exports['.'])),
+    'package.json exports["."] must exist on disk',
+  );
 
   assert.equal(Object.keys(pkg.dependencies ?? {}).length, 0);
   assert.equal(pkg.version, claudeManifest.version);
@@ -83,6 +88,19 @@ test('parseFrontmatter handles LF, CRLF, BOM, quotes, block scalars, and plain m
   const parsedPlain = parseFrontmatter(plain);
   assert.deepEqual(parsedPlain.frontmatter, {});
   assert.equal(parsedPlain.content, '# Just Markdown\n\nNo frontmatter here.\n');
+
+  const emptyFm = '---\n---\n# Empty Frontmatter\n';
+  const parsedEmptyFm = parseFrontmatter(emptyFm);
+  assert.deepEqual(parsedEmptyFm.frontmatter, {});
+  assert.equal(parsedEmptyFm.content, '# Empty Frontmatter\n');
+
+  const commented =
+    '---\n# leading comment\nname: commented\n# comment: with colon\ndescription: Clean value\n  # indented comment\n---\nBody\n';
+  const parsedCommented = parseFrontmatter(commented);
+  assert.equal(parsedCommented.frontmatter.name, 'commented');
+  assert.equal(parsedCommented.frontmatter.description, 'Clean value');
+  assert.equal('# comment' in parsedCommented.frontmatter, false);
+  assert.equal(parsedCommented.content, 'Body\n');
 });
 
 test('setup registers real atlctl skills matching OpenCode v2 Skill.Info schema', async () => {
@@ -185,6 +203,12 @@ test('loadSkills handles synthetic directories, hidden dirs, missing frontmatter
       '---\nname: empty-desc\ndescription: ""\n---\nBody.\n',
     );
 
+    fs.mkdirSync(path.join(skillsRoot, 'blank-desc'), { recursive: true });
+    fs.writeFileSync(
+      path.join(skillsRoot, 'blank-desc', 'SKILL.md'),
+      '---\nname: blank-desc\ndescription: "   "\n---\nBody.\n',
+    );
+
     fs.mkdirSync(path.join(skillsRoot, 'crlf'), { recursive: true });
     fs.writeFileSync(
       path.join(skillsRoot, 'crlf', 'SKILL.md'),
@@ -194,8 +218,18 @@ test('loadSkills handles synthetic directories, hidden dirs, missing frontmatter
     const skills = loadSkills(skillsRoot);
     assert.deepEqual(
       skills.map((s) => s.id),
-      ['atlctl-crlf', 'atlctl-empty-desc', 'atlctl-plain'],
+      ['atlctl-blank-desc', 'atlctl-crlf', 'atlctl-empty-desc', 'atlctl-plain'],
     );
+
+    const blankDescSkill = skills.find((s) => s.id === 'atlctl-blank-desc');
+    assert.equal('description' in blankDescSkill, false);
+
+    // Passing a relative skillsDir must still produce absolute Skill.Info paths.
+    const relSkillsRoot = path.relative(process.cwd(), skillsRoot);
+    const relSkills = loadSkills(relSkillsRoot);
+    for (const skill of relSkills) {
+      assert.ok(path.isAbsolute(skill.path), `expected absolute path from relative dir, got ${skill.path}`);
+    }
 
     const crlfSkill = skills.find((s) => s.id === 'atlctl-crlf');
     assert.equal(crlfSkill.description, 'Windows line');
@@ -264,6 +298,24 @@ test('setup isolates errors from hostile editor.add, failing command transform, 
     await plugin.setup(null);
     await plugin.setup({});
     await plugin.setup({ skill: {} });
+
+    // Deferred replay of command transform callback must also isolate editor.add throws.
+    let capturedCommandTransform = null;
+    await plugin.setup({
+      command: {
+        transform: async (cb) => {
+          capturedCommandTransform = cb;
+        },
+      },
+    });
+    assert.equal(typeof capturedCommandTransform, 'function');
+    assert.doesNotThrow(() => {
+      capturedCommandTransform({
+        add: () => {
+          throw new Error('deferred command collision');
+        },
+      });
+    });
   } finally {
     console.error = origError;
   }
@@ -324,4 +376,47 @@ test('setup registers /atlctl-setup command and forwards prompt, args, attachmen
     },
   });
   await noSessionCommands[0].execute({ sessionID: 's3', prompt: { text: '' }, delivery: 'steer' });
+
+  // Edge cases: called with no arguments, non-object prompt, or omitted delivery.
+  await cmd.execute();
+  assert.equal(promptCalls.length, 3);
+  assert.equal('delivery' in promptCalls[2], false);
+  assert.match(promptCalls[2].text, /atlctl-setup/);
+
+  await cmd.execute({ sessionID: 's4', prompt: 'raw-string' });
+  assert.equal(promptCalls.length, 4);
+  assert.equal('0' in promptCalls[3], false);
+  assert.equal('delivery' in promptCalls[3], false);
+  assert.equal(promptCalls[3].sessionID, 's4');
+});
+
+test('OpenCode v2 safety permissions recipe is valid JSON and guards -yo shorthand and config.yaml', () => {
+  const safetyDoc = fs.readFileSync(
+    path.join(repoRoot, 'skills', 'cli', 'references', 'safety.md'),
+    'utf8',
+  );
+  const section = safetyDoc.split('### OpenCode v2')[1];
+  assert.ok(section, 'safety.md must contain OpenCode v2 section');
+  const match = section.match(/```json\r?\n([\s\S]*?)\r?\n```/);
+  assert.ok(match, 'OpenCode v2 section must include a JSON permissions block');
+  const parsed = JSON.parse(match[1]);
+  assert.ok(Array.isArray(parsed.permissions));
+
+  const shellResources = parsed.permissions
+    .filter((r) => r.action === 'shell' && r.effect === 'ask')
+    .map((r) => r.resource);
+  assert.ok(
+    shellResources.includes('*atlctl* -y*'),
+    'must guard Cobra shorthand bundling (-yo FILE) and -y=true with *atlctl* -y*',
+  );
+  assert.equal(shellResources.includes('*atlctl* -y'), false, 'redundant *atlctl* -y rule should be removed');
+  assert.equal(shellResources.includes('*atlctl* -y *'), false, 'superseded *atlctl* -y * rule should be removed');
+
+  const readDenies = parsed.permissions
+    .filter((r) => r.action === 'read' && r.effect === 'deny')
+    .map((r) => r.resource);
+  assert.ok(
+    readDenies.includes('*/atlctl/config.yaml'),
+    'must deny reading config.yaml under custom XDG_CONFIG_HOME / APPDATA paths',
+  );
 });
