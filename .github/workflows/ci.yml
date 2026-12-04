@@ -19,6 +19,10 @@ jobs:
         with:
           go-version: "1.27"
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Check formatting
         shell: bash
         run: |
@@ -50,6 +54,9 @@ jobs:
         env:
           CGO_ENABLED: "0"
         run: go build ./cmd/atlctl
+
+      - name: Run OpenCode plugin tests
+        run: node --test tests/opencode/plugin.test.mjs
 
   install-scripts:
     strategy:
