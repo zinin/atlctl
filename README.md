@@ -2,7 +2,7 @@
 
 Single-binary CLI and multi-agent skills for **Jira and Confluence Data Center** — no MCP server required.
 
-Built for coding agents (Claude Code, Codex CLI, Google Antigravity, Grok) and humans working across multiple unrelated Jira and Confluence Data Center instances.
+Built for coding agents (Claude Code, Codex CLI, Google Antigravity, OpenCode v2, Grok) and humans working across multiple unrelated Jira and Confluence Data Center instances.
 
 ## Highlights
 
@@ -17,7 +17,16 @@ Built for coding agents (Claude Code, Codex CLI, Google Antigravity, Grok) and h
 
 ### Via Plugin Setup Skill (Recommended for Agents)
 
-Install the `atlctl` plugin in Claude Code, Codex, Grok, or Antigravity (`agy plugin install https://github.com/zinin/atlctl`) and invoke `/atlctl:setup`.
+Install the `atlctl` plugin in your agent host and run setup:
+
+- **Claude Code / Codex / Grok:** install the `atlctl` plugin and invoke `/atlctl:setup`.
+- **Google Antigravity:** run `agy plugin install https://github.com/zinin/atlctl`, then invoke the `setup` skill.
+- **OpenCode v2** (Linux, macOS, Windows; zero npm dependencies):
+  ```sh
+  opencode plugin add github:zinin/atlctl
+  ```
+  Or add `"github:zinin/atlctl"` to `"plugins"` in `~/.config/opencode/opencode.jsonc` (pin a release tag with `github:zinin/atlctl#vX.Y.Z` once published, or track the default branch with `github:zinin/atlctl#master`). Then run `/atlctl-setup` (or `@atlctl-setup`) inside OpenCode.
+  - *Windows fallback:* if Git-backed plugin installation fails in a restricted Windows environment, clone the repository locally and add its absolute directory path (not `~/...`; use forward slashes like `C:/path/to/atlctl` or escaped backslashes `C:\\path\\to\\atlctl`) to `"plugins"` in `opencode.jsonc`.
 
 ### Via Install Scripts
 
@@ -162,6 +171,7 @@ Global flags: `--profile`, `--config`, `--json`, `-o/--output`, `-y/--yes`, `--d
 - **Claude Code:** allow read commands in `~/.claude/settings.json` and add `"ask"` rules for `--yes`/`-y` and for `-o`/`--output`/`--dir` (`"Bash(*atlctl* -o*)"`, `"Bash(*atlctl*--output*)"`, `"Bash(*atlctl*--dir*)"`) (lexical-matching caveat: these are accidental-write guards, not a hard security boundary).
 - **Antigravity:** list only read command prefixes (`command(atlctl jira issue get)`, etc.) in `~/.gemini/antigravity-cli/settings.json` under `permissions.allow`.
 - **Codex CLI:** configure Starlark `prefix_rule` entries in `~/.codex/rules/default.rules` with `decision="allow"` for read commands and `decision="prompt"` for write commands.
+- **OpenCode v2:** default agents allow `shell` unless restricted; add ordered last-match-wins `permissions` rules in `~/.config/opencode/opencode.json(c)` with `*atlctl*` set to `ask`, read subcommands set to `allow`, trailing `ask` rules for `--yes`/`-y`/`-o`/`--output`/`--dir`, and `deny` on reading `config.yaml`.
 
 Prefix-based hosts (Antigravity, Codex) cannot exclude `-o`/`--output`/`--dir` flags from allowed read prefixes; see [skills/cli/references/safety.md](skills/cli/references/safety.md) for trade-offs and full copy-pasteable configs.
 
@@ -172,7 +182,7 @@ Prefix-based hosts (Antigravity, Codex) cannot exclude `-o`/`--output`/`--dir` f
 
 ## Releasing (Maintainers)
 
-1. Update version in `.claude-plugin/plugin.json`, `.antigravity-plugin/plugin.json`, minimum version in `skills/cli/SKILL.md` and `skills/setup/SKILL.md`, and `CHANGELOG.md`.
+1. Update version in `.claude-plugin/plugin.json`, `.antigravity-plugin/plugin.json`, `package.json`, minimum version in `skills/cli/SKILL.md` and `skills/setup/SKILL.md`, and `CHANGELOG.md`.
 2. Commit and tag `vX.Y.Z`, then push the tag — `.github/workflows/release.yml` runs GoReleaser to publish archives and `checksums.txt`.
 
 ## License & Acknowledgments

@@ -330,6 +330,69 @@ func TestInstallScriptLinuxMacOSAndWindows(t *testing.T) {
 	}
 }
 
+func TestInstallScriptReadsPackageJSONVersion(t *testing.T) {
+	ver := "0.1.0-pkg"
+	archiveName, archiveBytes, goodChecksum := buildTestArchive(t, ver, runtime.GOOS, runtime.GOARCH)
+
+	var requestedPaths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestedPaths = append(requestedPaths, r.URL.Path)
+		switch r.URL.Path {
+		case "/v" + ver + "/" + archiveName:
+			_, _ = w.Write(archiveBytes)
+		case "/v" + ver + "/checksums.txt":
+			_, _ = w.Write([]byte(goodChecksum))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// Simulate an OpenCode packed install containing package.json + scripts/
+	// without .claude-plugin/plugin.json.
+	pkgRoot := t.TempDir()
+	scriptsDir := filepath.Join(pkgRoot, "scripts")
+	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
+		t.Fatalf("mkdir scripts: %v", err)
+	}
+	scriptName := "install.sh"
+	if runtime.GOOS == "windows" {
+		scriptName = "install.ps1"
+	}
+	scriptSrc, err := os.ReadFile(scriptName)
+	if err != nil {
+		t.Fatalf("read %s: %v", scriptName, err)
+	}
+	scriptDst := filepath.Join(scriptsDir, scriptName)
+	if err := os.WriteFile(scriptDst, scriptSrc, 0o755); err != nil {
+		t.Fatalf("write %s: %v", scriptDst, err)
+	}
+	pkgJSON := fmt.Sprintf("{\"name\":\"atlctl\",\"version\":\"%s\"}\n", ver)
+	if err := os.WriteFile(filepath.Join(pkgRoot, "package.json"), []byte(pkgJSON), 0o644); err != nil {
+		t.Fatalf("write package.json: %v", err)
+	}
+
+	fakeHome := t.TempDir()
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptDst)
+	} else {
+		cmd = exec.Command("sh", scriptDst)
+	}
+	cmd.Env = mergeEnv(os.Environ(), []string{
+		"ATLCTL_INSTALL_BASE_URL=" + srv.URL,
+		"HOME=" + fakeHome,
+		"USERPROFILE=" + fakeHome,
+	})
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("install without --version using package.json failed: %v\noutput: %s\nrequested: %v", err, string(out), requestedPaths)
+	}
+	if !strings.Contains(string(out), "installed atlctl "+ver) {
+		t.Fatalf("expected installed atlctl %s, got %q", ver, string(out))
+	}
+}
+
 func mergeEnv(base, overrides []string) []string {
 	fold := runtime.GOOS == "windows"
 	normKey := func(k string) string {

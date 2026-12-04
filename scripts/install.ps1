@@ -7,12 +7,21 @@ $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$ManifestPath = Join-Path (Split-Path -Parent $ScriptDir) ".claude-plugin\plugin.json"
+$RepoRoot = Split-Path -Parent $ScriptDir
+$ManifestPath = Join-Path $RepoRoot ".claude-plugin\plugin.json"
+$PackageJsonPath = Join-Path $RepoRoot "package.json"
 
 if (-not $Version -and (Test-Path $ManifestPath)) {
     $manifest = Get-Content -Raw $ManifestPath | ConvertFrom-Json
     if ($manifest.version) {
         $Version = [string]$manifest.version
+    }
+}
+
+if (-not $Version -and (Test-Path $PackageJsonPath)) {
+    $pkg = Get-Content -Raw $PackageJsonPath | ConvertFrom-Json
+    if ($pkg.version) {
+        $Version = [string]$pkg.version
     }
 }
 

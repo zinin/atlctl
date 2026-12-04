@@ -9,6 +9,7 @@ Developer guidelines for coding agents working on `atlctl`.
 - Lint: `golangci-lint run`
 - Unit & race tests: `go test -race ./...`
 - Static binary build: `CGO_ENABLED=0 go build ./cmd/atlctl`
+- OpenCode v2 plugin tests: `node --test tests/opencode/plugin.test.mjs`
 - Plugin manifest check (when `agy` is installed): `agy plugin validate .` (note: `--strict` reports one expected warning because the root `AGENTS.md` is deliberately not a plugin rule; do not move or rename `AGENTS.md`)
 
 ## Architecture and Layer Boundaries
@@ -27,6 +28,6 @@ Developer guidelines for coding agents working on `atlctl`.
 
 - **No private data in the repository:** never commit real server URLs, project/issue keys, page IDs/content, colleague names, tokens, or external local paths. All fixtures in `testdata/` must be synthetic.
 - **No token leaks:** tokens live only in `config` (`Secret`, masked by `String`/`GoString`/`MarshalText`/`MarshalJSON`) and `httpx` (`Authorization: Bearer` header sent only to the exact primary instance origin — never to aliases or cross-origin redirects). Never print tokens in stdout, stderr, `--debug`, errors, or `journal.jsonl`.
-- **Never read user token configs:** never inspect `config.yaml`, `.mcp.json`, `~/.claude.json`, `~/.gemini/config/mcp_config.json`, or `~/.codex/config.toml`.
+- **Never read user token configs:** never inspect `config.yaml`, `.mcp.json`, `~/.claude.json`, `~/.gemini/config/mcp_config.json`, `~/.codex/config.toml`, or `~/.config/opencode/opencode.json(c)`.
 - **Data Center REST only:** Jira `/rest/api/2/*` (`POST /rest/api/2/search`, never `/search/jql`; `username=` param, never `query=`). Confluence DC `/rest/api/*`, `/rest/experimental/content/{id}/version`, `/rest/applinks/1.0/manifest`, `/pages/movepage.action`.
 - **Never commit `docs/session-transfer-*.md` or `.local/`.**
