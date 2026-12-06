@@ -37,15 +37,21 @@ type mockSpacePage struct {
 }
 
 type wikiSpaceTestServer struct {
-	srv         *httptest.Server
-	mu          sync.Mutex
-	spaces      map[string]*mockSpace
-	spaceOrder  []string
-	pages       map[string]*mockSpacePage
-	allReqs     []recordedReq
-	mutations   []recordedReq
-	failMutate  bool
-	listPageCap int
+	srv                   *httptest.Server
+	mu                    sync.Mutex
+	spaces                map[string]*mockSpace
+	spaceOrder            []string
+	pages                 map[string]*mockSpacePage
+	shortLinks            map[string]string
+	allReqs               []recordedReq
+	mutations             []recordedReq
+	failMutate            bool
+	failWriteStatus       int
+	failGetStatus         int
+	omitPutHomepage       bool
+	putExpandableHomepage bool
+	createHomepageID      string
+	listPageCap           int
 }
 
 func newWikiSpaceTestServer(t *testing.T) *wikiSpaceTestServer {
@@ -91,7 +97,12 @@ func newWikiSpaceTestServer(t *testing.T) *wikiSpaceTestServer {
 			"100": {ID: "100", Type: "page", SpaceKey: "DEV", Title: "Home"},
 			"101": {ID: "101", Type: "page", SpaceKey: "DEV", Title: "Overview"},
 			"200": {ID: "200", Type: "page", SpaceKey: "OLD", Title: "Archive Home"},
+			"300": {ID: "300", Type: "blogpost", SpaceKey: "DEV", Title: "Release Blog"},
 		},
+		shortLinks: map[string]string{
+			"AbCd12": "/pages/viewpage.action?pageId=101",
+		},
+		createHomepageID: "500",
 	}
 
 	ws.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -112,6 +123,29 @@ func newWikiSpaceTestServer(t *testing.T) *wikiSpaceTestServer {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
+			if ws.failWriteStatus > 0 {
+				status := ws.failWriteStatus
+				ws.mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"message":"echoed auth: ` + r.Header.Get("Authorization") + `"}`))
+				return
+			}
+		}
+
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && strings.HasPrefix(r.URL.Path, "/x/") {
+			code := strings.TrimPrefix(r.URL.Path, "/x/")
+			loc, ok := ws.shortLinks[code]
+			ws.mu.Unlock()
+			if !ok {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"message":"short link not found"}`))
+				return
+			}
+			w.Header().Set("Location", loc)
+			w.WriteHeader(http.StatusFound)
+			return
 		}
 
 		w.Header().Set("Content-Type", "application/json")
@@ -120,9 +154,29 @@ func newWikiSpaceTestServer(t *testing.T) *wikiSpaceTestServer {
 			ws.handleListSpacesLocked(w, r)
 			ws.mu.Unlock()
 			return
+		case r.Method == http.MethodPost && (r.URL.Path == "/rest/api/space" || r.URL.Path == "/rest/api/space/_private"):
+			ws.handleCreateSpaceLocked(w, bodyBytes)
+			ws.mu.Unlock()
+			return
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/rest/api/space/"):
+			if ws.failGetStatus > 0 {
+				status := ws.failGetStatus
+				ws.mu.Unlock()
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"message":"get space failed"}`))
+				return
+			}
 			key := strings.TrimPrefix(r.URL.Path, "/rest/api/space/")
 			ws.handleGetSpaceLocked(w, key)
+			ws.mu.Unlock()
+			return
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/rest/api/space/"):
+			key := strings.TrimPrefix(r.URL.Path, "/rest/api/space/")
+			ws.handleUpdateSpaceLocked(w, key, bodyBytes)
+			ws.mu.Unlock()
+			return
+		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/content":
+			ws.handleFindPageByTitleLocked(w, r)
 			ws.mu.Unlock()
 			return
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/rest/api/content/"):
@@ -218,14 +272,100 @@ func (ws *wikiSpaceTestServer) handleGetSpaceLocked(w http.ResponseWriter, key s
 	_ = json.NewEncoder(w).Encode(encodeMockSpaceDetails(sp))
 }
 
-func (ws *wikiSpaceTestServer) handleGetPageLocked(w http.ResponseWriter, id string) {
-	pg, ok := ws.pages[id]
-	if !ok {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"message":"No content found with id : ` + id + `"}`))
+func (ws *wikiSpaceTestServer) handleCreateSpaceLocked(w http.ResponseWriter, bodyBytes []byte) {
+	var req struct {
+		Key         string `json:"key"`
+		Name        string `json:"name"`
+		Description struct {
+			Plain struct {
+				Value          string `json:"value"`
+				Representation string `json:"representation"`
+			} `json:"plain"`
+		} `json:"description"`
+	}
+	if err := json.Unmarshal(bodyBytes, &req); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"message":"invalid json"}`))
 		return
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	if ws.lookupSpaceLocked(req.Key) != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"message":"space already exists"}`))
+		return
+	}
+	hpID := ws.createHomepageID
+	if hpID == "" {
+		hpID = "500"
+	}
+	hpTitle := req.Name + " Home"
+	sp := &mockSpace{
+		ID:            1000 + int64(len(ws.spaces)+1),
+		Key:           req.Key,
+		Name:          req.Name,
+		Type:          "global",
+		Status:        "current",
+		Description:   req.Description.Plain.Value,
+		HomepageID:    hpID,
+		HomepageTitle: hpTitle,
+		Labels:        []string{},
+	}
+	ws.spaces[sp.Key] = sp
+	ws.spaceOrder = append(ws.spaceOrder, sp.Key)
+	ws.pages[hpID] = &mockSpacePage{ID: hpID, Type: "page", SpaceKey: sp.Key, Title: hpTitle}
+	_ = json.NewEncoder(w).Encode(encodeMockSpaceDetails(sp))
+}
+
+func (ws *wikiSpaceTestServer) handleUpdateSpaceLocked(w http.ResponseWriter, key string, bodyBytes []byte) {
+	sp := ws.lookupSpaceLocked(key)
+	if sp == nil {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"message":"No space found with key : ` + key + `"}`))
+		return
+	}
+	var req struct {
+		Key         string `json:"key"`
+		Name        string `json:"name"`
+		Description *struct {
+			Plain *struct {
+				Value          string `json:"value"`
+				Representation string `json:"representation"`
+			} `json:"plain"`
+		} `json:"description"`
+		Homepage *struct {
+			ID string `json:"id"`
+		} `json:"homepage"`
+	}
+	if err := json.Unmarshal(bodyBytes, &req); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"message":"invalid json"}`))
+		return
+	}
+	sp.Name = req.Name
+	if req.Description != nil && req.Description.Plain != nil {
+		sp.Description = req.Description.Plain.Value
+	}
+	if req.Homepage != nil && strings.TrimSpace(req.Homepage.ID) != "" {
+		sp.HomepageID = strings.TrimSpace(req.Homepage.ID)
+		if pg, ok := ws.pages[sp.HomepageID]; ok {
+			sp.HomepageTitle = pg.Title
+		} else {
+			sp.HomepageTitle = ""
+		}
+	}
+	resp := encodeMockSpaceDetails(sp)
+	if ws.omitPutHomepage {
+		delete(resp, "homepage")
+	} else if ws.putExpandableHomepage && sp.HomepageID != "" {
+		delete(resp, "homepage")
+		resp["_expandable"] = map[string]any{
+			"homepage": "/rest/api/content/" + sp.HomepageID,
+		}
+	}
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func encodeMockSpacePage(pg *mockSpacePage) map[string]any {
+	return map[string]any{
 		"id":     pg.ID,
 		"type":   pg.Type,
 		"status": "current",
@@ -240,7 +380,31 @@ func (ws *wikiSpaceTestServer) handleGetPageLocked(w http.ResponseWriter, id str
 		},
 		"body":   map[string]any{"storage": map[string]any{"value": "<p>Body</p>"}},
 		"_links": map[string]any{"webui": "/pages/viewpage.action?pageId=" + pg.ID},
-	})
+	}
+}
+
+func (ws *wikiSpaceTestServer) handleFindPageByTitleLocked(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	spaceKey := q.Get("spaceKey")
+	title := q.Get("title")
+	typ := q.Get("type")
+	results := make([]map[string]any, 0, 1)
+	for _, pg := range ws.pages {
+		if strings.EqualFold(pg.SpaceKey, spaceKey) && pg.Title == title && (typ == "" || pg.Type == typ) {
+			results = append(results, encodeMockSpacePage(pg))
+		}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"results": results})
+}
+
+func (ws *wikiSpaceTestServer) handleGetPageLocked(w http.ResponseWriter, id string) {
+	pg, ok := ws.pages[id]
+	if !ok {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"message":"No content found with id : ` + id + `"}`))
+		return
+	}
+	_ = json.NewEncoder(w).Encode(encodeMockSpacePage(pg))
 }
 
 func encodeMockSpaceSummary(sp *mockSpace) map[string]any {
@@ -297,6 +461,21 @@ func (ws *wikiSpaceTestServer) lastReq() recordedReq {
 	return ws.allReqs[len(ws.allReqs)-1]
 }
 
+func (ws *wikiSpaceTestServer) mutationCount() int {
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	return len(ws.mutations)
+}
+
+func (ws *wikiSpaceTestServer) lastMutation() recordedReq {
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	if len(ws.mutations) == 0 {
+		return recordedReq{}
+	}
+	return ws.mutations[len(ws.mutations)-1]
+}
+
 func (ws *wikiSpaceTestServer) resetReqs() {
 	ws.mu.Lock()
 	defer ws.mu.Unlock()
@@ -305,6 +484,11 @@ func (ws *wikiSpaceTestServer) resetReqs() {
 }
 
 func writeWikiSpaceConfig(t *testing.T, wikiURL string) string {
+	t.Helper()
+	return writeWikiSpaceConfigOpts(t, wikiURL, false, "tok")
+}
+
+func writeWikiSpaceConfigOpts(t *testing.T, wikiURL string, readOnly bool, token string) string {
 	t.Helper()
 	tmp := t.TempDir()
 	cfgPath := filepath.Join(tmp, "config.yaml")
@@ -315,7 +499,10 @@ func writeWikiSpaceConfig(t *testing.T, wikiURL string) string {
 		Confluence:  wikiURL,
 	}
 	cfg.ProfileOrder = []string{"personal"}
-	cfg.Instances[wikiURL] = config.Instance{Token: config.NewSecret("tok")}
+	cfg.Instances[wikiURL] = config.Instance{
+		Token:    config.NewSecret(token),
+		ReadOnly: readOnly,
+	}
 	cfg.InstanceOrder = []string{wikiURL}
 	if err := cfg.Save(); err != nil {
 		t.Fatalf("save cfg: %v", err)
@@ -751,5 +938,811 @@ func TestWikiSpaceGetGlobalPersonalURLAndOutputFile(t *testing.T) {
 	code, _, _ = runCLI(t, cfgPath, tmp, "", nil, "wiki", "space", "get", "DEV", "-o", "-")
 	if code != output.ExitUsage {
 		t.Errorf("wiki space get -o - exit = %d, want %d", code, output.ExitUsage)
+	}
+}
+
+func parseCLIErrorCode(t *testing.T, errOut string) (string, string) {
+	t.Helper()
+	var env struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(errOut), &env); err != nil {
+		t.Fatalf("unmarshal error JSON: %v (raw=%q)", err, errOut)
+	}
+	return env.Error.Code, env.Error.Message
+}
+
+func TestWikiSpaceCreateValidationGuardsPreviewAndApply(t *testing.T) {
+	ws := newWikiSpaceTestServer(t)
+	cfgPath := writeWikiSpaceConfig(t, ws.srv.URL)
+	tmp := t.TempDir()
+
+	descFile := filepath.Join(tmp, "desc.txt")
+	if err := os.WriteFile(descFile, []byte("Description from file.\r\nSecond line."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badUTF8File := filepath.Join(tmp, "bad-utf8.txt")
+	if err := os.WriteFile(badUTF8File, []byte{0xff, 0xfe, 0xfd}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Invalid --key, missing --name, conflicting description flags, invalid UTF-8 -> exit 2, 0 HTTP calls.
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		wantCode string
+	}{
+		{"personal_key", []string{"wiki", "space", "create", "--key", "~user", "--name", "N", "--json"}, "invalid_space_key"},
+		{"hyphen_key", []string{"wiki", "space", "create", "--key", "DEV-1", "--name", "N", "--json"}, "invalid_space_key"},
+		{"empty_key", []string{"wiki", "space", "create", "--key", "", "--name", "N", "--json"}, "invalid_space_key"},
+		{"missing_key", []string{"wiki", "space", "create", "--name", "N", "--json"}, "invalid_space_key"},
+		{"too_long_key", []string{"wiki", "space", "create", "--key", strings.Repeat("A", 256), "--name", "N", "--json"}, "invalid_space_key"},
+		{"missing_name", []string{"wiki", "space", "create", "--key", "NEW1", "--json"}, "missing_name"},
+		{"blank_name", []string{"wiki", "space", "create", "--key", "NEW1", "--name", "   ", "--json"}, "missing_name"},
+		{"conflicting_desc", []string{"wiki", "space", "create", "--key", "NEW1", "--name", "N", "--description", "inline", "--description-file", descFile, "--json"}, "conflicting_flags"},
+		{"invalid_utf8_desc", []string{"wiki", "space", "create", "--key", "NEW1", "--name", "N", "--description-file", badUTF8File, "--json"}, "invalid_utf8"},
+		{"output_flag_rejected", []string{"wiki", "space", "create", "--key", "NEW1", "--name", "N", "-o", filepath.Join(tmp, "out.txt"), "--json"}, "unsupported_output_flag"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws.resetReqs()
+			code, _, errOut := runCLI(t, cfgPath, tmp, "", nil, tc.args...)
+			if code != output.ExitUsage {
+				t.Fatalf("%s exit = %d, want %d (err=%q)", tc.name, code, output.ExitUsage, errOut)
+			}
+			if ws.reqCount() != 0 {
+				t.Fatalf("%s made %d HTTP requests, want 0", tc.name, ws.reqCount())
+			}
+			gotCode, _ := parseCLIErrorCode(t, errOut)
+			if gotCode != tc.wantCode {
+				t.Errorf("%s error code = %q, want %q", tc.name, gotCode, tc.wantCode)
+			}
+		})
+	}
+
+	// read_only: true -> exit 5, 0 HTTP calls (before pre-check & preview).
+	roCfg := writeWikiSpaceConfigOpts(t, ws.srv.URL, true, "tok")
+	for _, extra := range [][]string{{}, {"--yes"}} {
+		ws.resetReqs()
+		args := append([]string{"wiki", "space", "create", "--key", "NEW1", "--name", "New Space", "--json"}, extra...)
+		code, _, errOut := runCLI(t, roCfg, tmp, "", nil, args...)
+		if code != output.ExitPermission {
+			t.Fatalf("read_only %v exit = %d, want %d (err=%q)", extra, code, output.ExitPermission, errOut)
+		}
+		if ws.reqCount() != 0 {
+			t.Fatalf("read_only %v made %d HTTP requests, want 0", extra, ws.reqCount())
+		}
+		gotCode, _ := parseCLIErrorCode(t, errOut)
+		if gotCode != "read_only" {
+			t.Errorf("read_only error code = %q, want read_only", gotCode)
+		}
+	}
+
+	// Duplicate key (--key DEV) -> exit 6 (space_already_exists), 0 POSTs.
+	ws.mu.Lock()
+	ws.failMutate = true
+	ws.mu.Unlock()
+	ws.resetReqs()
+	code, _, errOut := runCLI(t, cfgPath, tmp, "", nil, "wiki", "space", "create", "--key", "DEV", "--name", "Dup", "--json")
+	if code != output.ExitConflict {
+		t.Fatalf("duplicate key exit = %d, want %d (err=%q)", code, output.ExitConflict, errOut)
+	}
+	if ws.mutationCount() != 0 {
+		t.Fatalf("duplicate key made %d mutations, want 0", ws.mutationCount())
+	}
+	if gotCode, _ := parseCLIErrorCode(t, errOut); gotCode != "space_already_exists" {
+		t.Errorf("duplicate key error code = %q, want space_already_exists", gotCode)
+	}
+
+	// Non-404 pre-check errors must propagate (403 -> exit 5, 500 -> exit 7), 0 POSTs.
+	for _, tc := range []struct {
+		status   int
+		wantExit int
+	}{
+		{http.StatusForbidden, output.ExitPermission},
+		{http.StatusInternalServerError, output.ExitNetwork},
+	} {
+		ws.mu.Lock()
+		ws.failGetStatus = tc.status
+		ws.mu.Unlock()
+		ws.resetReqs()
+		code, _, errOut := runCLI(t, cfgPath, tmp, "", nil, "wiki", "space", "create", "--key", "NEW1", "--name", "New Space")
+		ws.mu.Lock()
+		ws.failGetStatus = 0
+		ws.mu.Unlock()
+		if code != tc.wantExit {
+			t.Fatalf("pre-check HTTP %d exit = %d, want %d (err=%q)", tc.status, code, tc.wantExit, errOut)
+		}
+		if ws.mutationCount() != 0 {
+			t.Fatalf("pre-check HTTP %d made %d mutations, want 0", tc.status, ws.mutationCount())
+		}
+	}
+
+	// Preview without --yes (text & --json): exit 10, 0 POSTs.
+	ws.resetReqs()
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", nil,
+		"wiki", "space", "create", "--key", "NEW1", "--name", "New Space", "--description", "My description")
+	if code != output.ExitPreview || errOut != "" {
+		t.Fatalf("create preview text exit=%d err=%q (out=%q)", code, errOut, out)
+	}
+	if ws.mutationCount() != 0 {
+		t.Fatalf("create preview made %d mutations, want 0", ws.mutationCount())
+	}
+	for _, want := range []string{
+		"PREVIEW",
+		"Operation: create space NEW1 (New Space)",
+		"Key: NEW1 | Name: New Space | Visibility: public",
+		"Description (1 line):",
+		"| My description",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("create preview text missing %q:\n%s", want, out)
+		}
+	}
+
+	ws.resetReqs()
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"wiki", "space", "create", "--key", "NEW1", "--name", "New Space", "--description", "My description", "--json")
+	if code != output.ExitPreview || errOut != "" {
+		t.Fatalf("create preview --json exit=%d err=%q (out=%q)", code, errOut, out)
+	}
+	if ws.mutationCount() != 0 {
+		t.Fatalf("create preview --json made %d mutations, want 0", ws.mutationCount())
+	}
+	if !strings.Contains(out, `"warnings":[]`) {
+		t.Errorf("expected empty warnings array [] in preview JSON:\n%s", out)
+	}
+	var prevEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &prevEnv); err != nil {
+		t.Fatalf("unmarshal create preview json: %v\n%s", err, out)
+	}
+	prevData := prevEnv["data"].(map[string]any)
+	if prevData["preview"] != true || prevData["operation"] != "create space NEW1 (New Space)" {
+		t.Errorf("unexpected preview data: %+v", prevData)
+	}
+	prevTarget := prevData["target"].(map[string]any)
+	if prevTarget["key"] != "NEW1" || prevTarget["name"] != "New Space" || prevTarget["private"] != false {
+		t.Errorf("unexpected preview target: %+v", prevTarget)
+	}
+	prevChanges := prevData["changes"].(map[string]any)
+	if prevChanges["key"] != "NEW1" || prevChanges["name"] != "New Space" || prevChanges["private"] != false || prevChanges["description"] != "My description" {
+		t.Errorf("unexpected preview changes: %+v", prevChanges)
+	}
+
+	// Private preview shows private operation and visibility without mutating.
+	ws.resetReqs()
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"wiki", "space", "create", "--key", "PRIV1", "--name", "Private Space", "--private")
+	if code != output.ExitPreview || errOut != "" {
+		t.Fatalf("private create preview exit=%d err=%q (out=%q)", code, errOut, out)
+	}
+	if ws.mutationCount() != 0 {
+		t.Fatalf("private create preview made %d mutations, want 0", ws.mutationCount())
+	}
+	if !strings.Contains(out, "Operation: create private space PRIV1 (Private Space)") ||
+		!strings.Contains(out, "Key: PRIV1 | Name: Private Space | Visibility: private") {
+		t.Errorf("unexpected private preview text:\n%s", out)
+	}
+
+	// Allow mutations for --yes tests.
+	ws.mu.Lock()
+	ws.failMutate = false
+	ws.mu.Unlock()
+
+	stateDir := filepath.Join(tmp, "state")
+	env := map[string]string{
+		"XDG_CACHE_HOME": filepath.Join(tmp, "cache"),
+		"XDG_STATE_HOME": stateDir,
+	}
+
+	// --yes public space with --description-file (file).
+	ws.resetReqs()
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env,
+		"wiki", "space", "create", "--key", "NEW1", "--name", "New Space", "--description-file", descFile, "--yes")
+	if code != 0 || errOut != "" {
+		t.Fatalf("create --yes (file) failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	mut := ws.lastMutation()
+	if mut.Method != http.MethodPost || mut.Path != "/rest/api/space" {
+		t.Fatalf("unexpected mutation: %+v", mut)
+	}
+	if !strings.Contains(mut.Body, `"value":"Description from file.\nSecond line."`) {
+		t.Errorf("expected LF-normalized description in POST body, got %s", mut.Body)
+	}
+	for _, want := range []string{
+		"Created space NEW1: New Space\n",
+		"Homepage: 500 (New Space Home)\n",
+		"URL: " + ws.srv.URL + "/display/NEW1\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("create --yes text missing %q:\n%s", want, out)
+		}
+	}
+
+	// --yes public space with --description-file - (stdin) + --json.
+	ws.resetReqs()
+	code, out, errOut = runCLI(t, cfgPath, tmp, "Stdin description.\n", env,
+		"wiki", "space", "create", "--key", "NEW2", "--name", "New Space 2", "--description-file", "-", "--yes", "--json")
+	if code != 0 || errOut != "" {
+		t.Fatalf("create --yes (stdin --json) failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	var createEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &createEnv); err != nil {
+		t.Fatalf("unmarshal create --json: %v\n%s", err, out)
+	}
+	createData := createEnv["data"].(map[string]any)
+	if createData["journal"] != true {
+		t.Errorf("expected data.journal=true, got %+v", createData)
+	}
+	createRes := createData["result"].(map[string]any)
+	hp, ok := createRes["homepage"].(map[string]any)
+	if !ok || hp["id"] != "500" || hp["title"] != "New Space 2 Home" {
+		t.Errorf("expected data.result.homepage.id==500, got %+v", createRes["homepage"])
+	}
+	if createRes["key"] != "NEW2" || createRes["private"] != false {
+		t.Errorf("unexpected create result: %+v", createRes)
+	}
+
+	// --yes --private hits POST /rest/api/space/_private and logs private:true, homepage_id:500 to journal.jsonl.
+	ws.resetReqs()
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env,
+		"wiki", "space", "create", "--key", "PRIV1", "--name", "Private Space", "--private", "--yes")
+	if code != 0 || errOut != "" {
+		t.Fatalf("create --yes --private failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	mut = ws.lastMutation()
+	if mut.Method != http.MethodPost || mut.Path != "/rest/api/space/_private" {
+		t.Fatalf("expected POST /rest/api/space/_private, got %+v", mut)
+	}
+	if !strings.Contains(out, "Created private space PRIV1: Private Space\n") {
+		t.Errorf("expected 'Created private space' in stdout:\n%s", out)
+	}
+	journalPath := filepath.Join(stateDir, "atlctl", "journal.jsonl")
+	rawJournal, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatalf("read journal %s: %v", journalPath, err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawJournal)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 journal lines, got %d:\n%s", len(lines), string(rawJournal))
+	}
+	var lastJ struct {
+		Command string         `json:"command"`
+		Target  string         `json:"target"`
+		Result  string         `json:"result"`
+		Details map[string]any `json:"details"`
+	}
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &lastJ); err != nil {
+		t.Fatalf("unmarshal last journal entry: %v", err)
+	}
+	if lastJ.Command != "wiki space create" || lastJ.Target != "PRIV1" || lastJ.Result != "ok" {
+		t.Errorf("unexpected journal header: %+v", lastJ)
+	}
+	if lastJ.Details["space_key"] != "PRIV1" || lastJ.Details["private"] != true || lastJ.Details["homepage_id"] != "500" {
+		t.Errorf("unexpected private create journal details: %+v", lastJ.Details)
+	}
+}
+
+func TestWikiSpaceUpdateValidationNoOpPreviewApplyAndCrossInstance(t *testing.T) {
+	ws := newWikiSpaceTestServer(t)
+	cfgPath := writeWikiSpaceConfig(t, ws.srv.URL)
+	tmp := t.TempDir()
+
+	descFile := filepath.Join(tmp, "upd.txt")
+	if err := os.WriteFile(descFile, []byte("from file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badUTF8File := filepath.Join(tmp, "bad.txt")
+	if err := os.WriteFile(badUTF8File, []byte{0xff, 0xfe}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Validation errors -> exit 2, 0 HTTP calls.
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		wantCode string
+	}{
+		{"no_updates", []string{"wiki", "space", "update", "DEV", "--json"}, "no_updates"},
+		{"empty_name", []string{"wiki", "space", "update", "DEV", "--name", "", "--json"}, "invalid_name"},
+		{"blank_name", []string{"wiki", "space", "update", "DEV", "--name", "   ", "--json"}, "invalid_name"},
+		{"empty_homepage", []string{"wiki", "space", "update", "DEV", "--homepage", "", "--json"}, "invalid_homepage"},
+		{"blank_homepage", []string{"wiki", "space", "update", "DEV", "--homepage", "   ", "--json"}, "invalid_homepage"},
+		{"conflicting_desc", []string{"wiki", "space", "update", "DEV", "--description", "a", "--description-file", descFile, "--json"}, "conflicting_flags"},
+		{"invalid_utf8", []string{"wiki", "space", "update", "DEV", "--description-file", badUTF8File, "--json"}, "invalid_utf8"},
+		{"output_flag_rejected", []string{"wiki", "space", "update", "DEV", "--name", "X", "-o", filepath.Join(tmp, "u.txt"), "--json"}, "unsupported_output_flag"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws.resetReqs()
+			code, _, errOut := runCLI(t, cfgPath, tmp, "", nil, tc.args...)
+			if code != output.ExitUsage {
+				t.Fatalf("%s exit = %d, want %d (err=%q)", tc.name, code, output.ExitUsage, errOut)
+			}
+			if ws.reqCount() != 0 {
+				t.Fatalf("%s made %d HTTP requests, want 0", tc.name, ws.reqCount())
+			}
+			gotCode, _ := parseCLIErrorCode(t, errOut)
+			if gotCode != tc.wantCode {
+				t.Errorf("%s error code = %q, want %q", tc.name, gotCode, tc.wantCode)
+			}
+		})
+	}
+
+	// read_only: true -> exit 5, 0 HTTP calls.
+	roCfg := writeWikiSpaceConfigOpts(t, ws.srv.URL, true, "tok")
+	for _, extra := range [][]string{{}, {"--yes"}} {
+		ws.resetReqs()
+		args := append([]string{"wiki", "space", "update", "DEV", "--name", "New", "--json"}, extra...)
+		code, _, errOut := runCLI(t, roCfg, tmp, "", nil, args...)
+		if code != output.ExitPermission {
+			t.Fatalf("read_only %v exit = %d, want %d (err=%q)", extra, code, output.ExitPermission, errOut)
+		}
+		if ws.reqCount() != 0 {
+			t.Fatalf("read_only %v made %d HTTP requests, want 0", extra, ws.reqCount())
+		}
+		if gotCode, _ := parseCLIErrorCode(t, errOut); gotCode != "read_only" {
+			t.Errorf("read_only error code = %q, want read_only", gotCode)
+		}
+	}
+
+	// Missing space NOPE -> exit 4.
+	ws.mu.Lock()
+	ws.failMutate = true
+	ws.mu.Unlock()
+	code, _, errOut := runCLI(t, cfgPath, tmp, "", nil, "wiki", "space", "update", "NOPE", "--name", "X")
+	if code != output.ExitNotFound {
+		t.Fatalf("missing space NOPE exit = %d, want %d (err=%q)", code, output.ExitNotFound, errOut)
+	}
+
+	// --homepage in another space (OLD page 200) -> exit 2 (homepage_wrong_space), 0 PUTs.
+	ws.resetReqs()
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil, "wiki", "space", "update", "DEV", "--homepage", "200", "--json")
+	if code != output.ExitUsage {
+		t.Fatalf("wrong space homepage exit = %d, want %d (err=%q)", code, output.ExitUsage, errOut)
+	}
+	if ws.mutationCount() != 0 {
+		t.Fatalf("wrong space homepage made %d mutations, want 0", ws.mutationCount())
+	}
+	if gotCode, _ := parseCLIErrorCode(t, errOut); gotCode != "homepage_wrong_space" {
+		t.Errorf("wrong space homepage error code = %q, want homepage_wrong_space", gotCode)
+	}
+
+	// --homepage pointing to a blogpost (300) -> exit 2 (not_a_page), 0 PUTs.
+	ws.resetReqs()
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil, "wiki", "space", "update", "DEV", "--homepage", "300", "--json")
+	if code != output.ExitUsage {
+		t.Fatalf("blogpost homepage exit = %d, want %d (err=%q)", code, output.ExitUsage, errOut)
+	}
+	if ws.mutationCount() != 0 {
+		t.Fatalf("blogpost homepage made %d mutations, want 0", ws.mutationCount())
+	}
+	if gotCode, _ := parseCLIErrorCode(t, errOut); gotCode != "not_a_page" {
+		t.Errorf("blogpost homepage error code = %q, want not_a_page", gotCode)
+	}
+
+	// Cross-instance URL mismatch and asymmetric URL with ambiguous profile.
+	ws2 := newWikiSpaceTestServer(t)
+	twoCfgPath := filepath.Join(tmp, "two.yaml")
+	twoCfg := config.Empty(twoCfgPath)
+	twoCfg.Profiles["personal"] = config.Profile{Confluence: ws.srv.URL}
+	twoCfg.Profiles["work"] = config.Profile{Confluence: ws2.srv.URL}
+	twoCfg.ProfileOrder = []string{"personal", "work"}
+	twoCfg.Instances[ws.srv.URL] = config.Instance{Token: config.NewSecret("tok1")}
+	twoCfg.Instances[ws2.srv.URL] = config.Instance{Token: config.NewSecret("tok2")}
+	twoCfg.InstanceOrder = []string{ws.srv.URL, ws2.srv.URL}
+	if err := twoCfg.Save(); err != nil {
+		t.Fatalf("save two cfg: %v", err)
+	}
+
+	ws.resetReqs()
+	ws2.resetReqs()
+	code, _, errOut = runCLI(t, twoCfgPath, tmp, "", nil,
+		"wiki", "space", "update", ws.srv.URL+"/display/DEV",
+		"--homepage", ws2.srv.URL+"/pages/viewpage.action?pageId=200", "--json")
+	if code != output.ExitConfig {
+		t.Fatalf("cross-instance homepage exit = %d, want %d (err=%q)", code, output.ExitConfig, errOut)
+	}
+	if ws.reqCount() != 0 || ws2.reqCount() != 0 {
+		t.Fatalf("cross-instance made HTTP calls: ws=%d ws2=%d", ws.reqCount(), ws2.reqCount())
+	}
+	gotCode, gotMsg := parseCLIErrorCode(t, errOut)
+	if gotCode != "cross_instance_homepage" {
+		t.Errorf("cross-instance error code = %q, want cross_instance_homepage", gotCode)
+	}
+	if strings.Contains(strings.ToLower(gotMsg), "moves") {
+		t.Errorf("cross-instance message must not mention 'moves': %q", gotMsg)
+	}
+
+	// Asymmetric URL with ambiguous profile (two profiles, no default): exit 3, profile_unresolved.
+	ws.resetReqs()
+	ws2.resetReqs()
+	code, _, errOut = runCLI(t, twoCfgPath, tmp, "", nil,
+		"wiki", "space", "update", "DEV",
+		"--homepage", ws2.srv.URL+"/pages/viewpage.action?pageId=200", "--json")
+	if code != output.ExitConfig {
+		t.Fatalf("asymmetric ambiguous exit = %d, want %d (err=%q)", code, output.ExitConfig, errOut)
+	}
+	if ws.reqCount() != 0 || ws2.reqCount() != 0 {
+		t.Fatalf("asymmetric ambiguous made HTTP calls: ws=%d ws2=%d", ws.reqCount(), ws2.reqCount())
+	}
+	if gotCode, _ = parseCLIErrorCode(t, errOut); gotCode != "profile_unresolved" {
+		t.Errorf("asymmetric ambiguous error code = %q, want profile_unresolved", gotCode)
+	}
+
+	// Review Focus #4 (no-op with CRLF vs LF): exit 0, "No changes.", changed:false, journal:false, 0 PUTs, no journal file.
+	ws.mu.Lock()
+	ws.spaces["DEV"].Description = "Line 1\r\nLine 2"
+	ws.mu.Unlock()
+	noopState := filepath.Join(tmp, "noop-state")
+	noopEnv := map[string]string{
+		"XDG_CACHE_HOME": filepath.Join(tmp, "noop-cache"),
+		"XDG_STATE_HOME": noopState,
+	}
+	ws.resetReqs()
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", noopEnv,
+		"wiki", "space", "update", "DEV", "--description", "Line 1\nLine 2", "--yes")
+	if code != 0 || errOut != "" || !strings.Contains(out, "No changes.") {
+		t.Fatalf("CRLF/LF no-op text failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if ws.mutationCount() != 0 {
+		t.Fatalf("CRLF/LF no-op made %d mutations, want 0", ws.mutationCount())
+	}
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", noopEnv,
+		"wiki", "space", "update", "DEV", "--description", "Line 1\nLine 2", "--yes", "--json")
+	if code != 0 || errOut != "" {
+		t.Fatalf("CRLF/LF no-op --json failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if ws.mutationCount() != 0 {
+		t.Fatalf("CRLF/LF no-op --json made %d mutations, want 0", ws.mutationCount())
+	}
+	var noopEnvJSON map[string]any
+	if err := json.Unmarshal([]byte(out), &noopEnvJSON); err != nil {
+		t.Fatalf("unmarshal no-op json: %v\n%s", err, out)
+	}
+	noopData := noopEnvJSON["data"].(map[string]any)
+	noopRes := noopData["result"].(map[string]any)
+	if noopRes["changed"] != false || noopData["journal"] != false {
+		t.Errorf("expected changed=false journal=false, got %+v", noopData)
+	}
+	if _, err := os.Stat(filepath.Join(noopState, "atlctl", "journal.jsonl")); !os.IsNotExist(err) {
+		t.Errorf("no-op must not create journal.jsonl, stat err=%v", err)
+	}
+
+	// Review Focus #4 (trailing-newline-only edit): preview exits 10 with "(description whitespace/newline change)", --yes sends PUT and exits 0.
+	ws.mu.Lock()
+	ws.spaces["DEV"].Description = "Line 1"
+	ws.mu.Unlock()
+	ws.resetReqs()
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"wiki", "space", "update", "DEV", "--description", "Line 1\n")
+	if code != output.ExitPreview || errOut != "" {
+		t.Fatalf("trailing-newline preview exit=%d err=%q out=%q", code, errOut, out)
+	}
+	if ws.mutationCount() != 0 {
+		t.Fatalf("trailing-newline preview made %d mutations, want 0", ws.mutationCount())
+	}
+	if !strings.Contains(out, "(description whitespace/newline change)") {
+		t.Errorf("expected trailing-newline fallback message in preview:\n%s", out)
+	}
+	ws.mu.Lock()
+	ws.failMutate = false
+	ws.mu.Unlock()
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"wiki", "space", "update", "DEV", "--description", "Line 1\n", "--yes")
+	if code != 0 || errOut != "" {
+		t.Fatalf("trailing-newline --yes failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if ws.mutationCount() != 1 || ws.lastMutation().Method != http.MethodPut {
+		t.Fatalf("expected 1 PUT for trailing-newline edit, got %d (%+v)", ws.mutationCount(), ws.lastMutation())
+	}
+	if !strings.Contains(ws.lastMutation().Body, `"value":"Line 1\n"`) {
+		t.Errorf("expected trailing newline in PUT body, got %s", ws.lastMutation().Body)
+	}
+
+	// Preview without --yes (name + description + homepage changes, text & --json): exit 10, 0 PUTs.
+	ws.mu.Lock()
+	ws.spaces["DEV"].Name = "Development"
+	ws.spaces["DEV"].Description = "Old line\n"
+	ws.spaces["DEV"].HomepageID = "100"
+	ws.spaces["DEV"].HomepageTitle = "Home"
+	ws.failMutate = true
+	ws.mu.Unlock()
+
+	ws.resetReqs()
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"wiki", "space", "update", "DEV", "--name", "Engineering", "--description", "New line\n", "--homepage", "101")
+	if code != output.ExitPreview || errOut != "" {
+		t.Fatalf("update preview text exit=%d err=%q out=%q", code, errOut, out)
+	}
+	if ws.mutationCount() != 0 {
+		t.Fatalf("update preview text made %d mutations, want 0", ws.mutationCount())
+	}
+	for _, want := range []string{
+		"PREVIEW",
+		"Name: Development -> Engineering\n",
+		"Homepage: 100 (Home) -> 101 (Overview)\n",
+		"--- current (description)\n",
+		"+++ new (description)\n",
+		"-Old line\n",
+		"+New line\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("update preview text missing %q:\n%s", want, out)
+		}
+	}
+
+	ws.resetReqs()
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"wiki", "space", "update", "DEV", "--name", "Engineering", "--description", "New line\n", "--homepage", "101", "--json")
+	if code != output.ExitPreview || errOut != "" {
+		t.Fatalf("update preview --json exit=%d err=%q out=%q", code, errOut, out)
+	}
+	if ws.mutationCount() != 0 {
+		t.Fatalf("update preview --json made %d mutations, want 0", ws.mutationCount())
+	}
+	if !strings.Contains(out, `"warnings":[]`) {
+		t.Errorf("expected empty warnings array [] in update preview JSON:\n%s", out)
+	}
+	var updPrevEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &updPrevEnv); err != nil {
+		t.Fatalf("unmarshal update preview json: %v\n%s", err, out)
+	}
+	updPrevData := updPrevEnv["data"].(map[string]any)
+	if updPrevData["preview"] != true {
+		t.Errorf("expected data.preview=true, got %+v", updPrevData)
+	}
+	updChanges := updPrevData["changes"].(map[string]any)
+	if updChanges["name"] != "Engineering" || updChanges["homepage_id"] != "101" || updChanges["added_lines"] != float64(1) || updChanges["removed_lines"] != float64(1) {
+		t.Errorf("unexpected update preview changes: %+v", updChanges)
+	}
+	if diffStr, ok := updChanges["description_diff"].(string); !ok || !strings.Contains(diffStr, "+New line") {
+		t.Errorf("unexpected description_diff: %+v", updChanges["description_diff"])
+	}
+
+	// Allow mutations for remaining --yes tests.
+	ws.mu.Lock()
+	ws.failMutate = false
+	ws.mu.Unlock()
+
+	stateDir := filepath.Join(tmp, "upd-state")
+	env := map[string]string{
+		"XDG_CACHE_HOME": filepath.Join(tmp, "upd-cache"),
+		"XDG_STATE_HOME": stateDir,
+	}
+
+	// --yes name-only update: preserves existing description.plain.value and omits "homepage" from JSON payload.
+	ws.resetReqs()
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env,
+		"wiki", "space", "update", "DEV", "--name", "Engineering", "--yes")
+	if code != 0 || errOut != "" {
+		t.Fatalf("name-only update failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	mut := ws.lastMutation()
+	if mut.Method != http.MethodPut || mut.Path != "/rest/api/space/DEV" {
+		t.Fatalf("unexpected name-only PUT: %+v", mut)
+	}
+	var nameOnlyPayload map[string]any
+	if err := json.Unmarshal([]byte(mut.Body), &nameOnlyPayload); err != nil {
+		t.Fatalf("unmarshal name-only PUT body: %v", err)
+	}
+	if _, hasHP := nameOnlyPayload["homepage"]; hasHP {
+		t.Errorf("name-only update must NOT send homepage field, got: %s", mut.Body)
+	}
+	descObj := nameOnlyPayload["description"].(map[string]any)["plain"].(map[string]any)
+	if descObj["value"] != "Old line\n" || descObj["representation"] != "plain" {
+		t.Errorf("name-only update did not preserve description.plain.value: %+v", descObj)
+	}
+
+	// --yes clearing description (--description ""): sends description.plain.value == "" (not null).
+	ws.resetReqs()
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env,
+		"wiki", "space", "update", "DEV", "--description", "", "--yes")
+	if code != 0 || errOut != "" {
+		t.Fatalf("clear description failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	mut = ws.lastMutation()
+	if strings.Contains(mut.Body, `"description":null`) {
+		t.Errorf("clear description must never send description:null: %s", mut.Body)
+	}
+	var clearPayload map[string]any
+	if err := json.Unmarshal([]byte(mut.Body), &clearPayload); err != nil {
+		t.Fatalf("unmarshal clear PUT body: %v", err)
+	}
+	clearPlain := clearPayload["description"].(map[string]any)["plain"].(map[string]any)
+	if v, ok := clearPlain["value"].(string); !ok || v != "" {
+		t.Errorf("expected empty string description.plain.value, got %#v (%s)", clearPlain["value"], mut.Body)
+	}
+
+	// Review Focus #5: SPACE:Title and /x/<tiny> homepage target + case-insensitive space key + unexpanded PUT response.
+	ws.mu.Lock()
+	ws.omitPutHomepage = true
+	ws.spaces["DEV"].HomepageID = "100"
+	ws.spaces["DEV"].HomepageTitle = "Home"
+	ws.mu.Unlock()
+
+	ws.resetReqs()
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env,
+		"wiki", "space", "update", "dev", "--homepage", "DEV:Overview", "--yes")
+	if code != 0 || errOut != "" {
+		t.Fatalf("SPACE:Title update failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	mut = ws.lastMutation()
+	if mut.Method != http.MethodPut || mut.Path != "/rest/api/space/DEV" {
+		t.Fatalf("expected PUT /rest/api/space/DEV, got %+v", mut)
+	}
+	if !strings.Contains(mut.Body, `"homepage":{"id":"101"}`) {
+		t.Errorf("expected homepage id 101 in PUT body, got %s", mut.Body)
+	}
+	if !strings.Contains(out, "Homepage: 101 (Overview)\n") {
+		t.Errorf("expected 'Homepage: 101 (Overview)' even when PUT response omits homepage:\n%s", out)
+	}
+
+	// Reset homepage back to 100 and test /x/<tiny> with _expandable.homepage (ID without title) in PUT response.
+	ws.mu.Lock()
+	ws.omitPutHomepage = false
+	ws.putExpandableHomepage = true
+	ws.spaces["DEV"].HomepageID = "100"
+	ws.spaces["DEV"].HomepageTitle = "Home"
+	ws.mu.Unlock()
+
+	ws.resetReqs()
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env,
+		"wiki", "space", "update", "dev", "--homepage", ws.srv.URL+"/x/AbCd12", "--yes", "--json")
+	ws.mu.Lock()
+	ws.putExpandableHomepage = false
+	ws.mu.Unlock()
+	if code != 0 || errOut != "" {
+		t.Fatalf("/x/AbCd12 update failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	mut = ws.lastMutation()
+	if !strings.Contains(mut.Body, `"homepage":{"id":"101"}`) {
+		t.Errorf("expected homepage id 101 in /x/ PUT body, got %s", mut.Body)
+	}
+	var tinyEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &tinyEnv); err != nil {
+		t.Fatalf("unmarshal /x/ update json: %v\n%s", err, out)
+	}
+	tinyRes := tinyEnv["data"].(map[string]any)["result"].(map[string]any)
+	tinyHP, ok := tinyRes["homepage"].(map[string]any)
+	if !ok || tinyHP["id"] != "101" || tinyHP["title"] != "Overview" {
+		t.Errorf("expected enriched homepage {id:101, title:Overview}, got %+v", tinyRes["homepage"])
+	}
+
+	// Personal space ~jdoe update hits PUT /rest/api/space/~jdoe and exits 0.
+	ws.resetReqs()
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env,
+		"wiki", "space", "update", "~jdoe", "--name", "Jane D.", "--yes")
+	if code != 0 || errOut != "" {
+		t.Fatalf("personal space ~jdoe update failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	mut = ws.lastMutation()
+	if mut.Method != http.MethodPut || mut.Path != "/rest/api/space/~jdoe" {
+		t.Fatalf("expected PUT /rest/api/space/~jdoe, got %+v", mut)
+	}
+	if !strings.Contains(out, "Updated space ~jdoe: Jane D.\n") {
+		t.Errorf("unexpected ~jdoe update output:\n%s", out)
+	}
+
+	// Verify journal.jsonl entries recorded for update calls (space_key and fields, no descriptions).
+	updJournalPath := filepath.Join(stateDir, "atlctl", "journal.jsonl")
+	rawUpdJournal, err := os.ReadFile(updJournalPath)
+	if err != nil {
+		t.Fatalf("read update journal %s: %v", updJournalPath, err)
+	}
+	updLines := strings.Split(strings.TrimSpace(string(rawUpdJournal)), "\n")
+	if len(updLines) != 5 {
+		t.Fatalf("expected 5 update journal entries, got %d:\n%s", len(updLines), string(rawUpdJournal))
+	}
+	var firstUpdJ struct {
+		Command string `json:"command"`
+		Target  string `json:"target"`
+		Result  string `json:"result"`
+		Details struct {
+			SpaceKey string   `json:"space_key"`
+			Fields   []string `json:"fields"`
+		} `json:"details"`
+	}
+	if err := json.Unmarshal([]byte(updLines[0]), &firstUpdJ); err != nil {
+		t.Fatalf("unmarshal first update journal entry: %v", err)
+	}
+	if firstUpdJ.Command != "wiki space update" || firstUpdJ.Target != "DEV" || firstUpdJ.Result != "ok" ||
+		firstUpdJ.Details.SpaceKey != "DEV" || len(firstUpdJ.Details.Fields) != 1 || firstUpdJ.Details.Fields[0] != "name" {
+		t.Errorf("unexpected first update journal entry: %+v", firstUpdJ)
+	}
+}
+
+func TestWikiSpaceWriteCanaryNoTokenOrDescriptionLeaks(t *testing.T) {
+	canary := "atlctl-canary-space-pat-839201"
+	descSecret := "PRIVATE_SPACE_DESC_MARKER_6741"
+
+	ws := newWikiSpaceTestServer(t)
+	cfgPath := writeWikiSpaceConfigOpts(t, ws.srv.URL, false, canary)
+	tmp := t.TempDir()
+	stateDir := filepath.Join(tmp, "state")
+	env := map[string]string{
+		"XDG_CACHE_HOME": filepath.Join(tmp, "cache"),
+		"XDG_STATE_HOME": stateDir,
+	}
+
+	okInvocations := [][]string{
+		{"wiki", "space", "create", "--key", "CAN1", "--name", "Canary 1", "--description", descSecret, "--yes", "--debug", "--json"},
+		{"wiki", "space", "create", "--key", "CAN2", "--name", "Canary 2", "--description", descSecret, "--private", "--yes", "--debug"},
+		{"wiki", "space", "update", "DEV", "--description", descSecret, "--yes", "--debug", "--json"},
+		{"wiki", "space", "update", "DEV", "--name", "DEV Canary", "--description", descSecret + "-2", "--yes", "--debug"},
+	}
+	for _, args := range okInvocations {
+		code, out, errOut := runCLI(t, cfgPath, tmp, "", env, args...)
+		if code != 0 {
+			t.Fatalf("space canary %v failed (code %d):\nstdout: %s\nstderr: %s", args, code, out, errOut)
+		}
+		for _, secret := range []string{canary, descSecret} {
+			if strings.Contains(out, secret) || strings.Contains(errOut, secret) {
+				t.Fatalf("SPACE SECRET %q LEAKED on %v!\nstdout: %s\nstderr: %s", secret, args, out, errOut)
+			}
+		}
+	}
+
+	journalPath := filepath.Join(stateDir, "atlctl", "journal.jsonl")
+	rawJournal, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatalf("read journal %s: %v", journalPath, err)
+	}
+	jText := string(rawJournal)
+	if !strings.Contains(jText, `"wiki space create"`) || !strings.Contains(jText, `"wiki space update"`) {
+		t.Fatalf("journal missing expected space commands:\n%s", jText)
+	}
+	for _, secret := range []string{canary, descSecret} {
+		if strings.Contains(jText, secret) {
+			t.Fatalf("SPACE SECRET %q LEAKED INTO journal.jsonl!\n%s", secret, jText)
+		}
+	}
+
+	// Failed --yes space writes (HTTP 400 and HTTP 500 echoing Authorization header)
+	// must never leak PAT or description secrets and must journal "result":"error".
+	for _, status := range []int{http.StatusBadRequest, http.StatusInternalServerError} {
+		fws := newWikiSpaceTestServer(t)
+		fws.failWriteStatus = status
+		fCfg := writeWikiSpaceConfigOpts(t, fws.srv.URL, false, canary)
+		fTmp := t.TempDir()
+		fState := filepath.Join(fTmp, "state")
+		fEnv := map[string]string{
+			"XDG_CACHE_HOME": filepath.Join(fTmp, "cache"),
+			"XDG_STATE_HOME": fState,
+		}
+
+		failedInvocations := [][]string{
+			{"wiki", "space", "create", "--key", "FAIL1", "--name", "Fail 1", "--description", descSecret, "--yes", "--debug", "--json"},
+			{"wiki", "space", "create", "--key", "FAIL2", "--name", "Fail 2", "--description", descSecret, "--yes", "--debug"},
+			{"wiki", "space", "update", "DEV", "--description", descSecret, "--yes", "--debug", "--json"},
+			{"wiki", "space", "update", "DEV", "--description", descSecret, "--yes", "--debug"},
+		}
+		for _, args := range failedInvocations {
+			fCode, fOut, fErr := runCLI(t, fCfg, fTmp, "", fEnv, args...)
+			if fCode == 0 {
+				t.Fatalf("space status %d %v unexpectedly succeeded:\nstdout: %s\nstderr: %s", status, args, fOut, fErr)
+			}
+			for _, secret := range []string{canary, descSecret} {
+				if strings.Contains(fOut, secret) || strings.Contains(fErr, secret) {
+					t.Fatalf("SPACE SECRET %q LEAKED on failed status %d %v!\nstdout: %s\nstderr: %s", secret, status, args, fOut, fErr)
+				}
+			}
+		}
+
+		fJournalPath := filepath.Join(fState, "atlctl", "journal.jsonl")
+		fRawJournal, err := os.ReadFile(fJournalPath)
+		if err != nil {
+			t.Fatalf("space status %d read journal %s: %v", status, fJournalPath, err)
+		}
+		fJText := string(fRawJournal)
+		for _, secret := range []string{canary, descSecret} {
+			if strings.Contains(fJText, secret) {
+				t.Fatalf("SPACE SECRET %q LEAKED INTO failed status %d journal.jsonl!\n%s", secret, status, fJText)
+			}
+		}
+		if gotErrEntries := strings.Count(fJText, `"result":"error"`); gotErrEntries != len(failedInvocations) {
+			t.Fatalf("space status %d: expected %d error journal entries, got %d:\n%s", status, len(failedInvocations), gotErrEntries, fJText)
+		}
 	}
 }
