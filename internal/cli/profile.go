@@ -173,6 +173,9 @@ func newProfileResolveCmd(a *app) *cobra.Command {
 					} else if ct, err := profile.ParseConfluenceTarget(target); err == nil {
 						req.Product = profile.ProductConfluence
 						req.TargetURL = ct.RawURL
+					} else if st, err := profile.ParseConfluenceSpaceTarget(target); err == nil && st.RawURL != "" {
+						req.Product = profile.ProductConfluence
+						req.TargetURL = st.RawURL
 					} else {
 						return output.NewError(output.ExitUsage, "invalid_target",
 							fmt.Sprintf("cannot determine product for target %q", target),
@@ -195,11 +198,13 @@ func newProfileResolveCmd(a *app) *cobra.Command {
 			case "confluence", "wiki":
 				req.Product = profile.ProductConfluence
 				if target != "" {
-					ct, err := profile.ParseConfluenceTarget(target)
-					if err != nil {
+					if ct, err := profile.ParseConfluenceTarget(target); err == nil {
+						req.TargetURL = ct.RawURL
+					} else if st, serr := profile.ParseConfluenceSpaceTarget(target); serr == nil {
+						req.TargetURL = st.RawURL
+					} else {
 						return err
 					}
-					req.TargetURL = ct.RawURL
 				}
 			default:
 				return output.NewError(output.ExitUsage, "invalid_product", fmt.Sprintf("unknown product %q (use jira or confluence)", prod), "")

@@ -828,3 +828,46 @@ func TestAuthLogoutAndProfileUnuseWithYAMLMergeKeys(t *testing.T) {
 		t.Fatalf("a paths altered: %v", cfg2.Profiles["a"].Paths)
 	}
 }
+
+func TestProfileResolveConfluenceSpaceTargets(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.yaml")
+	cfg := config.Empty(cfgPath)
+	cfg.Profiles["personal"] = config.Profile{Confluence: "https://wiki-a.example.com"}
+	cfg.Profiles["work"] = config.Profile{Confluence: "https://wiki-b.example.com"}
+	cfg.ProfileOrder = []string{"personal", "work"}
+	cfg.Instances["https://wiki-a.example.com"] = config.Instance{}
+	cfg.Instances["https://wiki-b.example.com"] = config.Instance{}
+	cfg.InstanceOrder = []string{"https://wiki-a.example.com", "https://wiki-b.example.com"}
+	if err := cfg.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	// Space URL without --product infers Confluence and resolves by URL rule.
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", nil, "profile", "resolve", "https://wiki-b.example.com/display/DEV")
+	if code != 0 || !strings.Contains(out, "Profile:  work") || !strings.Contains(out, "Product:  confluence") || !strings.Contains(out, "Rule:     url") {
+		t.Fatalf("resolve space URL failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Space overview URL with --product confluence resolves by URL rule.
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil, "profile", "resolve", "https://wiki-a.example.com/spaces/~jdoe/overview", "--product", "confluence")
+	if code != 0 || !strings.Contains(out, "Profile:  personal") || !strings.Contains(out, "Product:  confluence") || !strings.Contains(out, "Rule:     url") {
+		t.Fatalf("resolve space overview URL failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Bare space key with --product confluence and explicit --profile resolves cleanly.
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil, "profile", "resolve", "DEV", "--product", "confluence", "--profile", "work")
+	if code != 0 || !strings.Contains(out, "Profile:  work") || !strings.Contains(out, "Product:  confluence") {
+		t.Fatalf("resolve bare space key failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Bare space key without --product still fails with exit 2 (invalid_target).
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil, "profile", "resolve", "DEV")
+	if code != output.ExitUsage {
+		t.Fatalf("resolve bare DEV without --product: exit=%d, want %d (out=%q err=%q)", code, output.ExitUsage, out, errOut)
+	}
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil, "profile", "resolve", "DEV", "--json")
+	if code != output.ExitUsage || !strings.Contains(errOut, `"code":"invalid_target"`) {
+		t.Fatalf("resolve bare DEV --json without --product: exit=%d out=%q err=%q", code, out, errOut)
+	}
+}
