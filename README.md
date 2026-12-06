@@ -149,6 +149,8 @@ Read:
 - `atlctl wiki comment list TARGET [--limit N]`
 - `atlctl wiki attachment list TARGET`
 - `atlctl wiki attachment download TARGET [ID|NAME...] [--dir DIR] [--only FILTERS] [--force]`
+- `atlctl wiki space list [--type global|personal] [--status current|archived] [--limit N | --all] [-o FILE]`
+- `atlctl wiki space get TARGET [-o FILE]`
 
 Write (preview with exit code `10` unless `--yes` is passed):
 - `atlctl wiki page create (--space S | --parent TARGET) --title T (--body-file F | --body T) [--format md|storage] [--allow-duplicate-title]`
@@ -162,6 +164,8 @@ Write (preview with exit code `10` unless `--yes` is passed):
 - `atlctl wiki label remove TARGET LABEL`
 - `atlctl wiki attachment upload TARGET FILE... [--comment T] [--replace] [--name NAME]`
 - `atlctl wiki attachment delete TARGET ATTACHMENT_ID`
+- `atlctl wiki space create --key K --name N [--description T | --description-file F] [--private]`
+- `atlctl wiki space update TARGET [--name N] [--description T | --description-file F] [--homepage TARGET]`
 
 Global flags: `--profile`, `--config`, `--json`, `-o/--output`, `-y/--yes`, `--debug`, `--timeout`.
 

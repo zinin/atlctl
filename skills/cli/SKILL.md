@@ -1,6 +1,6 @@
 ---
 name: cli
-description: Use whenever reading, searching, commenting on, creating, updating, moving, restoring, deleting, transitioning, linking, downloading or uploading attachments, or working with Jira or Confluence Data Center issues, pages, comments, labels, fields, transitions, or wiki content through the atlctl CLI.
+description: Use whenever reading, searching, commenting on, creating, updating, moving, restoring, deleting, transitioning, linking, downloading or uploading attachments, or working with Jira or Confluence Data Center issues, pages, spaces, comments, labels, fields, transitions, or wiki content through the atlctl CLI.
 ---
 
 # atlctl — Jira & Confluence Data Center CLI
@@ -42,12 +42,13 @@ If `atlctl` is missing or older than `0.1.0`, switch to the `setup` skill (`/atl
 ### Read
 - Jira: `atlctl jira issue get PROJ-123` (`--comments all`, `--fields ...`, `-o file.txt`) / `jira search 'JQL'` / `jira comment get PROJ-123 ID --rendered`
 - Jira metadata: `jira issue transitions PROJ-123` / `jira project meta PROJ --type Bug` / `jira field search Q` / `jira field options F --issue PROJ-123` / `jira user search Q --project PROJ` / `jira link types` / `jira project components PROJ`
-- Wiki: `atlctl wiki page get 123456` or `'SPACE:Title'` (`--format storage -o page.xml`, `--version N`) / `wiki page versions 123456` / `wiki page children 123456 --all` / `wiki search --text 'words' --space S` / `wiki comment list 123456`
+- Wiki: `atlctl wiki page get 123456` or `'SPACE:Title'` (`--format storage -o page.xml`, `--version N`) / `wiki page versions 123456` / `wiki page children 123456 --all` / `wiki space list` / `wiki space get KEY` / `wiki search --text 'words' --space S` / `wiki comment list 123456`
 - Attachments: `atlctl jira|wiki attachment list TARGET` / `attachment download TARGET --only image/,.log`
 
 ### Write (always preview without `--yes` first)
 - Jira: `jira comment add|edit|delete` / `jira issue create|update|transition|delete` / `jira link create FROM TYPE TO` / `jira attachment upload|delete`
 - Wiki pages: `wiki page create (--space S | --parent TARGET) --title T --body-file f.md` / `wiki page update TARGET --base-version N --body-file page.xml` / `wiki page move TARGET --parent TARGET` / `wiki page restore TARGET --version N` / `wiki page delete TARGET`
+- Wiki spaces: `wiki space create --key K --name N [--private]` / `wiki space update TARGET [--name N] [--description T] [--homepage TARGET]`
 - Wiki extras: `wiki comment add|delete` / `wiki label add|remove` / `wiki attachment upload [--replace]|delete`
 
 ## 5. Detailed References
@@ -55,6 +56,6 @@ If `atlctl` is missing or older than `0.1.0`, switch to the `setup` skill (`/atl
 Read the relevant reference file when needed:
 - [references/profiles.md](references/profiles.md) — profile resolution rules, `profile resolve`, aliases, `doctor`
 - [references/jira.md](references/jira.md) — Jira read/write recipes, metadata inspection, and Jira wiki markup traps
-- [references/wiki.md](references/wiki.md) — Confluence targets, storage vs Markdown editing, page lifecycle, CQL, attachments
+- [references/wiki.md](references/wiki.md) — Confluence targets, spaces, storage vs Markdown editing, page lifecycle, CQL, attachments
 - [references/safety.md](references/safety.md) — preview/`--yes`, version/ownership/`read_only` guards, untrusted data, host permissions
 - [references/output.md](references/output.md) — headers, timestamps, `-o FILE`, `--json` envelope schema

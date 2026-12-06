@@ -2,6 +2,7 @@
 
 ## Supported Targets
 
+Page targets:
 - Numeric page ID: `123456`
 - Space and exact title: `SPACE:Page Title` (personal spaces start with `~`, e.g. `~user:My Note`)
 - View URL: `<base>/pages/viewpage.action?pageId=N` or `?spaceKey=S&title=T`
@@ -9,6 +10,10 @@
 - Modern URL: `<base>/spaces/SPACE/pages/N/...`
 - Short link: `<base>/x/<tiny>`
 - Attachment download URL: `<base>/download/attachments/N/<filename>`
+
+Space targets (`wiki space get`, `wiki space update`; space URLs also work with `profile resolve`):
+- Space key: `DEV` (global) or `~user` (personal; quote `'~user'` in shells so `~` is not expanded)
+- Space URLs: `<base>/display/SPACE`, `<base>/spaces/SPACE[/overview]`, `<base>/spaces/viewspace.action?key=SPACE`, `<base>/rest/api/space/SPACE`
 
 ## Reading Pages & Versions
 
@@ -127,3 +132,39 @@ atlctl wiki attachment delete 123456 att12345 --yes   # own attachments only; re
 ```
 
 Files download to `<git-root>/docs/wiki-attachments/<pageId>-<slug>/`. Confluence JPEG recompression (chunked response without `Content-Length`) is handled cleanly with status `rebuilt`. Always tell the user the directory where files were written. Uploading an attachment with an existing filename exits `6` unless `--replace` is passed.
+
+## Spaces (Read & Write)
+
+```bash
+# List spaces (default --limit 50; --all fetches up to 2000; supports --json and -o FILE)
+atlctl wiki space list
+atlctl wiki space list --type personal
+atlctl wiki space list --status archived --json
+atlctl wiki space list --all -o spaces.txt
+
+# Get a space card by key, personal ~user key, or space URL (supports --json and -o FILE)
+atlctl wiki space get DEV
+atlctl wiki space get '~user'
+atlctl wiki space get https://wiki.example.com/display/DEV
+atlctl wiki space get DEV --json -o space.json
+
+# Create a public or --private space (preview without --yes -> exit 10; existing key -> exit 6)
+atlctl wiki space create --key DEV --name "Development" --description "Team docs"
+atlctl wiki space create --key DEV --name "Development" --description "Team docs" --yes
+atlctl wiki space create --key PRIV --name "Private Docs" --private --yes
+
+# Pass the created homepage.id (printed as Homepage: <id> (<title>) or JSON data.result.homepage.id)
+# to create a child page under the new space's home page:
+atlctl wiki page create --parent 123456 --title "Onboarding" --body-file onboarding.md --yes
+
+# Update space name, plain-text description, and/or homepage (preview without --yes -> exit 10)
+atlctl wiki space update DEV --name "Engineering"
+atlctl wiki space update DEV --description-file desc.txt --homepage 123456 --yes
+atlctl wiki space update DEV --homepage 'DEV:Overview' --yes
+atlctl wiki space update '~user' --description "" --yes
+```
+
+- Space keys for `wiki space create` must be 1..255 ASCII letters or digits (`A-Z`, `a-z`, `0-9`, case preserved); existing keys fail with exit code `6`.
+- `wiki space list` emits `note: showing first N spaces; more exist` on stderr (and `"truncated": true` in JSON) if pagination stops at `--limit` or the `--all` cap (`2000`).
+- `wiki space update` preserves the existing description when `--description`/`--description-file` is omitted (pass `--description ""` to clear it; `--description-file -` reads stdin). `--homepage` accepts a page ID, `SPACE:Title`, or page URL in the same space and Confluence instance.
+- If the requested name, description, and homepage already match the server, `wiki space update` prints `No changes.` and exits `0` without sending a PUT.
