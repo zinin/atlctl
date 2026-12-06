@@ -656,8 +656,12 @@ func TestWikiSpaceListTextJSONFiltersPaginationAndOutputFile(t *testing.T) {
 		t.Errorf("unexpected text file content:\n%s", string(rawTxt))
 	}
 	if runtime.GOOS != "windows" {
-		if fi, err := os.Stat(txtFile); err != nil || fi.Mode().Perm() != 0o600 {
-			t.Errorf("text -o file mode = %v err=%v, want 0600", fi.Mode().Perm(), err)
+		fi, err := os.Stat(txtFile)
+		if err != nil {
+			t.Fatalf("stat %s: %v", txtFile, err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Errorf("text -o file mode = %v, want 0600", fi.Mode().Perm())
 		}
 	}
 
@@ -680,8 +684,12 @@ func TestWikiSpaceListTextJSONFiltersPaginationAndOutputFile(t *testing.T) {
 		t.Fatalf("read %s: %v", jsonFile, err)
 	}
 	if runtime.GOOS != "windows" {
-		if fi, err := os.Stat(jsonFile); err != nil || fi.Mode().Perm() != 0o600 {
-			t.Errorf("json -o file mode = %v err=%v, want 0600", fi.Mode().Perm(), err)
+		fi, err := os.Stat(jsonFile)
+		if err != nil {
+			t.Fatalf("stat %s: %v", jsonFile, err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Errorf("json -o file mode = %v, want 0600", fi.Mode().Perm())
 		}
 	}
 	var savedEnv map[string]any
@@ -877,8 +885,12 @@ func TestWikiSpaceGetGlobalPersonalURLAndOutputFile(t *testing.T) {
 		t.Errorf("written text file mismatch:\n--- got ---\n%s\n--- want ---\n%s", string(rawTxt), wantDEV)
 	}
 	if runtime.GOOS != "windows" {
-		if fi, err := os.Stat(txtFile); err != nil || fi.Mode().Perm() != 0o600 {
-			t.Errorf("get -o text mode = %v err=%v, want 0600", fi.Mode().Perm(), err)
+		fi, err := os.Stat(txtFile)
+		if err != nil {
+			t.Fatalf("stat %s: %v", txtFile, err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Errorf("get -o text mode = %v, want 0600", fi.Mode().Perm())
 		}
 	}
 
@@ -900,8 +912,12 @@ func TestWikiSpaceGetGlobalPersonalURLAndOutputFile(t *testing.T) {
 		t.Fatalf("read %s: %v", jsonFile, err)
 	}
 	if runtime.GOOS != "windows" {
-		if fi, err := os.Stat(jsonFile); err != nil || fi.Mode().Perm() != 0o600 {
-			t.Errorf("get -o json mode = %v err=%v, want 0600", fi.Mode().Perm(), err)
+		fi, err := os.Stat(jsonFile)
+		if err != nil {
+			t.Fatalf("stat %s: %v", jsonFile, err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Errorf("get -o json mode = %v, want 0600", fi.Mode().Perm())
 		}
 	}
 	var savedSpaceEnv map[string]any
@@ -1168,6 +1184,22 @@ func TestWikiSpaceCreateValidationGuardsPreviewAndApply(t *testing.T) {
 	if code != 0 || errOut != "" {
 		t.Fatalf("create --yes (stdin --json) failed: code=%d out=%q err=%q", code, out, errOut)
 	}
+	mut = ws.lastMutation()
+	if mut.Method != http.MethodPost || mut.Path != "/rest/api/space" {
+		t.Fatalf("unexpected stdin mutation: %+v", mut)
+	}
+	var stdinPayload map[string]any
+	if err := json.Unmarshal([]byte(mut.Body), &stdinPayload); err != nil {
+		t.Fatalf("unmarshal stdin POST body: %v", err)
+	}
+	stdinDesc, ok := stdinPayload["description"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing description in stdin POST body: %s", mut.Body)
+	}
+	stdinPlain, ok := stdinDesc["plain"].(map[string]any)
+	if !ok || stdinPlain["value"] != "Stdin description.\n" || stdinPlain["representation"] != "plain" {
+		t.Errorf("expected stdin description.plain.value=%q, got %+v (body=%s)", "Stdin description.\n", stdinPlain, mut.Body)
+	}
 	var createEnv map[string]any
 	if err := json.Unmarshal([]byte(out), &createEnv); err != nil {
 		t.Fatalf("unmarshal create --json: %v\n%s", err, out)
@@ -1248,8 +1280,10 @@ func TestWikiSpaceUpdateValidationNoOpPreviewApplyAndCrossInstance(t *testing.T)
 		{"no_updates", []string{"wiki", "space", "update", "DEV", "--json"}, "no_updates"},
 		{"empty_name", []string{"wiki", "space", "update", "DEV", "--name", "", "--json"}, "invalid_name"},
 		{"blank_name", []string{"wiki", "space", "update", "DEV", "--name", "   ", "--json"}, "invalid_name"},
+		{"empty_name_before_missing_desc_file", []string{"wiki", "space", "update", "DEV", "--name", "", "--description-file", filepath.Join(tmp, "nonexistent.txt"), "--json"}, "invalid_name"},
 		{"empty_homepage", []string{"wiki", "space", "update", "DEV", "--homepage", "", "--json"}, "invalid_homepage"},
 		{"blank_homepage", []string{"wiki", "space", "update", "DEV", "--homepage", "   ", "--json"}, "invalid_homepage"},
+		{"empty_homepage_before_missing_desc_file", []string{"wiki", "space", "update", "DEV", "--homepage", "", "--description-file", filepath.Join(tmp, "nonexistent.txt"), "--json"}, "invalid_homepage"},
 		{"conflicting_desc", []string{"wiki", "space", "update", "DEV", "--description", "a", "--description-file", descFile, "--json"}, "conflicting_flags"},
 		{"invalid_utf8", []string{"wiki", "space", "update", "DEV", "--description-file", badUTF8File, "--json"}, "invalid_utf8"},
 		{"output_flag_rejected", []string{"wiki", "space", "update", "DEV", "--name", "X", "-o", filepath.Join(tmp, "u.txt"), "--json"}, "unsupported_output_flag"},

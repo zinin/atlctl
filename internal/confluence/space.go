@@ -114,6 +114,9 @@ func (c *Client) GetSpace(ctx context.Context, spaceKey string) (*SpaceDetails, 
 	if _, err := c.http.GetJSON(ctx, path, &raw); err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(raw.Key) == "" {
+		return nil, output.NewError(output.ExitError, "invalid_response", "Confluence returned no space key when reading space", "")
+	}
 	return c.parseRawSpaceDetails(&raw), nil
 }
 
@@ -144,7 +147,7 @@ func (c *Client) CreateSpace(ctx context.Context, key, name, description string,
 	}
 	parsed := c.parseRawSpaceDetails(&raw)
 	if parsed.Homepage == nil || parsed.Homepage.ID == "" || parsed.Homepage.Title == "" {
-		if enriched, err := c.GetSpace(ctx, parsed.Key); err == nil && enriched != nil && strings.TrimSpace(enriched.Key) != "" {
+		if enriched, err := c.GetSpace(ctx, parsed.Key); err == nil && enriched != nil {
 			if enriched.Homepage == nil && parsed.Homepage != nil {
 				enriched.Homepage = parsed.Homepage
 			}
@@ -209,7 +212,6 @@ type rawSpace struct {
 	} `json:"_expandable"`
 	Links struct {
 		WebUI string `json:"webui"`
-		Base  string `json:"base"`
 	} `json:"_links"`
 }
 

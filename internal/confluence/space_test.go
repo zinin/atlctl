@@ -475,6 +475,34 @@ func TestGetSpaceGlobalPersonalAndFallback(t *testing.T) {
 		}
 	})
 
+	t.Run("empty_key_in_response_returns_invalid_response", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/rest/api/space/DEV" {
+				t.Errorf("unexpected path %q", r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		defer srv.Close()
+
+		hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+		c := New(hc)
+
+		_, err := c.GetSpace(context.Background(), "DEV")
+		if err == nil {
+			t.Fatalf("expected error on empty key response")
+		}
+		if got := output.ExitCodeOf(err); got != output.ExitError {
+			t.Errorf("exit = %d, want %d", got, output.ExitError)
+		}
+		var ce *output.CLIError
+		if !errors.As(err, &ce) || ce.Code != "invalid_response" {
+			t.Errorf("error code = %v, want invalid_response", err)
+		}
+	})
+
 	t.Run("http_error_status_mapping", func(t *testing.T) {
 		cases := []struct {
 			name     string

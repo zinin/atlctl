@@ -445,16 +445,9 @@ func newWikiSpaceUpdateCmd(a *app) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			hasName := cmd.Flags().Changed("name")
 			hasDescInline := cmd.Flags().Changed("description")
+			hasDesc := hasDescInline || strings.TrimSpace(descFileFlag) != ""
 			hasHomepage := cmd.Flags().Changed("homepage")
 
-			desc, hasDesc, err := readTextInput(descFlag, hasDescInline, descFileFlag, false, "description", a.rt.In)
-			if err != nil {
-				return err
-			}
-			if hasDesc && !utf8.ValidString(desc) {
-				return output.NewError(output.ExitUsage, "invalid_utf8",
-					"description input is not valid UTF-8", "save the file as UTF-8")
-			}
 			if !hasName && !hasDesc && !hasHomepage {
 				return output.NewError(output.ExitUsage, "no_updates",
 					"specify at least one of --name, --description/--description-file, or --homepage", "")
@@ -473,6 +466,15 @@ func newWikiSpaceUpdateCmd(a *app) *cobra.Command {
 				if trimmedHomepage == "" {
 					return output.NewError(output.ExitUsage, "invalid_homepage", "--homepage must not be empty", "")
 				}
+			}
+
+			desc, hasDesc, err := readTextInput(descFlag, hasDescInline, descFileFlag, false, "description", a.rt.In)
+			if err != nil {
+				return err
+			}
+			if hasDesc && !utf8.ValidString(desc) {
+				return output.NewError(output.ExitUsage, "invalid_utf8",
+					"description input is not valid UTF-8", "save the file as UTF-8")
 			}
 
 			var (

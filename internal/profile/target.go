@@ -221,6 +221,7 @@ func parseConfluenceSpaceURL(raw string) (ConfluenceSpaceTarget, error) {
 	}
 	segs := splitNonEmpty(u.EscapedPath(), "/")
 	var rawKey string
+	fromSpaces := false
 	for i := 0; i < len(segs); i++ {
 		switch segs[i] {
 		case "display":
@@ -232,6 +233,7 @@ func parseConfluenceSpaceURL(raw string) (ConfluenceSpaceTarget, error) {
 		case "spaces":
 			if i+1 == len(segs)-1 || (i+2 == len(segs)-1 && segs[i+2] == "overview") {
 				rawKey = segs[i+1]
+				fromSpaces = true
 			} else {
 				return ConfluenceSpaceTarget{}, confSpaceTargetErr(raw)
 			}
@@ -253,6 +255,9 @@ func parseConfluenceSpaceURL(raw string) (ConfluenceSpaceTarget, error) {
 	}
 	key, err := url.PathUnescape(rawKey)
 	if err != nil || !isValidExistingSpaceKey(key) {
+		return ConfluenceSpaceTarget{}, confSpaceTargetErr(raw)
+	}
+	if fromSpaces && !strings.HasPrefix(key, "~") && strings.HasSuffix(strings.ToLower(key), ".action") {
 		return ConfluenceSpaceTarget{}, confSpaceTargetErr(raw)
 	}
 	return ConfluenceSpaceTarget{SpaceKey: key, RawURL: raw}, nil
