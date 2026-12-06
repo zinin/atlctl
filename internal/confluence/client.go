@@ -19,8 +19,12 @@ const (
 	maxUserLookupCalls = 50
 	defaultChildPage   = 50
 	maxAllChildren     = 2000
+	defaultSpacePage   = 50
+	maxAllSpaces       = 2000
 	pageExpandCurrent  = "body.storage,version,space,ancestors,history,metadata.labels,children.page,children.attachment"
 	pageExpandHistoric = "body.storage,version,space,history"
+	spaceListExpand    = "homepage,status"
+	spaceGetExpand     = "description.plain,homepage,metadata.labels,status"
 )
 
 // Client talks to Confluence Data Center REST API via httpx.Client.
@@ -28,6 +32,7 @@ type Client struct {
 	http *httpx.Client
 
 	childrenPageSize int
+	spacesPageSize   int
 
 	userMu    sync.Mutex
 	userCache map[string]*User
@@ -39,6 +44,7 @@ func New(httpClient *httpx.Client) *Client {
 	return &Client{
 		http:             httpClient,
 		childrenPageSize: defaultChildPage,
+		spacesPageSize:   defaultSpacePage,
 		userCache:        map[string]*User{},
 	}
 }
