@@ -19,8 +19,8 @@ import (
 func newWikiCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "wiki",
-		Short: "Read and manage Confluence Data Center pages, searches, comments, and attachments",
-		Long:  "Interact with Confluence Data Center REST API: read pages as Markdown or XHTML storage, list child pages and comments, run CQL searches, and list or download attachments. Target pages by numeric ID, SPACE:Title, or full Confluence URL (including /x/ short links).",
+		Short: "Read and manage Confluence Data Center spaces, pages, searches, comments, and attachments",
+		Long:  "Interact with Confluence Data Center REST API: list and inspect spaces, read pages as Markdown or XHTML storage, list child pages and comments, run CQL searches, and list or download attachments. Target pages by numeric ID, SPACE:Title, or full Confluence URL (including /x/ short links), and spaces by key (~user for personal) or space URL.",
 	}
 	pageCmd := &cobra.Command{
 		Use:   "page",
@@ -72,6 +72,7 @@ func newWikiCmd(a *app) *cobra.Command {
 	)
 
 	cmd.AddCommand(
+		newWikiSpaceCmd(a),
 		pageCmd,
 		newWikiSearchCmd(a),
 		commentCmd,
