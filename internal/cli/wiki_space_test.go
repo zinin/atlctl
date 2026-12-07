@@ -1000,6 +1000,8 @@ func TestWikiSpaceCreateValidationGuardsPreviewAndApply(t *testing.T) {
 		{"blank_name", []string{"wiki", "space", "create", "--key", "NEW1", "--name", "   ", "--json"}, "missing_name"},
 		{"conflicting_desc", []string{"wiki", "space", "create", "--key", "NEW1", "--name", "N", "--description", "inline", "--description-file", descFile, "--json"}, "conflicting_flags"},
 		{"invalid_utf8_desc", []string{"wiki", "space", "create", "--key", "NEW1", "--name", "N", "--description-file", badUTF8File, "--json"}, "invalid_utf8"},
+		{"empty_desc_file", []string{"wiki", "space", "create", "--key", "NEW1", "--name", "N", "--description-file", "", "--json"}, "invalid_description_file"},
+		{"blank_desc_file", []string{"wiki", "space", "create", "--key", "NEW1", "--name", "N", "--description-file", "   ", "--json"}, "invalid_description_file"},
 		{"output_flag_rejected", []string{"wiki", "space", "create", "--key", "NEW1", "--name", "N", "-o", filepath.Join(tmp, "out.txt"), "--json"}, "unsupported_output_flag"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1286,6 +1288,9 @@ func TestWikiSpaceUpdateValidationNoOpPreviewApplyAndCrossInstance(t *testing.T)
 		{"empty_homepage_before_missing_desc_file", []string{"wiki", "space", "update", "DEV", "--homepage", "", "--description-file", filepath.Join(tmp, "nonexistent.txt"), "--json"}, "invalid_homepage"},
 		{"conflicting_desc", []string{"wiki", "space", "update", "DEV", "--description", "a", "--description-file", descFile, "--json"}, "conflicting_flags"},
 		{"invalid_utf8", []string{"wiki", "space", "update", "DEV", "--description-file", badUTF8File, "--json"}, "invalid_utf8"},
+		{"empty_desc_file_only", []string{"wiki", "space", "update", "DEV", "--description-file", "", "--json"}, "invalid_description_file"},
+		{"name_with_empty_desc_file", []string{"wiki", "space", "update", "DEV", "--name", "X", "--description-file", "", "--json"}, "invalid_description_file"},
+		{"desc_with_blank_desc_file", []string{"wiki", "space", "update", "DEV", "--description", "a", "--description-file", "   ", "--json"}, "invalid_description_file"},
 		{"output_flag_rejected", []string{"wiki", "space", "update", "DEV", "--name", "X", "-o", filepath.Join(tmp, "u.txt"), "--json"}, "unsupported_output_flag"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

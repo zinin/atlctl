@@ -331,6 +331,10 @@ func newWikiSpaceCreateCmd(a *app) *cobra.Command {
 			if name == "" {
 				return output.NewError(output.ExitUsage, "missing_name", "--name is required", "")
 			}
+			if cmd.Flags().Changed("description-file") && strings.TrimSpace(descFileFlag) == "" {
+				return output.NewError(output.ExitUsage, "invalid_description_file",
+					"--description-file must not be empty", "pass a file path, or '-' to read from stdin")
+			}
 			desc, _, err := readTextInput(descFlag, cmd.Flags().Changed("description"), descFileFlag, false, "description", a.rt.In)
 			if err != nil {
 				return err
@@ -443,6 +447,10 @@ func newWikiSpaceUpdateCmd(a *app) *cobra.Command {
 		Example: "  atlctl wiki space update DEV --name 'Engineering'\n  atlctl wiki space update DEV --description-file desc.txt --homepage 123456 --yes\n  atlctl wiki space update '~jdoe' --description '' --yes",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("description-file") && strings.TrimSpace(descFileFlag) == "" {
+				return output.NewError(output.ExitUsage, "invalid_description_file",
+					"--description-file must not be empty", "pass a file path, or '-' to read from stdin")
+			}
 			hasName := cmd.Flags().Changed("name")
 			hasDescInline := cmd.Flags().Changed("description")
 			hasDesc := hasDescInline || strings.TrimSpace(descFileFlag) != ""
