@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/zinin/atlctl/internal/output"
 )
@@ -178,5 +180,110 @@ func confTargetErr(raw string) error {
 		"invalid_confluence_target",
 		fmt.Sprintf("invalid Confluence target %q", raw),
 		"supported forms: PAGE_ID, SPACE:Title, <base>/pages/viewpage.action?pageId=N, <base>/display/SPACE/Title, <base>/spaces/SPACE/pages/N/..., <base>/x/<tiny>, <base>/download/attachments/N/<file>",
+	)
+}
+
+// ConfluenceSpaceTarget holds a parsed Confluence space key and optional source URL.
+type ConfluenceSpaceTarget struct {
+	SpaceKey string
+	RawURL   string
+}
+
+// ParseConfluenceSpaceTarget parses a Confluence space key (global or personal) or supported DC space URL.
+func ParseConfluenceSpaceTarget(raw string) (ConfluenceSpaceTarget, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return ConfluenceSpaceTarget{}, confSpaceTargetErr(raw)
+	}
+	if strings.Contains(v, "://") {
+		return parseConfluenceSpaceURL(v)
+	}
+	if !isValidExistingSpaceKey(v) {
+		return ConfluenceSpaceTarget{}, confSpaceTargetErr(raw)
+	}
+	return ConfluenceSpaceTarget{SpaceKey: v}, nil
+}
+
+func parseConfluenceSpaceURL(raw string) (ConfluenceSpaceTarget, error) {
+	u, err := url.Parse(raw)
+	if err != nil || (strings.ToLower(u.Scheme) != "http" && strings.ToLower(u.Scheme) != "https") || u.Host == "" {
+		return ConfluenceSpaceTarget{}, confSpaceTargetErr(raw)
+	}
+	lowerEscapedPath := strings.ToLower(u.EscapedPath())
+	if strings.HasSuffix(strings.TrimRight(lowerEscapedPath, "/"), "/spaces/viewspace.action") {
+		if !strings.HasSuffix(lowerEscapedPath, "/spaces/viewspace.action") {
+			return ConfluenceSpaceTarget{}, confSpaceTargetErr(raw)
+		}
+		key := u.Query().Get("key")
+		if !isValidExistingSpaceKey(key) {
+			return ConfluenceSpaceTarget{}, confSpaceTargetErr(raw)
+		}
+		return ConfluenceSpaceTarget{SpaceKey: key, RawURL: raw}, nil
+	}
+	segs := splitNonEmpty(u.EscapedPath(), "/")
+	var rawKey string
+	fromSpaces := false
+	for i := 0; i < len(segs); i++ {
+		switch segs[i] {
+		case "display":
+			if i+1 == len(segs)-1 {
+				rawKey = segs[i+1]
+			} else {
+				return ConfluenceSpaceTarget{}, confSpaceTargetErr(raw)
+			}
+		case "spaces":
+			if i+1 == len(segs)-1 || (i+2 == len(segs)-1 && segs[i+2] == "overview") {
+				rawKey = segs[i+1]
+				fromSpaces = true
+			} else {
+				return ConfluenceSpaceTarget{}, confSpaceTargetErr(raw)
+			}
+		case "rest":
+			if i+2 < len(segs) && segs[i+1] == "api" && segs[i+2] == "space" {
+				if i+3 == len(segs)-1 {
+					rawKey = segs[i+3]
+				} else {
+					return ConfluenceSpaceTarget{}, confSpaceTargetErr(raw)
+				}
+			}
+		}
+		if rawKey != "" {
+			break
+		}
+	}
+	if rawKey == "" {
+		return ConfluenceSpaceTarget{}, confSpaceTargetErr(raw)
+	}
+	key, err := url.PathUnescape(rawKey)
+	if err != nil || !isValidExistingSpaceKey(key) {
+		return ConfluenceSpaceTarget{}, confSpaceTargetErr(raw)
+	}
+	if fromSpaces && !strings.HasPrefix(key, "~") && strings.HasSuffix(strings.ToLower(key), ".action") {
+		return ConfluenceSpaceTarget{}, confSpaceTargetErr(raw)
+	}
+	return ConfluenceSpaceTarget{SpaceKey: key, RawURL: raw}, nil
+}
+
+func isValidExistingSpaceKey(key string) bool {
+	if !utf8.ValidString(key) {
+		return false
+	}
+	if len(key) < 1 || len(key) > 255 || key == "." || key == ".." || key == "~" {
+		return false
+	}
+	for _, r := range key {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || strings.ContainsRune(`/\?#:[]`, r) {
+			return false
+		}
+	}
+	return true
+}
+
+func confSpaceTargetErr(raw string) error {
+	return output.NewError(
+		output.ExitUsage,
+		"invalid_confluence_space_target",
+		fmt.Sprintf("invalid Confluence space target %q", raw),
+		"supported forms: SPACE_KEY, ~username, <base>/display/SPACE, <base>/spaces/SPACE[/overview], <base>/spaces/viewspace.action?key=SPACE, <base>/rest/api/space/SPACE",
 	)
 }

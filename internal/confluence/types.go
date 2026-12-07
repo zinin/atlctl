@@ -22,6 +22,36 @@ type Space struct {
 	Name string `json:"name,omitempty"`
 }
 
+// SpaceHomepage represents a Confluence space's designated homepage reference.
+type SpaceHomepage struct {
+	ID    string `json:"id"`
+	Title string `json:"title,omitempty"`
+}
+
+// SpaceSummary represents one Confluence space entry from GET /rest/api/space.
+type SpaceSummary struct {
+	ID       int64          `json:"id,omitempty"`
+	Key      string         `json:"key"`
+	Name     string         `json:"name"`
+	Type     string         `json:"type"`
+	Status   string         `json:"status"`
+	Homepage *SpaceHomepage `json:"homepage"`
+	URL      string         `json:"url"`
+}
+
+// SpaceDetails represents a Confluence space card from GET/POST/PUT /rest/api/space/{key}.
+type SpaceDetails struct {
+	ID          int64          `json:"id,omitempty"`
+	Key         string         `json:"key"`
+	Name        string         `json:"name"`
+	Type        string         `json:"type"`
+	Status      string         `json:"status"`
+	Description string         `json:"description"`
+	Homepage    *SpaceHomepage `json:"homepage"`
+	Labels      []string       `json:"labels"`
+	URL         string         `json:"url"`
+}
+
 // Version represents a Confluence content version.
 type Version struct {
 	Number  int    `json:"number"`

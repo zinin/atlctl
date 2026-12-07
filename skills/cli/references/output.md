@@ -12,7 +12,7 @@
 ## `-o FILE`
 
 - `wiki page get -o FILE`: writes **only the page body** (Markdown or storage XHTML) to `FILE`, and writes metadata plus `body: <path> (<bytes> bytes, <lines> lines, <format>)` to `stdout`.
-- Other read commands (`jira issue get`, `jira search`, `wiki search`): write the entire output to `FILE` and print `written: <path> (<bytes> bytes)` to `stdout`.
+- Other read commands (`jira issue get`, `jira search`, `wiki search`, `wiki space list`, `wiki space get`): write the entire output to `FILE` and print `written: <path> (<bytes> bytes)` to `stdout`.
 - `-o -` is rejected (exit code `2`).
 
 ## `--json` Mode

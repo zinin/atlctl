@@ -189,10 +189,12 @@ func (a *app) logDebugResolved(res profile.Resolved) {
 }
 
 var outputFlagSupportedCommands = map[string]bool{
-	"atlctl jira issue get": true,
-	"atlctl jira search":    true,
-	"atlctl wiki search":    true,
-	"atlctl wiki page get":  true,
+	"atlctl jira issue get":  true,
+	"atlctl jira search":     true,
+	"atlctl wiki search":     true,
+	"atlctl wiki page get":   true,
+	"atlctl wiki space list": true,
+	"atlctl wiki space get":  true,
 }
 
 // NewRootCmd builds the root Cobra command tree with all global flags.

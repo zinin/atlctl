@@ -1,6 +1,8 @@
 package profile
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/zinin/atlctl/internal/output"
@@ -81,6 +83,99 @@ func TestParseConfluenceTargets(t *testing.T) {
 		}
 		if got.PageID != tc.wantID || got.SpaceKey != tc.wantSpc || got.Title != tc.wantTit || got.ShortCode != tc.wantTiny || got.AttachmentName != tc.wantAtt {
 			t.Errorf("ParseConfluenceTarget(%q) = %+v", tc.raw, got)
+		}
+	}
+}
+
+func TestParseConfluenceSpaceTargets(t *testing.T) {
+	cases := []struct {
+		raw        string
+		wantKey    string
+		wantHasURL bool
+		wantErr    bool
+	}{
+		// Bare keys accepted.
+		{"DEV", "DEV", false, false},
+		{"ds", "ds", false, false},
+		{"~jdoe", "~jdoe", false, false},
+		{"~j.doe", "~j.doe", false, false},
+		{"~user@corp.local", "~user@corp.local", false, false},
+		{"  DEV  ", "DEV", false, false},
+
+		// Space URLs accepted.
+		{"https://wiki.example.com/display/DEV", "DEV", true, false},
+		{"https://wiki.example.com/display/~jdoe/", "~jdoe", true, false},
+		{"https://corp.example.com/confluence/display/%7Euser%40corp.local/?src=sidebar#top", "~user@corp.local", true, false},
+		{"https://wiki.example.com/spaces/DEV", "DEV", true, false},
+		{"https://wiki.example.com/spaces/DEV/overview?src=nav", "DEV", true, false},
+		{"https://corp.example.com/confluence/spaces/~jdoe/overview/", "~jdoe", true, false},
+		{"https://wiki.example.com/spaces/~user.action", "~user.action", true, false},
+		{"https://wiki.example.com/spaces/%7Euser.action/overview", "~user.action", true, false},
+		{"https://wiki.example.com/spaces/viewspace.action?key=DEV", "DEV", true, false},
+		{"https://corp.example.com/confluence/spaces/viewspace.action?key=~jdoe", "~jdoe", true, false},
+		{"https://wiki.example.com/rest/api/space/DEV", "DEV", true, false},
+		{"https://wiki.example.com/rest/api/space/~jdoe/", "~jdoe", true, false},
+
+		// Rejected bare keys and invalid targets.
+		{"", "", false, true},
+		{"   ", "", false, true},
+		{"~", "", false, true},
+		{".", "", false, true},
+		{"..", "", false, true},
+		{"DEV:Home", "", false, true},
+		{"DEV/sub", "", false, true},
+		{"DEV?x=1", "", false, true},
+		{"DEV#frag", "", false, true},
+		{strings.Repeat("A", 256), "", false, true},
+		{"\xff", "", false, true},
+
+		// Rejected page URLs and non-space / unsafe URLs.
+		{"https://wiki.example.com/display/DEV/Home", "", false, true},
+		{"https://wiki.example.com/display/spaces/Home", "", false, true},
+		{"https://wiki.example.com/spaces/DEV/pages/12345", "", false, true},
+		{"https://wiki.example.com/pages/viewpage.action?pageId=12345", "", false, true},
+		{"https://wiki.example.com/spaces/viewspace.action", "", false, true},
+		{"https://wiki.example.com/spaces/viewspace.action/?key=DEV", "", false, true},
+		{"https://wiki.example.com/spaces/viewspace.action?key=..", "", false, true},
+		{"https://wiki.example.com/spaces/viewspacesummary.action?key=DEV", "", false, true},
+		{"https://wiki.example.com/spaces/editspace.action?key=DEV", "", false, true},
+		{"https://wiki.example.com/spaces/createspace-start.action", "", false, true},
+		{"https://wiki.example.com/spaces/EditSpace.ACTION?key=DEV", "", false, true},
+		{"https://wiki.example.com/spaces/editspace%2Eaction", "", false, true},
+		{"https://wiki.example.com/spaces/editspace.action/overview", "", false, true},
+		{"https://wiki.example.com/rest/api/space/DEV/content", "", false, true},
+		{"https://wiki.example.com/display/%2E%2E", "", false, true},
+		{"https://wiki.example.com/display/a%2Fb", "", false, true},
+		{"https://wiki.example.com/display/DEV%20SPACE", "", false, true},
+		{"https://wiki.example.com/display/%FF", "", false, true},
+		{"https://wiki.example.com/spaces/viewspace.action?key=%FF", "", false, true},
+		{"https://wiki.example.com/rest/api/space/%FF", "", false, true},
+		{"https:/wiki.example.com/display/DEV", "", false, true},
+		{"ftp://wiki.example.com/display/DEV", "", false, true},
+		{"https://wiki.example.com/unknown/DEV", "", false, true},
+	}
+	for _, tc := range cases {
+		got, err := ParseConfluenceSpaceTarget(tc.raw)
+		if tc.wantErr {
+			if output.ExitCodeOf(err) != output.ExitUsage {
+				t.Errorf("ParseConfluenceSpaceTarget(%q) exit = %d (err=%v), want ExitUsage (2)", tc.raw, output.ExitCodeOf(err), err)
+				continue
+			}
+			var ce *output.CLIError
+			if !errors.As(err, &ce) || ce.Code != "invalid_confluence_space_target" {
+				t.Errorf("ParseConfluenceSpaceTarget(%q) code = %v, want invalid_confluence_space_target", tc.raw, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("ParseConfluenceSpaceTarget(%q) error: %v", tc.raw, err)
+			continue
+		}
+		if got.SpaceKey != tc.wantKey || (got.RawURL != "") != tc.wantHasURL {
+			t.Errorf("ParseConfluenceSpaceTarget(%q) = %+v, want SpaceKey=%q hasURL=%v", tc.raw, got, tc.wantKey, tc.wantHasURL)
+		}
+		if tc.wantHasURL && got.RawURL != strings.TrimSpace(tc.raw) {
+			t.Errorf("ParseConfluenceSpaceTarget(%q) RawURL = %q, want %q", tc.raw, got.RawURL, strings.TrimSpace(tc.raw))
 		}
 	}
 }

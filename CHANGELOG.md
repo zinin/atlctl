@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 - **OpenCode v2 plugin support:** zero-dependency ESM plugin (`package.json`, `index.js`) registering `atlctl-cli` and `atlctl-setup` skills via `ctx.skill.transform` and the `/atlctl-setup` slash command via `ctx.command.transform`, cross-platform unit tests (`tests/opencode/plugin.test.mjs`), OpenCode v2 install docs, and ordered V2 `permissions` recipe.
+- **Confluence spaces:** `wiki space list|get|create|update` commands for Confluence Data Center global and personal spaces: `list` with `--type`/`--status` filters, `--limit`/`--all` pagination and `-o FILE`; `get` by space key, `~username` or space URL; `create` (public or `--private`) and `update` (name, plain-text description, homepage) behind the `read_only` check, preview/`--yes` gate, no-op detection and `journal.jsonl`; updated `skills/cli` recipes and host permission configs.
 
 ## [0.1.0] - 2026-12-02
 

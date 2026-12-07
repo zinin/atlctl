@@ -13,6 +13,7 @@
   - `wiki page update` requires `--base-version N` matching the current server version (exit `6` if stale).
   - `wiki page update --format md` runs a canonical lossless round-trip check on the current page before editing (exit `6` if lossy, with a `--format storage -o page.xml` hint).
   - `wiki page create` and `wiki page update --title` reject case-insensitive duplicate titles in the same space (exit `6`) unless `--allow-duplicate-title` is passed.
+  - `wiki space create` rejects space keys that already exist (exit `6`).
   - `wiki attachment upload` rejects existing filenames (exit `6`) unless `--replace` is passed.
   - `wiki page move` polls Confluence up to 30 seconds to confirm the new parent and space; if unconfirmed, it exits `7` and never retries automatically — re-read the page before retrying.
 - **Audit journal:** Every `--yes` write (success or error) is logged to `journal.jsonl` (`0600`, cross-process locked, 10 MiB rotation) without bodies, file contents, or tokens.
@@ -73,7 +74,9 @@ Allow read subcommands and force `ask` whenever `--yes` or a file-write flag (`-
       "Bash(atlctl wiki page children *)",
       "Bash(atlctl wiki comment list *)",
       "Bash(atlctl wiki attachment list *)",
-      "Bash(atlctl wiki attachment download *)"
+      "Bash(atlctl wiki attachment download *)",
+      "Bash(atlctl wiki space list*)",
+      "Bash(atlctl wiki space get *)"
     ],
     "ask": [
       "Bash(*atlctl*--yes*)",
@@ -119,13 +122,15 @@ Add only read command prefixes to `permissions.allow`; write commands (and anyth
       "command(atlctl wiki page children)",
       "command(atlctl wiki comment list)",
       "command(atlctl wiki attachment list)",
-      "command(atlctl wiki attachment download)"
+      "command(atlctl wiki attachment download)",
+      "command(atlctl wiki space list)",
+      "command(atlctl wiki space get)"
     ]
   }
 }
 ```
 
-Note: Prefix rules cannot exclude flags, so allowing `jira issue get`, `jira search`, `wiki page get`, `wiki search`, and the `attachment download` commands also allows `-o FILE`/`--dir DIR` writes of untrusted content to any path the user can write. Leave those commands out of `permissions.allow` if you want them to prompt.
+Note: Prefix rules cannot exclude flags, so allowing `jira issue get`, `jira search`, `wiki page get`, `wiki search`, `wiki space list`, `wiki space get`, and the `attachment download` commands also allows `-o FILE`/`--dir DIR` writes of untrusted content to any path the user can write. Leave those commands out of `permissions.allow` if you want them to prompt.
 
 ### OpenAI Codex CLI (`~/.codex/rules/default.rules`)
 
@@ -151,6 +156,8 @@ prefix_rule(pattern=["atlctl", "wiki", "page", "children"], decision="allow")
 prefix_rule(pattern=["atlctl", "wiki", "comment", "list"], decision="allow")
 prefix_rule(pattern=["atlctl", "wiki", "attachment", "list"], decision="allow")
 prefix_rule(pattern=["atlctl", "wiki", "attachment", "download"], decision="allow")
+prefix_rule(pattern=["atlctl", "wiki", "space", "list"], decision="allow")
+prefix_rule(pattern=["atlctl", "wiki", "space", "get"], decision="allow")
 
 prefix_rule(pattern=["atlctl", "jira", "comment", "add"], decision="prompt")
 prefix_rule(pattern=["atlctl", "jira", "comment", "edit"], decision="prompt")
@@ -173,9 +180,11 @@ prefix_rule(pattern=["atlctl", "wiki", "label", "add"], decision="prompt")
 prefix_rule(pattern=["atlctl", "wiki", "label", "remove"], decision="prompt")
 prefix_rule(pattern=["atlctl", "wiki", "attachment", "upload"], decision="prompt")
 prefix_rule(pattern=["atlctl", "wiki", "attachment", "delete"], decision="prompt")
+prefix_rule(pattern=["atlctl", "wiki", "space", "create"], decision="prompt")
+prefix_rule(pattern=["atlctl", "wiki", "space", "update"], decision="prompt")
 ```
 
-Note: Prefix rules cannot exclude flags, so allowing `jira issue get`, `jira search`, `wiki page get`, `wiki search`, and the `attachment download` commands also allows `-o FILE`/`--dir DIR` writes of untrusted content to any path the user can write. Omit those rules if you want them to prompt.
+Note: Prefix rules cannot exclude flags, so allowing `jira issue get`, `jira search`, `wiki page get`, `wiki search`, `wiki space list`, `wiki space get`, and the `attachment download` commands also allows `-o FILE`/`--dir DIR` writes of untrusted content to any path the user can write. Omit those rules if you want them to prompt.
 
 ### OpenCode v2 (`~/.config/opencode/opencode.json` or `opencode.jsonc`)
 
@@ -213,6 +222,8 @@ OpenCode v2 ships with a default base policy of `{ "action": "*", "resource": "*
     { "action": "shell", "resource": "atlctl wiki comment list *", "effect": "allow" },
     { "action": "shell", "resource": "atlctl wiki attachment list *", "effect": "allow" },
     { "action": "shell", "resource": "atlctl wiki attachment download *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl wiki space list *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl wiki space get *", "effect": "allow" },
     { "action": "shell", "resource": "*atlctl*--yes*", "effect": "ask" },
     { "action": "shell", "resource": "*atlctl* -y*", "effect": "ask" },
     { "action": "shell", "resource": "*atlctl* -o*", "effect": "ask" },
