@@ -500,9 +500,6 @@ func newWikiSpaceUpdateCmd(a *app) *cobra.Command {
 				return err
 			}
 			spaceKey := cur.Key
-			if strings.TrimSpace(spaceKey) == "" {
-				spaceKey = spaceTarget.SpaceKey
-			}
 
 			curHomepageID := ""
 			curHomepageTitle := ""

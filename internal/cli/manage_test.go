@@ -870,4 +870,25 @@ func TestProfileResolveConfluenceSpaceTargets(t *testing.T) {
 	if code != output.ExitUsage || !strings.Contains(errOut, `"code":"invalid_target"`) {
 		t.Fatalf("resolve bare DEV --json without --product: exit=%d out=%q err=%q", code, out, errOut)
 	}
+
+	// Neither a page nor a space target with --product confluence: exit 2, hint lists page and space forms.
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil, "profile", "resolve", "~", "--product", "confluence", "--json")
+	if code != output.ExitUsage {
+		t.Fatalf("resolve '~' --product confluence --json: exit=%d, want %d (out=%q err=%q)", code, output.ExitUsage, out, errOut)
+	}
+	var tildeErr struct {
+		Error struct {
+			Code string `json:"code"`
+			Hint string `json:"hint"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(errOut), &tildeErr); err != nil {
+		t.Fatalf("unmarshal error JSON: %v (raw=%q)", err, errOut)
+	}
+	if tildeErr.Error.Code != "invalid_confluence_target" {
+		t.Errorf("resolve '~' error code = %q, want invalid_confluence_target", tildeErr.Error.Code)
+	}
+	if !strings.Contains(tildeErr.Error.Hint, "PAGE_ID") || !strings.Contains(tildeErr.Error.Hint, "~username") {
+		t.Errorf("resolve '~' hint must list page and space forms, got %q", tildeErr.Error.Hint)
+	}
 }

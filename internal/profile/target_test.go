@@ -127,6 +127,7 @@ func TestParseConfluenceSpaceTargets(t *testing.T) {
 		{"DEV?x=1", "", false, true},
 		{"DEV#frag", "", false, true},
 		{strings.Repeat("A", 256), "", false, true},
+		{"\xff", "", false, true},
 
 		// Rejected page URLs and non-space / unsafe URLs.
 		{"https://wiki.example.com/display/DEV/Home", "", false, true},
@@ -146,6 +147,9 @@ func TestParseConfluenceSpaceTargets(t *testing.T) {
 		{"https://wiki.example.com/display/%2E%2E", "", false, true},
 		{"https://wiki.example.com/display/a%2Fb", "", false, true},
 		{"https://wiki.example.com/display/DEV%20SPACE", "", false, true},
+		{"https://wiki.example.com/display/%FF", "", false, true},
+		{"https://wiki.example.com/spaces/viewspace.action?key=%FF", "", false, true},
+		{"https://wiki.example.com/rest/api/space/%FF", "", false, true},
 		{"https:/wiki.example.com/display/DEV", "", false, true},
 		{"ftp://wiki.example.com/display/DEV", "", false, true},
 		{"https://wiki.example.com/unknown/DEV", "", false, true},

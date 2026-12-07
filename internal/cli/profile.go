@@ -203,7 +203,9 @@ func newProfileResolveCmd(a *app) *cobra.Command {
 					} else if st, serr := profile.ParseConfluenceSpaceTarget(target); serr == nil {
 						req.TargetURL = st.RawURL
 					} else {
-						return err
+						return output.NewError(output.ExitUsage, "invalid_confluence_target",
+							fmt.Sprintf("invalid Confluence target %q", target),
+							"supported forms: PAGE_ID, SPACE:Title, <base>/pages/viewpage.action?pageId=N, <base>/display/SPACE/Title, <base>/spaces/SPACE/pages/N/..., <base>/x/<tiny>, <base>/download/attachments/N/<file>; space forms: SPACE_KEY, ~username, <base>/display/SPACE, <base>/spaces/SPACE[/overview], <base>/spaces/viewspace.action?key=SPACE, <base>/rest/api/space/SPACE")
 					}
 				}
 			default:

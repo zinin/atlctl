@@ -1687,6 +1687,55 @@ func TestWikiSpaceUpdateValidationNoOpPreviewApplyAndCrossInstance(t *testing.T)
 	}
 }
 
+func TestWikiSpaceUpdateDescriptionFileAndStdin(t *testing.T) {
+	ws := newWikiSpaceTestServer(t)
+	cfgPath := writeWikiSpaceConfig(t, ws.srv.URL)
+	tmp := t.TempDir()
+
+	crlfFile := filepath.Join(tmp, "desc-crlf.txt")
+	if err := os.WriteFile(crlfFile, []byte("Updated from file.\r\nSecond line.\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		descFile string
+		stdin    string
+		want     string
+	}{
+		{"file_crlf_normalized", crlfFile, "", "Updated from file.\nSecond line.\n"},
+		{"stdin", "-", "Updated from stdin.\nAnother line.\n", "Updated from stdin.\nAnother line.\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws.resetReqs()
+			code, out, errOut := runCLI(t, cfgPath, tmp, tc.stdin, nil,
+				"wiki", "space", "update", "DEV", "--description-file", tc.descFile, "--yes")
+			if code != 0 || errOut != "" {
+				t.Fatalf("update --description-file %s --yes failed: code=%d out=%q err=%q", tc.descFile, code, out, errOut)
+			}
+			if ws.mutationCount() != 1 {
+				t.Fatalf("expected 1 PUT, got %d mutations", ws.mutationCount())
+			}
+			mut := ws.lastMutation()
+			if mut.Method != http.MethodPut || mut.Path != "/rest/api/space/DEV" {
+				t.Fatalf("expected PUT /rest/api/space/DEV, got %+v", mut)
+			}
+			var payload map[string]any
+			if err := json.Unmarshal([]byte(mut.Body), &payload); err != nil {
+				t.Fatalf("unmarshal PUT body: %v", err)
+			}
+			desc, ok := payload["description"].(map[string]any)
+			if !ok {
+				t.Fatalf("missing description in PUT body: %s", mut.Body)
+			}
+			plain, ok := desc["plain"].(map[string]any)
+			if !ok || plain["value"] != tc.want || plain["representation"] != "plain" {
+				t.Errorf("expected description.plain.value=%q, got %+v (body=%s)", tc.want, plain, mut.Body)
+			}
+		})
+	}
+}
+
 func TestWikiSpaceWriteCanaryNoTokenOrDescriptionLeaks(t *testing.T) {
 	canary := "atlctl-canary-space-pat-839201"
 	descSecret := "PRIVATE_SPACE_DESC_MARKER_6741"

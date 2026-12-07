@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/zinin/atlctl/internal/output"
 )
@@ -264,6 +265,9 @@ func parseConfluenceSpaceURL(raw string) (ConfluenceSpaceTarget, error) {
 }
 
 func isValidExistingSpaceKey(key string) bool {
+	if !utf8.ValidString(key) {
+		return false
+	}
 	if len(key) < 1 || len(key) > 255 || key == "." || key == ".." || key == "~" {
 		return false
 	}
