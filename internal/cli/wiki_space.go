@@ -582,6 +582,7 @@ func newWikiSpaceUpdateCmd(a *app) *cobra.Command {
 					previewBody.WriteString(diffText)
 				} else {
 					previewBody.WriteString("(description whitespace/newline change)\n")
+					changes["description_whitespace_change"] = true
 				}
 				changes["description_diff"] = diffText
 				changes["added_lines"] = added

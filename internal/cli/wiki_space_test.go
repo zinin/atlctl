@@ -1460,6 +1460,23 @@ func TestWikiSpaceUpdateValidationNoOpPreviewApplyAndCrossInstance(t *testing.T)
 	if !strings.Contains(out, "(description whitespace/newline change)") {
 		t.Errorf("expected trailing-newline fallback message in preview:\n%s", out)
 	}
+	ws.resetReqs()
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil,
+		"wiki", "space", "update", "DEV", "--description", "Line 1\n", "--json")
+	if code != output.ExitPreview || errOut != "" {
+		t.Fatalf("trailing-newline preview --json exit=%d err=%q out=%q", code, errOut, out)
+	}
+	if ws.mutationCount() != 0 {
+		t.Fatalf("trailing-newline preview --json made %d mutations, want 0", ws.mutationCount())
+	}
+	var nlPrevEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &nlPrevEnv); err != nil {
+		t.Fatalf("unmarshal trailing-newline preview json: %v\n%s", err, out)
+	}
+	nlChanges := nlPrevEnv["data"].(map[string]any)["changes"].(map[string]any)
+	if nlChanges["description_whitespace_change"] != true {
+		t.Errorf("expected changes.description_whitespace_change=true, got %+v", nlChanges)
+	}
 	ws.mu.Lock()
 	ws.failMutate = false
 	ws.mu.Unlock()
@@ -1533,6 +1550,9 @@ func TestWikiSpaceUpdateValidationNoOpPreviewApplyAndCrossInstance(t *testing.T)
 	}
 	if diffStr, ok := updChanges["description_diff"].(string); !ok || !strings.Contains(diffStr, "+New line") {
 		t.Errorf("unexpected description_diff: %+v", updChanges["description_diff"])
+	}
+	if _, has := updChanges["description_whitespace_change"]; has {
+		t.Errorf("description_whitespace_change must be absent when the diff is non-empty: %+v", updChanges)
 	}
 
 	// Allow mutations for remaining --yes tests.
