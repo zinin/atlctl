@@ -9,8 +9,8 @@ Use `atlctl` for all Jira and Confluence Data Center operations. Run `atlctl <co
 
 ## 1. Check installation
 
-Run `atlctl version --json` first. Minimum required version: `0.1.0`.
-If `atlctl` is missing or older than `0.1.0`, switch to the `setup` skill (`/atlctl:setup` or `atlctl-setup`) before proceeding.
+Run `atlctl version --json` first. Minimum required version: `0.2.0`.
+If `atlctl` is missing or older than `0.2.0`, switch to the `setup` skill (`/atlctl:setup` or `atlctl-setup`) before proceeding.
 
 ## 2. Hard Rules
 

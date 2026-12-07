@@ -1,6 +1,6 @@
 {
   "name": "atlctl",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "displayName": "atlctl",
   "description": "Multi-instance CLI and skills for Jira and Confluence Data Center without MCP",
   "author": {

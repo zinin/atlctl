@@ -10,7 +10,7 @@ Follow these steps in order to install/update `atlctl` and verify the user's ins
 ## 1. Check existing binary
 
 Run `atlctl version --json` (in Antigravity, use `BypassSandbox: true` if the sandbox blocks PATH or config access).
-Minimum required version: `0.1.0`.
+Minimum required version: `0.2.0`.
 
 ## 2. Install or update binary (if missing or older)
 

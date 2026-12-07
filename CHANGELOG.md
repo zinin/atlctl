@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-07
+
 ### Added
 - **OpenCode v2 plugin support:** zero-dependency ESM plugin (`package.json`, `index.js`) registering `atlctl-cli` and `atlctl-setup` skills via `ctx.skill.transform` and the `/atlctl-setup` slash command via `ctx.command.transform`, cross-platform unit tests (`tests/opencode/plugin.test.mjs`), OpenCode v2 install docs, and ordered V2 `permissions` recipe.
 - **Confluence spaces:** `wiki space list|get|create|update` commands for Confluence Data Center global and personal spaces: `list` with `--type`/`--status` filters, `--limit`/`--all` pagination and `-o FILE`; `get` by space key, `~username` or space URL; `create` (public or `--private`) and `update` (name, plain-text description, homepage) behind the `read_only` check, preview/`--yes` gate, no-op detection and `journal.jsonl`; updated `skills/cli` recipes and host permission configs.
@@ -34,5 +36,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Confluence DC write & version APIs and CLI commands: `wiki page versions`, `wiki page create|update|move|delete|restore`, `wiki comment add|delete`, `wiki label add|remove`, `wiki attachment upload [--replace]|delete` (with optimistic `--base-version`, case-insensitive duplicate title guard, `movepage.action` confirmation polling, and `#1729` post-delete re-list check).
   - Dev-only corpus converter comparison tool (`tools/convdiff`) and finalized Stage 3 skills and documentation.
 
-[Unreleased]: https://github.com/zinin/atlctl/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/zinin/atlctl/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/zinin/atlctl/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/zinin/atlctl/releases/tag/v0.1.0
