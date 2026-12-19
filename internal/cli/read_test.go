@@ -42,7 +42,11 @@ func setupStage1TestEnv(t *testing.T, token string) (cfgPath string, jiraURL str
 			_, _ = w.Write(mustReadTestdata(t, "jira", "fields.json"))
 		case "/rest/api/2/issue/PROJ-123":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(mustReadTestdata(t, "jira", "issue_full.json"))
+			if r.URL.Query().Get("expand") == "changelog" {
+				_, _ = w.Write(mustReadTestdata(t, "jira", "history_issue.json"))
+			} else {
+				_, _ = w.Write(mustReadTestdata(t, "jira", "issue_full.json"))
+			}
 		case "/rest/api/2/issue/PROJ-123/remotelink":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(mustReadTestdata(t, "jira", "remotelinks.json"))
@@ -459,6 +463,7 @@ func TestJSONOutputFileUnescapedAndEnvelopeMetadata(t *testing.T) {
 		outFile  string
 	}{
 		{"jira_issue_get", jiraURL, []string{"jira", "issue", "get", "PROJ-123", "--json"}, filepath.Join(tmp, "issue.json")},
+		{"jira_issue_history", jiraURL, []string{"jira", "issue", "history", "PROJ-123", "--json"}, filepath.Join(tmp, "history.json")},
 		{"jira_search", jiraURL, []string{"jira", "search", "project = PROJ", "--json"}, filepath.Join(tmp, "jsearch.json")},
 		{"wiki_search", wikiURL, []string{"wiki", "search", "--text", "camera", "--json"}, filepath.Join(tmp, "wsearch.json")},
 	} {

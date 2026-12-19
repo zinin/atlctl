@@ -27,6 +27,8 @@ func TestTokenCanaryStage1(t *testing.T) {
 	readInvocations := [][]string{
 		{"jira", "issue", "get", "PROJ-123", "--debug"},
 		{"jira", "issue", "get", "PROJ-123", "--debug", "--json"},
+		{"jira", "issue", "history", "PROJ-123", "--debug"},
+		{"jira", "issue", "history", "PROJ-123", "--debug", "--json"},
 		{"jira", "search", "project = PROJ", "--debug"},
 		{"jira", "attachment", "list", "PROJ-123", "--debug"},
 		{"jira", "attachment", "download", "PROJ-123", "upload.log", "--dir", filepath.Join(tmp, "dl"), "--debug"},
@@ -78,6 +80,7 @@ func TestTokenCanaryStage1(t *testing.T) {
 		for _, args := range [][]string{
 			{"jira", "issue", "get", "PROJ-1", "--debug"},
 			{"jira", "issue", "get", "PROJ-1", "--debug", "--json"},
+			{"jira", "issue", "history", "PROJ-1", "--debug"},
 			{"wiki", "page", "get", "123456", "--debug"},
 			{"wiki", "page", "get", "123456", "--debug", "--json"},
 			{"wiki", "comment", "list", "123456", "--debug"},
