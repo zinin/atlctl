@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -101,6 +102,40 @@ func Truncate(s string, maxRunes int) string {
 	}
 	runes := []rune(s)
 	return string(runes[:maxRunes-1]) + "…"
+}
+
+// OneLine normalizes s to a single line by collapsing whitespace runs, trimming
+// surrounding whitespace, replacing C0/C1 control characters with U+FFFD, and
+// truncating to maxRunes (if > 0). The boolean result is true only when runes
+// were cut by truncation. Safe for untrusted values printed outside Table.
+func OneLine(s string, maxRunes int) (string, bool) {
+	var b strings.Builder
+	pendingSpace := false
+	for _, r := range s {
+		switch {
+		case r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '\v' || r == '\f' || (r > 0x9f && unicode.IsSpace(r)):
+			if b.Len() > 0 {
+				pendingSpace = true
+			}
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			if pendingSpace {
+				b.WriteByte(' ')
+				pendingSpace = false
+			}
+			b.WriteRune('\uFFFD')
+		default:
+			if pendingSpace {
+				b.WriteByte(' ')
+				pendingSpace = false
+			}
+			b.WriteRune(r)
+		}
+	}
+	result := b.String()
+	if maxRunes > 0 && utf8.RuneCountInString(result) > maxRunes {
+		return Truncate(result, maxRunes), true
+	}
+	return result, false
 }
 
 // Table renders plain-text aligned columns without borders or ANSI colors.
