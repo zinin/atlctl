@@ -274,20 +274,28 @@ type HistoryItem struct {
 // HistoryDiagnostics carries structured warnings and hints from history filtering.
 // Slices are nil when there is nothing to report (tests compare with reflect.DeepEqual).
 type HistoryDiagnostics struct {
-	Fetched            int             // records Jira returned
-	ReportedTotal      int             // changelog.total (0 when absent)
-	UnmatchedFields    []string        // typo candidates, in spec order
-	UnmatchedAuthors   []string        // author values with no author in the full history
-	AmbiguousFields    []AmbiguousSpec // spec matched both system and custom fields
-	SharedNames        []SharedName    // shown items whose name several current custom fields share
-	UnknownCustomNames []string        // rename-hint candidates, sorted, deduplicated, uncapped
-	UnparsedDates      int             // records dropped by time bounds because created did not parse
+	Fetched            int               // records Jira returned
+	ReportedTotal      int               // changelog.total (0 when absent)
+	UnmatchedFields    []string          // typo candidates, in spec order
+	UnmatchedAuthors   []string          // author values with no author in the full history
+	AmbiguousFields    []AmbiguousSpec   // spec matched both system and custom fields
+	OrphanNameMatches  []OrphanNameMatch // name specs that also selected entries of a renamed or deleted custom field
+	SharedNames        []SharedName      // shown items whose name several current custom fields share
+	UnknownCustomNames []string          // rename-hint candidates, sorted, deduplicated, uncapped
+	UnparsedDates      int               // records dropped by time bounds because created did not parse
 }
 
 // AmbiguousSpec records a field specifier that matched both system and custom Jira fields.
 type AmbiguousSpec struct {
 	Spec     string
 	FieldIDs []string // sorted
+}
+
+// OrphanNameMatch records a field specifier that resolved to current fields and also selected
+// history entries of a custom field that is no longer a Jira field under that name (renamed or deleted).
+type OrphanNameMatch struct {
+	Spec     string
+	FieldIDs []string // sorted IDs of the current fields the spec resolved to
 }
 
 // SharedName records a custom field name shared by multiple current Jira custom fields.

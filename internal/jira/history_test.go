@@ -345,6 +345,43 @@ func TestGetIssueHistoryEdgeResponses(t *testing.T) {
 			t.Fatalf("rename candidates = %q", h.Diagnostics.UnknownCustomNames)
 		}
 	})
+	t.Run("orphan custom name matching current system field", func(t *testing.T) {
+		items := `{"field":"Team","fieldtype":"custom","fieldId":"customfield_10601","fromString":"A","toString":"B"},` +
+			`{"field":"Epic Child","fieldtype":"custom","fromString":"","toString":"PROJ-7"},` +
+			`{"field":"Summary","fieldtype":"custom","fromString":"x","toString":"y"}`
+		body := issue("PROJ-123", `,"changelog":{"total":1,"histories":[`+rec("1", "2026-12-01T10:00:00.000+0300", items)+`]}`)
+
+		c, _ := newHistoryTestClient(t, body)
+		h, err := c.GetIssueHistory(ctx, "PROJ-123", HistoryOptions{Fields: []string{"customfield_10601", "Summary"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := historyPairs(h); !slices.Equal(got, []string{"1:Team", "1:Summary"}) {
+			t.Fatalf("name spec pairs = %q, want [1:Team 1:Summary]", got)
+		}
+		if h.Diagnostics.UnknownCustomNames != nil {
+			t.Fatalf("name spec UnknownCustomNames = %q, want nil", h.Diagnostics.UnknownCustomNames)
+		}
+		wantOrphans := []OrphanNameMatch{{Spec: "Summary", FieldIDs: []string{"summary"}}}
+		if !reflect.DeepEqual(h.Diagnostics.OrphanNameMatches, wantOrphans) {
+			t.Fatalf("name spec OrphanNameMatches = %+v, want %+v", h.Diagnostics.OrphanNameMatches, wantOrphans)
+		}
+
+		c, _ = newHistoryTestClient(t, body)
+		h, err = c.GetIssueHistory(ctx, "PROJ-123", HistoryOptions{Fields: []string{"customfield_10601", "summary"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := historyPairs(h); !slices.Equal(got, []string{"1:Team"}) {
+			t.Fatalf("exact ID pairs = %q, want [1:Team]", got)
+		}
+		if !slices.Equal(h.Diagnostics.UnknownCustomNames, []string{"Summary"}) {
+			t.Fatalf("exact ID UnknownCustomNames = %q, want [Summary]", h.Diagnostics.UnknownCustomNames)
+		}
+		if h.Diagnostics.OrphanNameMatches != nil {
+			t.Fatalf("exact ID OrphanNameMatches = %+v, want nil", h.Diagnostics.OrphanNameMatches)
+		}
+	})
 	t.Run("rename hints respect time filter", func(t *testing.T) {
 		c, _ := newHistoryTestClient(t, string(readFixture(t, "history_issue.json")))
 		h, err := c.GetIssueHistory(ctx, "PROJ-123", HistoryOptions{

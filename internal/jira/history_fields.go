@@ -285,6 +285,7 @@ type fieldRule struct {
 	candidates []Field
 	byName     bool
 	knownName  bool
+	exactID    bool
 }
 
 type fieldFilter struct {
@@ -302,12 +303,17 @@ func newFieldFilter(x *fieldIndex, specs []string) *fieldFilter {
 		}
 		cands := x.candidates(spec)
 		known := isHistoryKnownName(spec)
+		exactID := false
+		if x != nil {
+			_, exactID = x.byExactID[spec]
+		}
 		f.rules = append(f.rules, fieldRule{
 			spec:       spec,
 			foldedSpec: foldKey(spec),
 			candidates: cands,
 			byName:     known || len(cands) == 0,
 			knownName:  known,
+			exactID:    exactID,
 		})
 	}
 	return f
@@ -337,6 +343,23 @@ func (f *fieldFilter) matches(it HistoryItem) bool {
 		}
 	}
 	return false
+}
+
+func (f *fieldFilter) orphanRule(it HistoryItem, x *fieldIndex) *fieldRule {
+	if f == nil || it.FieldType != "custom" || it.FieldID != "" {
+		return nil
+	}
+	itemField := foldKey(it.Field)
+	if itemField == "" || x.isCurrentCustomName(it.Field) {
+		return nil
+	}
+	for i := range f.rules {
+		r := &f.rules[i]
+		if !r.byName && !r.exactID && len(r.candidates) > 0 && itemField == r.foldedSpec {
+			return r
+		}
+	}
+	return nil
 }
 
 func (f *fieldFilter) ambiguous() []AmbiguousSpec {

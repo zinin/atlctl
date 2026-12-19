@@ -59,7 +59,7 @@ atlctl jira issue history PROJ-123 --json
 Limits (read the warnings on stderr):
 - History records only changes made through Jira events. Computed or scripted fields and values written around events never appear, so the current value may differ from the last entry.
 - Values set when the issue was created have no entries. A field with a value but no entries was most likely set at creation (see `created` in `jira issue get`).
-- Jira Data Center stores field names, not IDs: older entries of a renamed custom field use its old name. When `--field` targets a custom field, atlctl prints a `hint:` with custom field names from the history that are not current fields; add the old name to `--field`.
+- Jira Data Center stores field names, not IDs: older entries of a renamed custom field use its old name. When `--field` targets a custom field, atlctl prints a `hint:` with custom field names from the history that are not current fields; add the old name to `--field`. If that old name is also the name of a current field, `--field` with the name returns the entries of both and warns; pass the field ID to get only the current field.
 - When several fields share a name, history cannot tell them apart: with `--field`, atlctl warns about such names and keeps all their entries. `field_id` in `--json` is resolved by atlctl and is empty when it cannot be determined (shared names, old or deleted fields, pseudo-fields).
 
 ## Searching with JQL

@@ -174,6 +174,12 @@ func historyWarnings(h *jira.IssueHistory) []string {
 			amb.Spec, strings.Join(amb.FieldIDs, ", "),
 		))
 	}
+	for _, m := range d.OrphanNameMatches {
+		warnings = append(warnings, fmt.Sprintf(
+			"warning: --field %q also matched history entries of a renamed or deleted custom field with this name; pass a field ID (%s) to get only current fields",
+			m.Spec, strings.Join(m.FieldIDs, ", "),
+		))
+	}
 	for _, sh := range d.SharedNames {
 		warnings = append(warnings, fmt.Sprintf(
 			"warning: history field name %q is shared by fields %s; Jira Data Center stores only names in history, so these changes may belong to any of them",

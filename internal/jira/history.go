@@ -191,6 +191,8 @@ func (c *Client) GetIssueHistory(ctx context.Context, key string, opts HistoryOp
 		finalRecords = make([]HistoryRecord, 0, len(step7))
 		sharedSeen := make(map[string]struct{})
 		var shared []SharedName
+		orphanSeen := make(map[string]struct{})
+		var orphans []OrphanNameMatch
 		wantsRename := filter.wantsRenameHint()
 		unknownSeen := make(map[string]struct{})
 		var unknown []string
@@ -214,6 +216,22 @@ func (c *Client) GetIssueHistory(ctx context.Context, key string, opts HistoryOp
 					}
 					continue
 				}
+				if rule := filter.orphanRule(it, idx); rule != nil {
+					kept = append(kept, it)
+					if _, dup := orphanSeen[rule.spec]; !dup {
+						orphanSeen[rule.spec] = struct{}{}
+						ids := make([]string, 0, len(rule.candidates))
+						for _, c := range rule.candidates {
+							ids = append(ids, c.ID)
+						}
+						slices.Sort(ids)
+						orphans = append(orphans, OrphanNameMatch{
+							Spec:     rule.spec,
+							FieldIDs: ids,
+						})
+					}
+					continue
+				}
 				if wantsRename && it.FieldType == "custom" {
 					k := foldKey(it.Field)
 					if k != "" && k != "epic child" && !idx.isCurrentCustomName(it.Field) {
@@ -232,6 +250,10 @@ func (c *Client) GetIssueHistory(ctx context.Context, key string, opts HistoryOp
 		if len(shared) > 0 {
 			slices.SortFunc(shared, func(a, b SharedName) int { return cmp.Compare(a.Name, b.Name) })
 			diag.SharedNames = shared
+		}
+		if len(orphans) > 0 {
+			slices.SortFunc(orphans, func(a, b OrphanNameMatch) int { return cmp.Compare(a.Spec, b.Spec) })
+			diag.OrphanNameMatches = orphans
 		}
 		if len(unknown) > 0 {
 			slices.Sort(unknown)

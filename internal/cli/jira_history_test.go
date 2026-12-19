@@ -288,6 +288,18 @@ func TestHistoryWarningsCapsRenameHint(t *testing.T) {
 	}
 }
 
+func TestHistoryWarningsOrphanNameMatch(t *testing.T) {
+	got := historyWarnings(&jira.IssueHistory{
+		Diagnostics: jira.HistoryDiagnostics{
+			OrphanNameMatches: []jira.OrphanNameMatch{{Spec: "Summary", FieldIDs: []string{"summary"}}},
+		},
+	})
+	want := `warning: --field "Summary" also matched history entries of a renamed or deleted custom field with this name; pass a field ID (summary) to get only current fields`
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("got %q, want [%q]", got, want)
+	}
+}
+
 func TestFormatIssueHistoryTextAuthorLabelsAndEmptyItems(t *testing.T) {
 	res := profile.Resolved{ProfileName: "personal", InstanceURL: "https://jira.example.com"}
 	h := &jira.IssueHistory{Key: "PROJ-1", Summary: "S", Total: 3, Shown: 3, Histories: []jira.HistoryRecord{
