@@ -274,15 +274,16 @@ type HistoryItem struct {
 // HistoryDiagnostics carries structured warnings and hints from history filtering.
 // Slices are nil when there is nothing to report (tests compare with reflect.DeepEqual).
 type HistoryDiagnostics struct {
-	Fetched            int               // records Jira returned
-	ReportedTotal      int               // changelog.total (0 when absent)
-	UnmatchedFields    []string          // typo candidates, in spec order
-	UnmatchedAuthors   []string          // author values with no author in the full history
-	AmbiguousFields    []AmbiguousSpec   // spec matched both system and custom fields
-	OrphanNameMatches  []OrphanNameMatch // name specs that also selected entries of a renamed or deleted custom field
-	SharedNames        []SharedName      // shown items whose name several current custom fields share
-	UnknownCustomNames []string          // rename-hint candidates, sorted, deduplicated, uncapped
-	UnparsedDates      int               // records dropped by time bounds because created did not parse
+	Fetched            int                // records Jira returned
+	ReportedTotal      int                // changelog.total (0 when absent)
+	UnmatchedFields    []string           // typo candidates, in spec order
+	UnmatchedAuthors   []string           // author values with no author in the full history
+	AmbiguousFields    []AmbiguousSpec    // spec matched both system and custom fields
+	OrphanNameMatches  []OrphanNameMatch  // name specs that also selected entries of a renamed or deleted custom field
+	PseudoFieldClashes []PseudoFieldClash // specs naming a history pseudo-field that a current custom field also uses
+	SharedNames        []SharedName       // shown items whose name several current custom fields share
+	UnknownCustomNames []string           // rename-hint candidates, sorted, deduplicated, uncapped
+	UnparsedDates      int                // records dropped by time bounds because created did not parse
 }
 
 // AmbiguousSpec records a field specifier that matched both system and custom Jira fields.
@@ -296,6 +297,13 @@ type AmbiguousSpec struct {
 type OrphanNameMatch struct {
 	Spec     string
 	FieldIDs []string // sorted IDs of the current fields the spec resolved to
+}
+
+// PseudoFieldClash records a field specifier that names a non-custom Jira history pseudo-field
+// (Workflow, RemoteIssueLink, ProjectImport) and also matches current custom fields with that name.
+type PseudoFieldClash struct {
+	Spec     string
+	FieldIDs []string // sorted IDs of the current custom fields with that name
 }
 
 // SharedName records a custom field name shared by multiple current Jira custom fields.

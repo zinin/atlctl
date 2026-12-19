@@ -405,6 +405,37 @@ func (f *fieldFilter) ambiguous() []AmbiguousSpec {
 	return out
 }
 
+func (f *fieldFilter) pseudoClashes() []PseudoFieldClash {
+	if f == nil {
+		return nil
+	}
+	var out []PseudoFieldClash
+	for _, r := range f.rules {
+		if !historyPseudoFields[r.foldedSpec] || r.foldedSpec == "epic child" {
+			continue
+		}
+		seen := make(map[string]struct{}, len(r.candidates))
+		var ids []string
+		for _, c := range r.candidates {
+			if !c.Custom {
+				continue
+			}
+			if _, dup := seen[c.ID]; !dup {
+				seen[c.ID] = struct{}{}
+				ids = append(ids, c.ID)
+			}
+		}
+		if len(ids) > 0 {
+			slices.Sort(ids)
+			out = append(out, PseudoFieldClash{
+				Spec:     r.spec,
+				FieldIDs: ids,
+			})
+		}
+	}
+	return out
+}
+
 func (f *fieldFilter) unresolved() []string {
 	if f == nil {
 		return nil

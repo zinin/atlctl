@@ -157,6 +157,7 @@ func (c *Client) GetIssueHistory(ctx context.Context, key string, opts HistoryOp
 				}
 			}
 			diag.AmbiguousFields = filter.ambiguous()
+			diag.PseudoFieldClashes = filter.pseudoClashes()
 		}
 	}
 

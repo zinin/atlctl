@@ -356,3 +356,33 @@ func TestFoldKeyEqualFoldSemantics(t *testing.T) {
 		t.Fatalf("lookupByName(\"οδος\") = %+v, want customfield_20001", found)
 	}
 }
+
+func TestFieldFilterPseudoClashes(t *testing.T) {
+	fields := []Field{
+		{ID: "customfield_10900", Name: "Workflow", Custom: true},
+		{ID: "customfield_10901", Name: "Epic Child", Custom: true},
+		{ID: "status", Name: "Status"},
+	}
+	statusOnly := []Field{
+		{ID: "status", Name: "Status"},
+	}
+	cases := []struct {
+		name   string
+		fields []Field
+		specs  []string
+		want   []PseudoFieldClash
+	}{
+		{"Workflow clashes", fields, []string{"Workflow"}, []PseudoFieldClash{{Spec: "Workflow", FieldIDs: []string{"customfield_10900"}}}},
+		{"workflow folded clashes", fields, []string{"workflow"}, []PseudoFieldClash{{Spec: "workflow", FieldIDs: []string{"customfield_10900"}}}},
+		{"exact custom ID", fields, []string{"customfield_10900"}, nil},
+		{"Epic Child ignored", fields, []string{"Epic Child"}, nil},
+		{"ordinary system field", fields, []string{"Status"}, nil},
+		{"Workflow without custom collision", statusOnly, []string{"Workflow"}, nil},
+	}
+	for _, tc := range cases {
+		got := newFieldFilter(newFieldIndex(tc.fields), tc.specs).pseudoClashes()
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("%s: pseudoClashes() = %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}

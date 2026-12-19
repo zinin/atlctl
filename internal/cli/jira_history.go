@@ -180,6 +180,12 @@ func historyWarnings(h *jira.IssueHistory) []string {
 			m.Spec, strings.Join(m.FieldIDs, ", "),
 		))
 	}
+	for _, c := range d.PseudoFieldClashes {
+		warnings = append(warnings, fmt.Sprintf(
+			"warning: --field %q matches both a Jira history pseudo-field (no field ID) and custom field(s) %s with that name; pass a field ID to get only the custom field",
+			c.Spec, strings.Join(c.FieldIDs, ", "),
+		))
+	}
 	for _, sh := range d.SharedNames {
 		warnings = append(warnings, fmt.Sprintf(
 			"warning: history field name %q is shared by fields %s; Jira Data Center stores only names in history, so these changes may belong to any of them",

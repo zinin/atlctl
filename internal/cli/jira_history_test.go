@@ -300,6 +300,18 @@ func TestHistoryWarningsOrphanNameMatch(t *testing.T) {
 	}
 }
 
+func TestHistoryWarningsPseudoFieldClash(t *testing.T) {
+	got := historyWarnings(&jira.IssueHistory{
+		Diagnostics: jira.HistoryDiagnostics{
+			PseudoFieldClashes: []jira.PseudoFieldClash{{Spec: "Workflow", FieldIDs: []string{"customfield_10900"}}},
+		},
+	})
+	want := `warning: --field "Workflow" matches both a Jira history pseudo-field (no field ID) and custom field(s) customfield_10900 with that name; pass a field ID to get only the custom field`
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("got %q, want [%q]", got, want)
+	}
+}
+
 func TestFormatIssueHistoryTextAuthorLabelsAndEmptyItems(t *testing.T) {
 	res := profile.Resolved{ProfileName: "personal", InstanceURL: "https://jira.example.com"}
 	h := &jira.IssueHistory{Key: "PROJ-1", Summary: "S", Total: 3, Shown: 3, Histories: []jira.HistoryRecord{
