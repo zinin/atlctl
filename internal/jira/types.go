@@ -128,14 +128,15 @@ type Issue struct {
 
 // SearchItem represents one row in a Jira JQL search result (§9.4).
 type SearchItem struct {
-	Key         string            `json:"key"`
-	Type        string            `json:"type"`
-	Status      string            `json:"status"`
-	Priority    string            `json:"priority"`
-	Assignee    *User             `json:"assignee"`
-	Updated     string            `json:"updated"`
-	Summary     string            `json:"summary"`
-	ExtraFields map[string]string `json:"extra_fields,omitempty"`
+	Key          string            `json:"key"`
+	Type         string            `json:"type"`
+	Status       string            `json:"status"`
+	Priority     string            `json:"priority"`
+	Assignee     *User             `json:"assignee"`
+	Updated      string            `json:"updated"`
+	Summary      string            `json:"summary"`
+	ExtraFields  map[string]string `json:"extra_fields,omitempty"`
+	CustomFields map[string]string `json:"custom_fields,omitempty"`
 }
 
 // SearchResult holds paginated JQL search results (§9.4).

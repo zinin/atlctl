@@ -644,3 +644,31 @@ func TestCLIErrorHintsAttachedAtCLILayer(t *testing.T) {
 		t.Fatalf("expected wiki attachment list hint, got code=%d err=%q", code, errOut)
 	}
 }
+
+func TestJiraSearchJSONCustomFieldsMirrorExtraFields(t *testing.T) {
+	cfgPath, _, _, cleanup := setupStage1TestEnv(t, "tok")
+	defer cleanup()
+	tmp := t.TempDir()
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", nil, "jira", "search", "project = PROJ", "--fields", "Epic Link", "--json")
+	if code != 0 {
+		t.Fatalf("search failed: code=%d err=%q", code, errOut)
+	}
+	var env struct {
+		Data struct {
+			Issues []struct {
+				CustomFields map[string]string `json:"custom_fields"`
+				ExtraFields  map[string]string `json:"extra_fields"`
+			} `json:"issues"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatal(err)
+	}
+	if got := env.Data.Issues[0]; got.CustomFields["Epic Link"] != "PROJ-50" || got.ExtraFields["Epic Link"] != "PROJ-50" {
+		t.Fatalf("expected both keys with Epic Link: %+v", got)
+	}
+	_, out, _ = runCLI(t, cfgPath, tmp, "", nil, "jira", "search", "project = PROJ", "--json")
+	if strings.Contains(out, "custom_fields") || strings.Contains(out, "extra_fields") {
+		t.Fatalf("without --fields neither key may appear: %s", out)
+	}
+}

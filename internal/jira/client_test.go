@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -420,5 +421,35 @@ func TestDuplicateCustomFieldNamesAmbiguityAndDisambiguation(t *testing.T) {
 			all.CustomFields["Unique Field"] != "Solo" {
 			t.Fatalf("run %d values mismatch: %+v", run, all.CustomFields)
 		}
+	}
+}
+
+func TestSearchCustomFieldsMirrorExtraFields(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/rest/api/2/field" {
+			_, _ = w.Write(readFixture(t, "fields.json"))
+			return
+		}
+		_, _ = w.Write(readFixture(t, "search.json"))
+	}))
+	defer srv.Close()
+	hc, _ := httpx.New(httpx.Options{BaseURL: srv.URL, Token: config.NewSecret("tok")})
+	c := New(hc)
+	res, err := c.Search(context.Background(), SearchOptions{JQL: "project = PROJ", Limit: 1, ExtraFields: []string{"Epic Link"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := res.Issues[0]
+	if it.CustomFields["Epic Link"] != "PROJ-50" || !maps.Equal(it.CustomFields, it.ExtraFields) {
+		t.Fatalf("custom_fields must mirror extra_fields: %+v vs %+v", it.CustomFields, it.ExtraFields)
+	}
+	it.CustomFields["Epic Link"] = "changed"
+	if it.ExtraFields["Epic Link"] != "PROJ-50" {
+		t.Fatal("custom_fields must be a separate map copy")
+	}
+	res, err = c.Search(context.Background(), SearchOptions{JQL: "project = PROJ", Limit: 1})
+	if err != nil || res.Issues[0].CustomFields != nil || res.Issues[0].ExtraFields != nil {
+		t.Fatalf("without extra fields both maps must be nil: %+v err=%v", res.Issues[0], err)
 	}
 }

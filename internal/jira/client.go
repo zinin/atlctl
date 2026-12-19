@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strconv"
@@ -392,6 +393,7 @@ func (c *Client) Search(ctx context.Context, opts SearchOptions) (*SearchResult,
 					})
 				}
 				item.ExtraFields = buildCustomFieldsMap(entries)
+				item.CustomFields = maps.Clone(item.ExtraFields)
 			}
 			out.Issues = append(out.Issues, item)
 			if len(out.Issues) >= limit {
