@@ -77,6 +77,10 @@ func newJiraIssueHistoryCmd(a *app) *cobra.Command {
 					"--since is after --until; the time range is empty", "")
 			}
 
+			if _, err := profile.ParseJiraTarget(args[0]); err != nil {
+				return err
+			}
+
 			res, jc, target, err := a.resolveJira(cmd.Context(), args[0], "")
 			if err != nil {
 				return err

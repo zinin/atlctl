@@ -55,16 +55,22 @@ func TestJiraIssueHistoryTextGoldenAndOutputFiles(t *testing.T) {
 		t.Fatalf("golden mismatch code=%d err=%q\n--- got ---\n%s\n--- want ---\n%s", code, errOut, out, want)
 	}
 	txt := filepath.Join(tmp, "h.txt")
-	code, out, _ = runCLI(t, cfgPath, tmp, "", nil, "jira", "issue", "history", "PROJ-123", "-o", txt)
-	raw, _ := os.ReadFile(txt)
-	if code != 0 || !strings.HasPrefix(out, "written: "+txt+" (") || string(raw) != want {
-		t.Fatalf("-o text: code=%d out=%q", code, out)
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil, "jira", "issue", "history", "PROJ-123", "-o", txt)
+	raw, err := os.ReadFile(txt)
+	if err != nil {
+		t.Fatalf("-o text read %s: %v", txt, err)
+	}
+	if code != 0 || errOut != "" || !strings.HasPrefix(out, "written: "+txt+" (") || string(raw) != want {
+		t.Fatalf("-o text: code=%d err=%q out=%q", code, errOut, out)
 	}
 	js := filepath.Join(tmp, "h.json")
-	code, _, _ = runCLI(t, cfgPath, tmp, "", nil, "jira", "issue", "history", "PROJ-123", "--json", "-o", js)
-	raw, _ = os.ReadFile(js)
-	if code != 0 || !strings.Contains(string(raw), `"key": "PROJ-123"`) {
-		t.Fatalf("-o json: code=%d\n%s", code, raw)
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil, "jira", "issue", "history", "PROJ-123", "--json", "-o", js)
+	raw, err = os.ReadFile(js)
+	if err != nil {
+		t.Fatalf("-o json read %s: %v", js, err)
+	}
+	if code != 0 || errOut != "" || !strings.Contains(string(raw), `"key": "PROJ-123"`) {
+		t.Fatalf("-o json: code=%d err=%q\n%s", code, errOut, raw)
 	}
 }
 
@@ -121,7 +127,9 @@ func TestJiraIssueHistoryReverseAndURLTarget(t *testing.T) {
 			} `json:"histories"`
 		} `json:"data"`
 	}
-	_ = json.Unmarshal([]byte(out), &env)
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatal(err)
+	}
 	got := []string{}
 	for _, h := range env.Data.Histories {
 		got = append(got, h.ID)
@@ -129,9 +137,13 @@ func TestJiraIssueHistoryReverseAndURLTarget(t *testing.T) {
 	if !slices.Equal(got, []string{"10007", "10006", "10005", "10004", "10003", "10002", "10001"}) {
 		t.Fatalf("reverse order = %q", got)
 	}
-	_, out, _ = runCLI(t, cfgPath, t.TempDir(), "", nil, "jira", "issue", "history", "PROJ-123", "--reverse")
-	if lines := strings.Split(out, "\n"); !strings.HasPrefix(lines[3], "2026-12-04 10:00+03:00") {
-		t.Fatalf("text reverse first row: %q", lines[3])
+	code, out, errOut = runCLI(t, cfgPath, t.TempDir(), "", nil, "jira", "issue", "history", "PROJ-123", "--reverse")
+	if code != 0 || errOut != "" {
+		t.Fatalf("text reverse failed: code=%d err=%q", code, errOut)
+	}
+	lines := strings.Split(out, "\n")
+	if len(lines) <= 3 || !strings.HasPrefix(lines[3], "2026-12-04 10:00+03:00") {
+		t.Fatalf("text reverse first row: lines=%q", lines)
 	}
 
 	// Identical created timestamps must be in exact inverse order under --reverse.
@@ -156,8 +168,12 @@ func TestJiraIssueHistoryReverseAndURLTarget(t *testing.T) {
 			} `json:"histories"`
 		} `json:"data"`
 	}
-	_ = json.Unmarshal([]byte(ascOut), &ascEnv)
-	_ = json.Unmarshal([]byte(revOut), &revEnv)
+	if err := json.Unmarshal([]byte(ascOut), &ascEnv); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(revOut), &revEnv); err != nil {
+		t.Fatal(err)
+	}
 	ascIDs := make([]string, 0, len(ascEnv.Data.Histories))
 	for _, h := range ascEnv.Data.Histories {
 		ascIDs = append(ascIDs, h.ID)
@@ -289,23 +305,53 @@ func TestJiraIssueHistoryUsageErrorsSendNoRequests(t *testing.T) {
 	url, hits := newHistoryCLIServer(t, mustReadTestdata(t, "jira", "history_issue.json"), 0)
 	cfgPath := writeTestConfig(t, url, false, "tok")
 	cases := []struct {
-		args []string
-		want string
+		args     []string
+		wantCode string
+		want     string
+		wantHint string
 	}{
-		{[]string{"not-a-key"}, "invalid Jira target"},
-		{[]string{"PROJ-123", "--since", "2026/12/01"}, `invalid --since value "2026/12/01"`},
-		{[]string{"PROJ-123", "--since", ""}, `invalid --since value ""`},
-		{[]string{"PROJ-123", "--until", "tomorrow"}, `invalid --until value "tomorrow"`},
-		{[]string{"PROJ-123", "--until", " "}, `invalid --until value " "`},
-		{[]string{"PROJ-123", "--since", "2026-12-02", "--until", "2026-12-01"}, "--since is after --until"},
-		{[]string{"PROJ-123", "--field", ""}, "--field requires a non-empty field name or ID"},
-		{[]string{"PROJ-123", "--field", " , "}, "--field requires a non-empty field name or ID"},
-		{[]string{"PROJ-123", "--author", "  "}, "--author requires a non-empty username, user key, or display name"},
+		{[]string{""}, "invalid_jira_target", "invalid Jira target", ""},
+		{[]string{"   "}, "invalid_jira_target", "invalid Jira target", ""},
+		{[]string{"not-a-key"}, "invalid_jira_target", "invalid Jira target", ""},
+		{[]string{"PROJ-123", "--since", "2026/12/01"}, "invalid_time", `invalid --since value "2026/12/01"`, historyTimeBoundHint},
+		{[]string{"PROJ-123", "--since", ""}, "invalid_time", `invalid --since value ""`, historyTimeBoundHint},
+		{[]string{"PROJ-123", "--until", "tomorrow"}, "invalid_time", `invalid --until value "tomorrow"`, historyTimeBoundHint},
+		{[]string{"PROJ-123", "--until", " "}, "invalid_time", `invalid --until value " "`, historyTimeBoundHint},
+		{[]string{"PROJ-123", "--since", "2026-12-02", "--until", "2026-12-01"}, "invalid_time_range", "--since is after --until", ""},
+		{[]string{"PROJ-123", "--field", ""}, "empty_field_filter", "--field requires a non-empty field name or ID", ""},
+		{[]string{"PROJ-123", "--field", " , "}, "empty_field_filter", "--field requires a non-empty field name or ID", ""},
+		{[]string{"PROJ-123", "--author", "  "}, "empty_author_filter", "--author requires a non-empty username, user key, or display name", ""},
 	}
 	for _, tc := range cases {
 		code, _, errOut := runCLI(t, cfgPath, t.TempDir(), "", nil, append([]string{"jira", "issue", "history"}, tc.args...)...)
 		if code != output.ExitUsage || !strings.Contains(errOut, tc.want) {
 			t.Fatalf("%v: code=%d err=%q", tc.args, code, errOut)
+		}
+		if tc.wantHint != "" && !strings.Contains(errOut, tc.wantHint) {
+			t.Fatalf("%v: missing hint %q in stderr=%q", tc.args, tc.wantHint, errOut)
+		}
+
+		jsonArgs := append(append([]string{"jira", "issue", "history"}, tc.args...), "--json")
+		code, out, errOut := runCLI(t, cfgPath, t.TempDir(), "", nil, jsonArgs...)
+		if code != output.ExitUsage || out != "" {
+			t.Fatalf("%v --json: code=%d out=%q err=%q", tc.args, code, out, errOut)
+		}
+		var env struct {
+			Error struct {
+				Code     string `json:"code"`
+				ExitCode int    `json:"exit_code"`
+				Message  string `json:"message"`
+				Hint     string `json:"hint"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(errOut), &env); err != nil {
+			t.Fatalf("%v --json: invalid error JSON: %v\n%s", tc.args, err, errOut)
+		}
+		if env.Error.Code != tc.wantCode || env.Error.ExitCode != output.ExitUsage || !strings.Contains(env.Error.Message, tc.want) {
+			t.Fatalf("%v --json: error=%+v, want code=%q msg~=%q", tc.args, env.Error, tc.wantCode, tc.want)
+		}
+		if tc.wantHint != "" && env.Error.Hint != tc.wantHint {
+			t.Fatalf("%v --json: hint=%q, want %q", tc.args, env.Error.Hint, tc.wantHint)
 		}
 	}
 	if n := hits.Load(); n != 0 {

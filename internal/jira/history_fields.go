@@ -212,6 +212,20 @@ func (x *fieldIndex) sharedCustomIDs(name string) []string {
 	return ids
 }
 
+func fieldSpecDedupKey(trimmed string, x *fieldIndex) string {
+	cands := x.candidates(trimmed)
+	if len(cands) == 0 {
+		return foldKey(trimmed)
+	}
+	var b strings.Builder
+	b.WriteString(foldKey(trimmed))
+	for _, c := range cands {
+		b.WriteByte('\x00')
+		b.WriteString(c.ID)
+	}
+	return b.String()
+}
+
 func splitFieldSpecs(raw []string, x *fieldIndex, historyNames map[string]bool) []string {
 	var out []string
 	seen := make(map[string]struct{})
@@ -220,7 +234,7 @@ func splitFieldSpecs(raw []string, x *fieldIndex, historyNames map[string]bool) 
 		if trimmed == "" {
 			return
 		}
-		k := foldKey(trimmed)
+		k := fieldSpecDedupKey(trimmed, x)
 		if _, dup := seen[k]; dup {
 			return
 		}
@@ -318,11 +332,26 @@ func (f *fieldFilter) ambiguous() []AmbiguousSpec {
 				hasSystem = true
 			}
 		}
+		sysID, isHistSys := historySystemNameToID[r.foldedSpec]
+		if isHistSys && hasCustom {
+			hasSystem = true
+		}
 		if hasSystem && hasCustom {
-			ids := make([]string, 0, len(r.candidates))
+			seen := make(map[string]struct{}, len(r.candidates)+1)
+			ids := make([]string, 0, len(r.candidates)+1)
 			for _, c := range r.candidates {
-				ids = append(ids, c.ID)
+				if _, dup := seen[c.ID]; !dup {
+					seen[c.ID] = struct{}{}
+					ids = append(ids, c.ID)
+				}
 			}
+			if isHistSys {
+				if _, dup := seen[sysID]; !dup {
+					seen[sysID] = struct{}{}
+					ids = append(ids, sysID)
+				}
+			}
+			slices.Sort(ids)
 			out = append(out, AmbiguousSpec{
 				Spec:     r.spec,
 				FieldIDs: ids,

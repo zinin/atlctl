@@ -118,6 +118,10 @@ func TestGetIssueHistoryFieldFilterAndDiagnostics(t *testing.T) {
 		{"system vs custom ambiguity", []string{"Environment"}, []string{"10006:environment", "10006:Environment"}, []string{"Old Due Window"},
 			nil, []AmbiguousSpec{{Spec: "Environment", FieldIDs: []string{"customfield_10700", "environment"}}}, nil},
 		{"system only", []string{"environment"}, []string{"10006:environment"}, nil, nil, nil, nil},
+		{"exact id followed by broader cased name", []string{"environment", "Environment"}, []string{"10006:environment", "10006:Environment"}, []string{"Old Due Window"},
+			nil, []AmbiguousSpec{{Spec: "Environment", FieldIDs: []string{"customfield_10700", "environment"}}}, nil},
+		{"comma-separated exact id and broader cased name", []string{"environment,Environment"}, []string{"10006:environment", "10006:Environment"}, []string{"Old Due Window"},
+			nil, []AmbiguousSpec{{Spec: "Environment", FieldIDs: []string{"customfield_10700", "environment"}}}, nil},
 		{"typo", []string{"Stauts"}, []string{}, []string{"Old Due Window"}, nil, nil, []string{"Stauts"}},
 		{"pseudo field", []string{"Workflow"}, []string{"10006:Workflow"}, nil, nil, nil, nil},
 		{"comma inside a field name", []string{"Готовность, %"}, []string{"10006:Готовность, %"}, []string{"Old Due Window"}, nil, nil, nil},
@@ -241,13 +245,16 @@ func TestGetIssueHistoryEdgeResponses(t *testing.T) {
 		}
 	})
 	t.Run("unparsed created", func(t *testing.T) {
-		body := issue("PROJ-123", `,"changelog":{"total":2,"histories":[`+rec("1", "garbage", status)+`,`+rec("2", "2026-12-02T10:00:00.000+0300", status)+`]}`)
+		body := issue("PROJ-123", `,"changelog":{"total":3,"histories":[`+
+			rec("3", "2026-12-03T10:00:00.000+0300", status)+`,`+
+			rec("2", "2026-12-02T10:00:00.000+0300", status)+`,`+
+			rec("1", "garbage", status)+`]}`)
 		c, _ := newHistoryTestClient(t, body)
 		h, err := c.GetIssueHistory(ctx, "PROJ-123", HistoryOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(historyIDs(h), []string{"1", "2"}) {
+		if !slices.Equal(historyIDs(h), []string{"3", "2", "1"}) {
 			t.Fatalf("no time filter keeps server order: %q", historyIDs(h))
 		}
 		c, _ = newHistoryTestClient(t, body)
@@ -255,7 +262,7 @@ func TestGetIssueHistoryEdgeResponses(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(historyIDs(h), []string{"2"}) || h.Diagnostics.UnparsedDates != 1 {
+		if !slices.Equal(historyIDs(h), []string{"3", "2"}) || h.Diagnostics.UnparsedDates != 1 {
 			t.Fatalf("time filter drops unparsed records: %q %+v", historyIDs(h), h.Diagnostics)
 		}
 	})

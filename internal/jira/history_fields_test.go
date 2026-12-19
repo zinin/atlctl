@@ -21,6 +21,8 @@ func TestDeriveHistoryFieldID(t *testing.T) {
 	x := loadHistoryIndex(t)
 	cases := []struct{ typ, name, server, want string }{
 		{"jira", "status", "", "status"},
+		{"jira", "Status", "", "status"},
+		{"jira", "fixversions", "", "fixVersions"},
 		{"jira", "Fix Version", "", "fixVersions"},
 		{"jira", "Version", "", "versions"},
 		{"jira", "Component", "", "components"},
@@ -124,6 +126,11 @@ func TestSplitFieldSpecs(t *testing.T) {
 		{[]string{"Old, Name"}, []string{"Old, Name"}},
 		{[]string{"status,Sprint"}, []string{"status", "Sprint"}},
 		{[]string{" status , ", "Status"}, []string{"status"}},
+		{[]string{"environment", "Environment"}, []string{"environment", "Environment"}},
+		{[]string{"environment,Environment"}, []string{"environment", "Environment"}},
+		{[]string{"Environment", "environment"}, []string{"Environment", "environment"}},
+		{[]string{"ENVIRONMENT", "Environment"}, []string{"ENVIRONMENT"}},
+		{[]string{"customfield_10700", "CUSTOMFIELD_10700"}, []string{"customfield_10700"}},
 		{[]string{"Old Due Window,Due Window"}, []string{"Old Due Window", "Due Window"}},
 		{[]string{"Foo, Bar"}, []string{"Foo", "Bar"}},
 		{[]string{"", " , "}, []string{}},
@@ -213,9 +220,40 @@ func TestFieldFilterDiagnostics(t *testing.T) {
 	if !f.wantsRenameHint() {
 		t.Fatal("custom candidate or unresolved spec must want the rename hint")
 	}
+	if !newFieldFilter(x, []string{"Sprint"}).wantsRenameHint() {
+		t.Fatal("custom-only spec must want the rename hint")
+	}
+	if !newFieldFilter(x, []string{"Typo"}).wantsRenameHint() {
+		t.Fatal("unresolved-only spec must want the rename hint")
+	}
 	g := newFieldFilter(x, []string{"status", "Workflow", "Epic Child"})
 	if g.wantsRenameHint() || g.unresolved() != nil || g.ambiguous() != nil {
 		t.Fatalf("system-only specs need no diagnostics: %+v %+v %v", g.unresolved(), g.ambiguous(), g.wantsRenameHint())
+	}
+
+	// Custom field named after a Jira history service name (e.g. "Link") mixes system and custom items.
+	customLinkIdx := newFieldIndex([]Field{
+		{ID: "issuelinks", Name: "Linked Issues", Custom: false},
+		{ID: "customfield_10900", Name: "Link", Custom: true},
+	})
+	lf := newFieldFilter(customLinkIdx, []string{"Link"})
+	sysLink := HistoryItem{FieldType: "jira", Field: "Link", FieldID: "issuelinks"}
+	customLink := HistoryItem{FieldType: "custom", Field: "Link", FieldID: "customfield_10900"}
+	if !lf.matches(sysLink) || !lf.matches(customLink) {
+		t.Fatal("Link filter must match both system Link and custom Link")
+	}
+	wantLinkAmb := []AmbiguousSpec{{Spec: "Link", FieldIDs: []string{"customfield_10900", "issuelinks"}}}
+	if got := lf.ambiguous(); !reflect.DeepEqual(got, wantLinkAmb) {
+		t.Fatalf("Link ambiguous() = %+v, want %+v", got, wantLinkAmb)
+	}
+	if got := newFieldFilter(customLinkIdx, []string{"customfield_10900"}).ambiguous(); got != nil {
+		t.Fatalf("exact custom ID must not be ambiguous: %+v", got)
+	}
+	if got := newFieldFilter(customLinkIdx, []string{"issuelinks"}).ambiguous(); got != nil {
+		t.Fatalf("exact system ID must not be ambiguous: %+v", got)
+	}
+	if got := newFieldFilter(x, []string{"Link"}).ambiguous(); got != nil {
+		t.Fatalf("history system name without custom collision must not be ambiguous: %+v", got)
 	}
 }
 

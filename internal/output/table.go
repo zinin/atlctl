@@ -105,7 +105,7 @@ func Truncate(s string, maxRunes int) string {
 }
 
 // OneLine normalizes s to a single line by collapsing whitespace runs, trimming
-// surrounding whitespace, replacing C0/C1 control characters with U+FFFD, and
+// surrounding whitespace, replacing C0/C1/DEL control characters with U+FFFD, and
 // truncating to maxRunes (if > 0). The boolean result is true only when runes
 // were cut by truncation. Safe for untrusted values printed outside Table.
 func OneLine(s string, maxRunes int) (string, bool) {
