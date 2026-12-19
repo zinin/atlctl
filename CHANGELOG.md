@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Jira issue history:** `jira issue history TARGET` reads the change history (the History tab) via `expand=changelog`: who changed which field and when, with old and new values. Filters `--field` (name or ID, category-aware, with a hint for renamed custom fields and warnings for typos, ambiguous and shared names), `--since`/`--until`, `--author`, `--reverse`; `--json` (`schema_version: 1`) and `-o FILE`.
+- `jira search --json` also returns requested fields under `custom_fields`, like `jira issue get --json`; `extra_fields` stays for compatibility.
+
+### Changed
+- `jira issue get --all-fields` text output shortens each custom field value to one line of at most 120 characters, with a hint to use `--fields NAME|ID` or `--json` for full values; JSON output is unchanged.
+
 ## [0.2.0] - 2026-12-07
 
 ### Added

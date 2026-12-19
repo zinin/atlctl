@@ -115,6 +115,7 @@ atlctl doctor
 
 Read & metadata:
 - `atlctl jira issue get TARGET [--fields LIST] [--all-fields] [--comments N|all] [-o FILE]`
+- `atlctl jira issue history TARGET [--field F]... [--since DATE] [--until DATE] [--author USER]... [--reverse] [-o FILE]`
 - `atlctl jira search JQL [--limit N] [--start N] [--fields LIST] [-o FILE]`
 - `atlctl jira comment get TARGET COMMENT_ID [--rendered]`
 - `atlctl jira issue transitions TARGET`

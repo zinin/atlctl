@@ -12,7 +12,7 @@
 ## `-o FILE`
 
 - `wiki page get -o FILE`: writes **only the page body** (Markdown or storage XHTML) to `FILE`, and writes metadata plus `body: <path> (<bytes> bytes, <lines> lines, <format>)` to `stdout`.
-- Other read commands (`jira issue get`, `jira search`, `wiki search`, `wiki space list`, `wiki space get`): write the entire output to `FILE` and print `written: <path> (<bytes> bytes)` to `stdout`.
+- Other read commands (`jira issue get`, `jira issue history`, `jira search`, `wiki search`, `wiki space list`, `wiki space get`): write the entire output to `FILE` and print `written: <path> (<bytes> bytes)` to `stdout`.
 - `-o -` is rejected (exit code `2`).
 
 ## `--json` Mode
@@ -31,6 +31,8 @@ All `--json` responses use a versioned envelope:
 ```
 
 - On write preview (without `--yes`), exit code is `10` and `data` contains `{"preview": true, "operation": "...", "target": {...}, "changes": {...}, "warnings": [...]}`.
+- Requested fields (`--fields`) are under `custom_fields` in both `jira issue get --json` and `jira search --json` (`jira search` also keeps `extra_fields` for compatibility).
+- `jira issue history --json`: `{"key", "summary", "total", "shown", "truncated"?, "histories": [{"id", "created", "author": {...} | null, "items": [{"field", "field_id", "field_type", "from", "from_string", "to", "to_string"}]}]}`; `total` counts the issue's history records, `shown` those after filters, and `truncated: true` appears only when Jira returned fewer records than it reported.
 
 ## `--debug`
 

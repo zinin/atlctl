@@ -1,6 +1,6 @@
 ---
 name: cli
-description: Use whenever reading, searching, commenting on, creating, updating, moving, restoring, deleting, transitioning, linking, downloading or uploading attachments, or working with Jira or Confluence Data Center issues, pages, spaces, comments, labels, fields, transitions, or wiki content through the atlctl CLI.
+description: Use whenever reading, searching, commenting on, creating, updating, moving, restoring, deleting, transitioning, linking, downloading or uploading attachments, or working with Jira or Confluence Data Center issues, issue change history (who changed which field and when), pages, spaces, comments, labels, fields, transitions, or wiki content through the atlctl CLI.
 ---
 
 # atlctl — Jira & Confluence Data Center CLI
@@ -41,6 +41,8 @@ If `atlctl` is missing or older than `0.2.0`, switch to the `setup` skill (`/atl
 
 ### Read
 - Jira: `atlctl jira issue get PROJ-123` (`--comments all`, `--fields ...`, `-o file.txt`) / `jira search 'JQL'` / `jira comment get PROJ-123 ID --rendered`
+- Jira change history: `atlctl jira issue history PROJ-123` (`--field F`, `--since DATE`, `--until DATE`, `--author USER`, `--reverse`, `--json`)
+- Change history and the History tab → `jira issue history`, never a browser.
 - Jira metadata: `jira issue transitions PROJ-123` / `jira project meta PROJ --type Bug` / `jira field search Q` / `jira field options F --issue PROJ-123` / `jira user search Q --project PROJ` / `jira link types` / `jira project components PROJ`
 - Wiki: `atlctl wiki page get 123456` or `'SPACE:Title'` (`--format storage -o page.xml`, `--version N`) / `wiki page versions 123456` / `wiki page children 123456 --all` / `wiki space list` / `wiki space get KEY` / `wiki search --text 'words' --space S` / `wiki comment list 123456`
 - Attachments: `atlctl jira|wiki attachment list TARGET` / `attachment download TARGET --only image/,.log`

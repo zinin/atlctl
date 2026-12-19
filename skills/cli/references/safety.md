@@ -58,6 +58,7 @@ Allow read subcommands and force `ask` whenever `--yes` or a file-write flag (`-
       "Bash(atlctl doctor*)",
       "Bash(atlctl jira issue get *)",
       "Bash(atlctl jira issue transitions *)",
+      "Bash(atlctl jira issue history *)",
       "Bash(atlctl jira comment get *)",
       "Bash(atlctl jira project meta *)",
       "Bash(atlctl jira project components *)",
@@ -106,6 +107,7 @@ Add only read command prefixes to `permissions.allow`; write commands (and anyth
       "command(atlctl doctor)",
       "command(atlctl jira issue get)",
       "command(atlctl jira issue transitions)",
+      "command(atlctl jira issue history)",
       "command(atlctl jira comment get)",
       "command(atlctl jira project meta)",
       "command(atlctl jira project components)",
@@ -130,7 +132,7 @@ Add only read command prefixes to `permissions.allow`; write commands (and anyth
 }
 ```
 
-Note: Prefix rules cannot exclude flags, so allowing `jira issue get`, `jira search`, `wiki page get`, `wiki search`, `wiki space list`, `wiki space get`, and the `attachment download` commands also allows `-o FILE`/`--dir DIR` writes of untrusted content to any path the user can write. Leave those commands out of `permissions.allow` if you want them to prompt.
+Note: Prefix rules cannot exclude flags, so allowing `jira issue get`, `jira issue history`, `jira search`, `wiki page get`, `wiki search`, `wiki space list`, `wiki space get`, and the `attachment download` commands also allows `-o FILE`/`--dir DIR` writes of untrusted content to any path the user can write. Leave those commands out of `permissions.allow` if you want them to prompt.
 
 ### OpenAI Codex CLI (`~/.codex/rules/default.rules`)
 
@@ -139,6 +141,7 @@ Use Starlark `prefix_rule` (`forbidden > prompt > allow`) — allow read subcomm
 ```python
 prefix_rule(pattern=["atlctl", "jira", "issue", "get"], decision="allow")
 prefix_rule(pattern=["atlctl", "jira", "issue", "transitions"], decision="allow")
+prefix_rule(pattern=["atlctl", "jira", "issue", "history"], decision="allow")
 prefix_rule(pattern=["atlctl", "jira", "comment", "get"], decision="allow")
 prefix_rule(pattern=["atlctl", "jira", "project", "meta"], decision="allow")
 prefix_rule(pattern=["atlctl", "jira", "project", "components"], decision="allow")
@@ -184,7 +187,7 @@ prefix_rule(pattern=["atlctl", "wiki", "space", "create"], decision="prompt")
 prefix_rule(pattern=["atlctl", "wiki", "space", "update"], decision="prompt")
 ```
 
-Note: Prefix rules cannot exclude flags, so allowing `jira issue get`, `jira search`, `wiki page get`, `wiki search`, `wiki space list`, `wiki space get`, and the `attachment download` commands also allows `-o FILE`/`--dir DIR` writes of untrusted content to any path the user can write. Omit those rules if you want them to prompt.
+Note: Prefix rules cannot exclude flags, so allowing `jira issue get`, `jira issue history`, `jira search`, `wiki page get`, `wiki search`, `wiki space list`, `wiki space get`, and the `attachment download` commands also allows `-o FILE`/`--dir DIR` writes of untrusted content to any path the user can write. Omit those rules if you want them to prompt.
 
 ### OpenCode v2 (`~/.config/opencode/opencode.json` or `opencode.jsonc`)
 
@@ -205,6 +208,7 @@ OpenCode v2 ships with a default base policy of `{ "action": "*", "resource": "*
     { "action": "shell", "resource": "atlctl doctor *", "effect": "allow" },
     { "action": "shell", "resource": "atlctl jira issue get *", "effect": "allow" },
     { "action": "shell", "resource": "atlctl jira issue transitions *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl jira issue history *", "effect": "allow" },
     { "action": "shell", "resource": "atlctl jira comment get *", "effect": "allow" },
     { "action": "shell", "resource": "atlctl jira project meta *", "effect": "allow" },
     { "action": "shell", "resource": "atlctl jira project components *", "effect": "allow" },
