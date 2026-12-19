@@ -1,0 +1,45 @@
+{
+  "id": "10123",
+  "key": "PROJ-123",
+  "fields": {"summary": "Upload fails for files with spaces"},
+  "changelog": {
+    "startAt": 0, "maxResults": 7, "total": 7,
+    "histories": [
+      {"id": "10001", "author": {"name": "ipetrov", "key": "JIRAUSER10100", "displayName": "Ivan Petrov", "active": true},
+       "created": "2026-11-28T10:05:00.000+0300",
+       "items": [
+         {"field": "status", "fieldtype": "jira", "from": "1", "fromString": "Open", "to": "3", "toString": "In Progress"},
+         {"field": "assignee", "fieldtype": "jira", "from": null, "fromString": null, "to": "ipetrov", "toString": "Ivan Petrov"}]},
+      {"id": "10002", "created": "2026-11-29T09:00:00.000+0300",
+       "items": [
+         {"field": "Sprint", "fieldtype": "custom", "from": "1", "fromString": "Sprint 1", "to": "2", "toString": "Sprint 2"}]},
+      {"id": "10004", "author": {"name": "osidorov", "key": "JIRAUSER10300", "displayName": "[X] Oleg Sidorov (Inactive)", "active": false},
+       "created": "2026-12-01T09:12:45.432+0300",
+       "items": [
+         {"field": "Old Due Window", "fieldtype": "custom", "from": null, "fromString": null, "to": "2026-12-15", "toString": "15/Dec/26"},
+         {"field": "description", "fieldtype": "jira", "from": null, "fromString": "Reproduced on *develop*.", "to": null,
+          "toString": "Reproduced on *develop* with {{a b.txt}}.\nSteps:\n1. Upload a file whose name contains spaces\n2. Observe HTTP 500 from the upload endpoint"}]},
+      {"id": "10003", "author": null, "created": "2026-11-30T13:31:00.000+0300",
+       "items": [
+         {"field": "Fix Version", "fieldtype": "jira", "from": null, "fromString": null, "to": "10400", "toString": "1.4"},
+         {"field": "Link", "fieldtype": "jira", "from": null, "fromString": null, "to": "PROJ-124", "toString": "This issue blocks PROJ-124"}]},
+      {"id": "10005", "author": {"name": "asmirnova", "key": "JIRAUSER10200", "displayName": "Anna Smirnova", "active": true},
+       "created": "2026-12-02T18:40:00.000+0300",
+       "items": [
+         {"field": "Due Window", "fieldtype": "custom", "from": "2026-12-15", "fromString": "15/Dec/26", "to": "2026-12-20", "toString": "20/Dec/26"},
+         {"field": "Team", "fieldtype": "custom", "from": "1", "fromString": "Alpha", "to": "2", "toString": "Beta"}]},
+      {"id": "10006", "author": {"name": "ipetrov", "key": "JIRAUSER10100", "displayName": "Ivan Petrov", "active": true},
+       "created": "2026-12-03T08:00:00.000+0300",
+       "items": [
+         {"field": "environment", "fieldtype": "jira", "from": null, "fromString": "staging", "to": null, "toString": "production"},
+         {"field": "Environment", "fieldtype": "custom", "from": null, "fromString": "A", "to": null, "toString": "B"},
+         {"field": "WorklogId", "fieldtype": "jira", "from": null, "fromString": null, "to": "30001", "toString": "30001"},
+         {"field": "WorklogTimeSpent", "fieldtype": "jira", "from": "3600", "fromString": "3600", "to": "7200", "toString": "7200"},
+         {"field": "Готовность, %", "fieldtype": "custom", "from": null, "fromString": "10", "to": null, "toString": "20"},
+         {"field": "Workflow", "fieldtype": "jira", "from": "10000", "fromString": "Default", "to": "10100", "toString": "Software"},
+         {"field": "priority", "fieldtype": "jira", "from": "3", "fromString": "", "to": "2", "toString": "High"}]},
+      {"id": "10007", "author": {"name": "ipetrov", "key": "JIRAUSER10100", "displayName": "Ivan Petrov", "active": true},
+       "created": "2026-12-04T10:00:00.000+0300", "items": []}
+    ]
+  }
+}
