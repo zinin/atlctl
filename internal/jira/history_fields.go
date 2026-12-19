@@ -1,0 +1,363 @@
+package jira
+
+import (
+	"cmp"
+	"slices"
+	"strings"
+)
+
+var historySystemNameToID = map[string]string{
+	"fix version":      "fixVersions",
+	"version":          "versions",
+	"component":        "components",
+	"link":             "issuelinks",
+	"key":              "issuekey",
+	"worklogid":        "worklog",
+	"worklogtimespent": "worklog",
+}
+
+var historyPseudoFields = map[string]bool{
+	"workflow":        true,
+	"remoteissuelink": true,
+	"projectimport":   true,
+	"epic child":      true,
+}
+
+func foldKey(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+func isHistoryKnownName(spec string) bool {
+	k := foldKey(spec)
+	if _, ok := historySystemNameToID[k]; ok {
+		return true
+	}
+	return historyPseudoFields[k]
+}
+
+type fieldIndex struct {
+	byExactID        map[string]Field
+	byFoldID         map[string][]Field
+	byFoldName       map[string][]Field
+	systemByFoldID   map[string]Field
+	customByFoldName map[string][]Field
+}
+
+func newFieldIndex(fields []Field) *fieldIndex {
+	x := &fieldIndex{
+		byExactID:        make(map[string]Field, len(fields)),
+		byFoldID:         make(map[string][]Field, len(fields)),
+		byFoldName:       make(map[string][]Field, len(fields)),
+		systemByFoldID:   make(map[string]Field, len(fields)),
+		customByFoldName: make(map[string][]Field, len(fields)),
+	}
+	sorted := append([]Field(nil), fields...)
+	slices.SortFunc(sorted, func(a, b Field) int { return cmp.Compare(a.ID, b.ID) })
+	seenID := make(map[string]struct{}, len(sorted))
+	for _, f := range sorted {
+		if strings.TrimSpace(f.ID) == "" {
+			continue
+		}
+		if _, dup := seenID[f.ID]; dup {
+			continue
+		}
+		seenID[f.ID] = struct{}{}
+		x.byExactID[f.ID] = f
+
+		fid := foldKey(f.ID)
+		x.byFoldID[fid] = append(x.byFoldID[fid], f)
+		if !f.Custom {
+			if _, exists := x.systemByFoldID[fid]; !exists {
+				x.systemByFoldID[fid] = f
+			}
+		}
+
+		fname := foldKey(f.Name)
+		if fname != "" {
+			x.byFoldName[fname] = append(x.byFoldName[fname], f)
+			if f.Custom {
+				x.customByFoldName[fname] = append(x.customByFoldName[fname], f)
+			}
+		}
+	}
+	return x
+}
+
+func (x *fieldIndex) lookupByID(spec string) (Field, bool) {
+	if x == nil {
+		return Field{}, false
+	}
+	trimmed := strings.TrimSpace(spec)
+	if trimmed == "" {
+		return Field{}, false
+	}
+	if f, ok := x.byExactID[trimmed]; ok {
+		return f, true
+	}
+	if fs := x.byFoldID[foldKey(trimmed)]; len(fs) > 0 {
+		return fs[0], true
+	}
+	return Field{}, false
+}
+
+func (x *fieldIndex) lookupByName(spec string) []Field {
+	if x == nil {
+		return nil
+	}
+	k := foldKey(spec)
+	if k == "" {
+		return nil
+	}
+	fs := x.byFoldName[k]
+	if len(fs) == 0 {
+		return nil
+	}
+	return append([]Field(nil), fs...)
+}
+
+func (x *fieldIndex) deriveFieldID(fieldType, name, serverID string) string {
+	if s := strings.TrimSpace(serverID); s != "" {
+		return s
+	}
+	k := foldKey(name)
+	if k == "" {
+		return ""
+	}
+	if fieldType != "custom" {
+		if id, ok := historySystemNameToID[k]; ok {
+			return id
+		}
+		if x == nil {
+			return ""
+		}
+		if f, ok := x.byExactID[strings.TrimSpace(name)]; ok && !f.Custom {
+			return f.ID
+		}
+		if f, ok := x.systemByFoldID[k]; ok {
+			return f.ID
+		}
+		return ""
+	}
+	if x == nil {
+		return ""
+	}
+	if fs := x.customByFoldName[k]; len(fs) == 1 {
+		return fs[0].ID
+	}
+	return ""
+}
+
+func (x *fieldIndex) candidates(spec string) []Field {
+	if x == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(spec)
+	if trimmed == "" {
+		return nil
+	}
+	if f, ok := x.byExactID[trimmed]; ok {
+		return []Field{f}
+	}
+	k := foldKey(trimmed)
+	idMatches := x.byFoldID[k]
+	nameMatches := x.byFoldName[k]
+	if len(idMatches) == 0 && len(nameMatches) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(idMatches)+len(nameMatches))
+	out := make([]Field, 0, len(idMatches)+len(nameMatches))
+	for _, f := range idMatches {
+		if _, dup := seen[f.ID]; !dup {
+			seen[f.ID] = struct{}{}
+			out = append(out, f)
+		}
+	}
+	for _, f := range nameMatches {
+		if _, dup := seen[f.ID]; !dup {
+			seen[f.ID] = struct{}{}
+			out = append(out, f)
+		}
+	}
+	slices.SortFunc(out, func(a, b Field) int { return cmp.Compare(a.ID, b.ID) })
+	return out
+}
+
+func (x *fieldIndex) isCurrentCustomName(name string) bool {
+	if x == nil {
+		return false
+	}
+	k := foldKey(name)
+	if k == "" {
+		return false
+	}
+	return len(x.customByFoldName[k]) > 0
+}
+
+func (x *fieldIndex) sharedCustomIDs(name string) []string {
+	if x == nil {
+		return nil
+	}
+	k := foldKey(name)
+	if k == "" {
+		return nil
+	}
+	fs := x.customByFoldName[k]
+	if len(fs) < 2 {
+		return nil
+	}
+	ids := make([]string, 0, len(fs))
+	for _, f := range fs {
+		ids = append(ids, f.ID)
+	}
+	return ids
+}
+
+func splitFieldSpecs(raw []string, x *fieldIndex, historyNames map[string]bool) []string {
+	var out []string
+	seen := make(map[string]struct{})
+	add := func(s string) {
+		trimmed := strings.TrimSpace(s)
+		if trimmed == "" {
+			return
+		}
+		k := foldKey(trimmed)
+		if _, dup := seen[k]; dup {
+			return
+		}
+		seen[k] = struct{}{}
+		out = append(out, trimmed)
+	}
+
+	for _, v := range raw {
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			continue
+		}
+		if len(x.candidates(trimmed)) > 0 || isHistoryKnownName(trimmed) || historyNames[foldKey(trimmed)] {
+			add(trimmed)
+			continue
+		}
+		for _, part := range strings.Split(v, ",") {
+			add(part)
+		}
+	}
+	return out
+}
+
+type fieldRule struct {
+	spec       string
+	foldedSpec string
+	candidates []Field
+	byName     bool
+	knownName  bool
+}
+
+type fieldFilter struct {
+	rules []fieldRule
+}
+
+func newFieldFilter(x *fieldIndex, specs []string) *fieldFilter {
+	f := &fieldFilter{
+		rules: make([]fieldRule, 0, len(specs)),
+	}
+	for _, raw := range specs {
+		spec := strings.TrimSpace(raw)
+		if spec == "" {
+			continue
+		}
+		cands := x.candidates(spec)
+		known := isHistoryKnownName(spec)
+		f.rules = append(f.rules, fieldRule{
+			spec:       spec,
+			foldedSpec: foldKey(spec),
+			candidates: cands,
+			byName:     known || len(cands) == 0,
+			knownName:  known,
+		})
+	}
+	return f
+}
+
+func (f *fieldFilter) matches(it HistoryItem) bool {
+	if f == nil || len(f.rules) == 0 {
+		return false
+	}
+	itemField := foldKey(it.Field)
+	isCustom := it.FieldType == "custom"
+	for _, r := range f.rules {
+		if r.byName && itemField != "" && itemField == r.foldedSpec {
+			return true
+		}
+		for _, cand := range r.candidates {
+			if cand.Custom {
+				if isCustom && ((it.FieldID != "" && it.FieldID == cand.ID) ||
+					(it.FieldID == "" && itemField != "" && itemField == foldKey(cand.Name))) {
+					return true
+				}
+			} else {
+				if !isCustom && it.FieldID != "" && it.FieldID == cand.ID {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (f *fieldFilter) ambiguous() []AmbiguousSpec {
+	if f == nil {
+		return nil
+	}
+	var out []AmbiguousSpec
+	for _, r := range f.rules {
+		var hasSystem, hasCustom bool
+		for _, c := range r.candidates {
+			if c.Custom {
+				hasCustom = true
+			} else {
+				hasSystem = true
+			}
+		}
+		if hasSystem && hasCustom {
+			ids := make([]string, 0, len(r.candidates))
+			for _, c := range r.candidates {
+				ids = append(ids, c.ID)
+			}
+			out = append(out, AmbiguousSpec{
+				Spec:     r.spec,
+				FieldIDs: ids,
+			})
+		}
+	}
+	return out
+}
+
+func (f *fieldFilter) unresolved() []string {
+	if f == nil {
+		return nil
+	}
+	var out []string
+	for _, r := range f.rules {
+		if len(r.candidates) == 0 && !r.knownName {
+			out = append(out, r.spec)
+		}
+	}
+	return out
+}
+
+func (f *fieldFilter) wantsRenameHint() bool {
+	if f == nil {
+		return false
+	}
+	for _, r := range f.rules {
+		if len(r.candidates) == 0 && !r.knownName {
+			return true
+		}
+		for _, c := range r.candidates {
+			if c.Custom {
+				return true
+			}
+		}
+	}
+	return false
+}

@@ -416,6 +416,7 @@ func (c *Client) resolveFieldSpecs(ctx context.Context, specs []string) ([]strin
 	if err != nil {
 		return nil, nil, err
 	}
+	idx := newFieldIndex(fields)
 	var ids []string
 	labels := map[string]string{}
 	for _, rawSpec := range specs {
@@ -423,20 +424,9 @@ func (c *Client) resolveFieldSpecs(ctx context.Context, specs []string) ([]strin
 		if spec == "" {
 			continue
 		}
-		var matched *Field
-		for i := range fields {
-			if strings.EqualFold(fields[i].ID, spec) {
-				matched = &fields[i]
-				break
-			}
-		}
-		if matched == nil {
-			var nameMatches []*Field
-			for i := range fields {
-				if strings.EqualFold(fields[i].Name, spec) {
-					nameMatches = append(nameMatches, &fields[i])
-				}
-			}
+		matched, ok := idx.lookupByID(spec)
+		if !ok {
+			nameMatches := idx.lookupByName(spec)
 			switch len(nameMatches) {
 			case 0:
 				return nil, nil, output.NewError(output.ExitUsage, "unknown_field",
@@ -448,7 +438,6 @@ func (c *Client) resolveFieldSpecs(ctx context.Context, specs []string) ([]strin
 				for _, f := range nameMatches {
 					matchedIDs = append(matchedIDs, f.ID)
 				}
-				slices.Sort(matchedIDs)
 				return nil, nil, output.NewError(output.ExitUsage, "ambiguous_field",
 					fmt.Sprintf("Jira field name %q matches several fields: %s", spec, strings.Join(matchedIDs, ", ")),
 					"pass the field ID instead of the name")

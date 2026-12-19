@@ -1,5 +1,7 @@
 package jira
 
+import "time"
+
 // ServerInfo holds Jira DC /rest/api/2/serverInfo metadata.
 type ServerInfo struct {
 	BaseURL        string `json:"base_url"`
@@ -235,3 +237,61 @@ type Component struct {
 
 // Permissions maps Jira permission keys (e.g. "DELETE_ISSUES") to whether the user holds them.
 type Permissions map[string]bool
+
+// IssueHistory holds the normalized changelog of a Jira issue.
+type IssueHistory struct {
+	Key         string             `json:"key"`
+	Summary     string             `json:"summary"`
+	Total       int                `json:"total"`
+	Shown       int                `json:"shown"`
+	Truncated   bool               `json:"truncated,omitempty"`
+	Histories   []HistoryRecord    `json:"histories"`
+	Diagnostics HistoryDiagnostics `json:"-"`
+}
+
+// HistoryRecord represents one changelog entry on a Jira issue.
+type HistoryRecord struct {
+	ID        string        `json:"id"`
+	Created   string        `json:"created"`
+	Author    *User         `json:"author"`
+	Items     []HistoryItem `json:"items"`
+	createdAt time.Time     // parsed created; zero when createdOK is false
+	createdOK bool
+}
+
+// HistoryItem represents one field change inside a HistoryRecord.
+type HistoryItem struct {
+	Field         string `json:"field"`
+	FieldID       string `json:"field_id"`
+	FieldType     string `json:"field_type"`
+	From          string `json:"from"`
+	FromString    string `json:"from_string"`
+	To            string `json:"to"`
+	ToString      string `json:"to_string"`
+	serverFieldID bool   // FieldID came from Jira's fieldId
+}
+
+// HistoryDiagnostics carries structured warnings and hints from history filtering.
+// Slices are nil when there is nothing to report (tests compare with reflect.DeepEqual).
+type HistoryDiagnostics struct {
+	Fetched            int             // records Jira returned
+	ReportedTotal      int             // changelog.total (0 when absent)
+	UnmatchedFields    []string        // typo candidates, in spec order
+	UnmatchedAuthors   []string        // author values with no author in the full history
+	AmbiguousFields    []AmbiguousSpec // spec matched both system and custom fields
+	SharedNames        []SharedName    // shown items whose name several current custom fields share
+	UnknownCustomNames []string        // rename-hint candidates, sorted, deduplicated, uncapped
+	UnparsedDates      int             // records dropped by time bounds because created did not parse
+}
+
+// AmbiguousSpec records a field specifier that matched both system and custom Jira fields.
+type AmbiguousSpec struct {
+	Spec     string
+	FieldIDs []string // sorted
+}
+
+// SharedName records a custom field name shared by multiple current Jira custom fields.
+type SharedName struct {
+	Name     string
+	FieldIDs []string // sorted
+}
