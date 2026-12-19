@@ -168,8 +168,9 @@ func newJiraIssueGetCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			extraFields := splitCSV(fieldsFlag)
 			issue, err := jc.GetIssue(cmd.Context(), target.Key, jira.GetIssueOptions{
-				ExtraFields:  splitCSV(fieldsFlag),
+				ExtraFields:  extraFields,
 				AllFields:    allFields,
 				CommentLimit: commentLimit,
 				AllComments:  allComments,
@@ -185,6 +186,7 @@ func newJiraIssueGetCmd(a *app) *cobra.Command {
 				_, _ = fmt.Fprintf(a.rt.Err, "warning: could not fetch remote links for %s: %s\n", issueKey, issue.RemoteLinksError)
 			}
 
+			compactCustom := allFields && len(extraFields) == 0
 			w := a.writer()
 			if a.flags.Output != "" {
 				var content string
@@ -195,14 +197,14 @@ func newJiraIssueGetCmd(a *app) *cobra.Command {
 					}
 					content = string(b)
 				} else {
-					content = formatIssueText(res, issue)
+					content = formatIssueText(res, issue, compactCustom)
 				}
 				return w.WriteToFile(a.flags.Output, content, res.ProfileName, res.InstanceURL)
 			}
 			if w.JSON {
 				return w.WriteJSON(res.ProfileName, res.InstanceURL, issue)
 			}
-			return w.WriteText(formatIssueText(res, issue))
+			return w.WriteText(formatIssueText(res, issue, compactCustom))
 		},
 	}
 	cmd.Flags().StringVar(&fieldsFlag, "fields", "", "Comma-separated extra field names or IDs")
@@ -227,7 +229,7 @@ func parseCommentsFlag(raw string) (int, bool, error) {
 	return n, false, nil
 }
 
-func formatIssueText(res profile.Resolved, issue *jira.Issue) string {
+func formatIssueText(res profile.Resolved, issue *jira.Issue, compactCustom bool) string {
 	var b strings.Builder
 	b.WriteString(output.FormatHeader(res.ProfileName, config.DisplayHost(res.InstanceURL)))
 	b.WriteByte('\n')
@@ -281,8 +283,20 @@ func formatIssueText(res profile.Resolved, issue *jira.Issue) string {
 		}
 		slices.Sort(keys)
 		b.WriteString("Custom fields:\n")
+		anyCut := false
 		for _, k := range keys {
-			fmt.Fprintf(&b, "  %s: %s\n", k, issue.CustomFields[k])
+			val := issue.CustomFields[k]
+			if compactCustom {
+				var cut bool
+				val, cut = output.OneLine(val, 120)
+				if cut {
+					anyCut = true
+				}
+			}
+			fmt.Fprintf(&b, "  %s: %s\n", k, val)
+		}
+		if anyCut {
+			b.WriteString("  (long values shortened; use --fields NAME|ID or --json for full values)\n")
 		}
 	}
 	if len(issue.Subtasks) > 0 {

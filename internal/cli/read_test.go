@@ -12,7 +12,9 @@ import (
 
 	"github.com/zinin/atlctl/internal/config"
 	"github.com/zinin/atlctl/internal/convert"
+	"github.com/zinin/atlctl/internal/jira"
 	"github.com/zinin/atlctl/internal/output"
+	"github.com/zinin/atlctl/internal/profile"
 )
 
 func mustReadTestdata(t *testing.T, parts ...string) []byte {
@@ -670,5 +672,70 @@ func TestJiraSearchJSONCustomFieldsMirrorExtraFields(t *testing.T) {
 	_, out, _ = runCLI(t, cfgPath, tmp, "", nil, "jira", "search", "project = PROJ", "--json")
 	if strings.Contains(out, "custom_fields") || strings.Contains(out, "extra_fields") {
 		t.Fatalf("without --fields neither key may appear: %s", out)
+	}
+}
+
+const allFieldsHint = "  (long values shortened; use --fields NAME|ID or --json for full values)\n"
+
+func TestFormatIssueTextCompactCustomFields(t *testing.T) {
+	res := profile.Resolved{ProfileName: "personal", InstanceURL: "https://jira.example.com"}
+	issue := &jira.Issue{Key: "PROJ-1", Summary: "S", CustomFields: map[string]string{
+		"Development": strings.Repeat("x", 130),
+		"Notes":       "line1\nline2",
+		"Raw":         "a\x1b[31mb",
+	}}
+	compact := formatIssueText(res, issue, true)
+	for _, want := range []string{
+		"  Development: " + strings.Repeat("x", 119) + "…\n",
+		"  Notes: line1 line2\n",
+		"  Raw: a\uFFFD[31mb\n",
+	} {
+		if !strings.Contains(compact, want) {
+			t.Fatalf("compact output missing %q:\n%s", want, compact)
+		}
+	}
+	if strings.Count(compact, allFieldsHint) != 1 {
+		t.Fatalf("hint must appear exactly once:\n%s", compact)
+	}
+	full := formatIssueText(res, issue, false)
+	if !strings.Contains(full, "  Development: "+strings.Repeat("x", 130)+"\n") || strings.Contains(full, allFieldsHint) {
+		t.Fatalf("non-compact output must keep full values and no hint:\n%s", full)
+	}
+	short := formatIssueText(res, &jira.Issue{Key: "PROJ-1", CustomFields: map[string]string{"Notes": "line1\nline2"}}, true)
+	if strings.Contains(short, allFieldsHint) {
+		t.Fatalf("collapsing a short multi-line value must not print the hint:\n%s", short)
+	}
+}
+
+func TestJiraIssueGetAllFieldsCompactsLongValues(t *testing.T) {
+	long := strings.Repeat("y", 130)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/rest/api/2/field":
+			_, _ = w.Write([]byte(`[{"id":"customfield_10999","name":"Development","custom":true}]`))
+		case "/rest/api/2/issue/PROJ-9":
+			_, _ = w.Write([]byte(`{"id":"1","key":"PROJ-9","names":{"customfield_10999":"Development"},"fields":{"summary":"S","customfield_10999":"` + long + `"}}`))
+		case "/rest/api/2/issue/PROJ-9/remotelink":
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	cfgPath := writeTestConfig(t, srv.URL, false, "tok")
+	tmp := t.TempDir()
+	outFile := filepath.Join(tmp, "issue.txt")
+	code, _, errOut := runCLI(t, cfgPath, tmp, "", nil, "jira", "issue", "get", "PROJ-9", "--all-fields", "--comments", "0", "-o", outFile)
+	if code != 0 {
+		t.Fatalf("get -o failed: code=%d err=%q", code, errOut)
+	}
+	raw, _ := os.ReadFile(outFile)
+	if !strings.Contains(string(raw), "  Development: "+strings.Repeat("y", 119)+"…\n") || !strings.Contains(string(raw), allFieldsHint) {
+		t.Fatalf("-o FILE must use the compact form:\n%s", raw)
+	}
+	code, out, _ := runCLI(t, cfgPath, tmp, "", nil, "jira", "issue", "get", "PROJ-9", "--all-fields", "--fields", "Development", "--comments", "0")
+	if code != 0 || !strings.Contains(out, "  Development: "+long+"\n") || strings.Contains(out, allFieldsHint) {
+		t.Fatalf("--all-fields with --fields must keep full values: code=%d\n%s", code, out)
 	}
 }
