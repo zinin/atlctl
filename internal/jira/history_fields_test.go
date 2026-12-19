@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -316,5 +317,42 @@ func TestHistoryTypesJSONContract(t *testing.T) {
 	}
 	if m2["truncated"] != true {
 		t.Fatalf("truncated=true must be serialized: %s", b2)
+	}
+}
+
+func TestFoldKeyEqualFoldSemantics(t *testing.T) {
+	pairs := []struct {
+		a, b string
+		want bool
+	}{
+		{"ΟΔΟΣ", "οδος", true},
+		{"ſtatus", "Status", true},
+		{"\u212A", "k", true},
+		{"Готовность", "ГОТОВНОСТЬ", true},
+		{"İ", "i", false},
+		{"ı", "i", false},
+		{"Fix Version", "fix version", true},
+	}
+	for _, tc := range pairs {
+		got := foldKey(tc.a) == foldKey(tc.b)
+		equalFold := strings.EqualFold(tc.a, tc.b)
+		if got != equalFold || got != tc.want {
+			t.Fatalf("foldKey(%q)==foldKey(%q) is %v (EqualFold=%v, want=%v)", tc.a, tc.b, got, equalFold, tc.want)
+		}
+	}
+	for k := range historySystemNameToID {
+		if got := foldKey(k); got != k {
+			t.Fatalf("historySystemNameToID key %q folded to %q", k, got)
+		}
+	}
+	for k := range historyPseudoFields {
+		if got := foldKey(k); got != k {
+			t.Fatalf("historyPseudoFields key %q folded to %q", k, got)
+		}
+	}
+	idx := newFieldIndex([]Field{{ID: "customfield_20001", Name: "ΟΔΟΣ", Custom: true}})
+	found := idx.lookupByName("οδος")
+	if len(found) != 1 || found[0].ID != "customfield_20001" {
+		t.Fatalf("lookupByName(\"οδος\") = %+v, want customfield_20001", found)
 	}
 }

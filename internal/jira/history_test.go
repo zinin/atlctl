@@ -97,6 +97,10 @@ func TestGetIssueHistoryNormalizesSortsAndDerivesIDs(t *testing.T) {
 	if assignee.From != "" || assignee.FromString != "" || priority.FromString != "" || priority.From != "3" {
 		t.Fatalf("null/empty values: %+v %+v", assignee, priority)
 	}
+	wantDesc := "Reproduced on *develop* with {{a b.txt}}.\nSteps:\n1. Upload a file whose name contains spaces\n2. Observe HTTP 500 from the upload endpoint"
+	if got := h.Histories[3].Items[1].ToString; got != wantDesc {
+		t.Fatalf("description toString = %q, want %q", got, wantDesc)
+	}
 }
 
 func TestGetIssueHistoryFieldFilterAndDiagnostics(t *testing.T) {
@@ -199,6 +203,28 @@ func TestGetIssueHistoryEdgeResponses(t *testing.T) {
 		}
 		if want := []string{"/rest/api/2/issue/PROJ-123?expand=changelog&fields=summary"}; !slices.Equal(*reqs, want) {
 			t.Fatalf("missing changelog must not fetch /field; requests = %q", *reqs)
+		}
+	})
+	t.Run("empty changelog object", func(t *testing.T) {
+		c, reqs := newHistoryTestClient(t, issue("PROJ-123", `,"changelog":{}`))
+		_, err := c.GetIssueHistory(ctx, "PROJ-123", HistoryOptions{})
+		var ce *output.CLIError
+		if !errors.As(err, &ce) || ce.ExitCode != output.ExitError || ce.Code != "changelog_missing" {
+			t.Fatalf("want changelog_missing exit 1, got %v", err)
+		}
+		if want := []string{"/rest/api/2/issue/PROJ-123?expand=changelog&fields=summary"}; !slices.Equal(*reqs, want) {
+			t.Fatalf("empty changelog object must not fetch /field; requests = %q", *reqs)
+		}
+	})
+	t.Run("null histories", func(t *testing.T) {
+		c, reqs := newHistoryTestClient(t, issue("PROJ-123", `,"changelog":{"total":0,"histories":null}`))
+		_, err := c.GetIssueHistory(ctx, "PROJ-123", HistoryOptions{})
+		var ce *output.CLIError
+		if !errors.As(err, &ce) || ce.ExitCode != output.ExitError || ce.Code != "changelog_missing" {
+			t.Fatalf("want changelog_missing exit 1, got %v", err)
+		}
+		if want := []string{"/rest/api/2/issue/PROJ-123?expand=changelog&fields=summary"}; !slices.Equal(*reqs, want) {
+			t.Fatalf("null histories must not fetch /field; requests = %q", *reqs)
 		}
 	})
 	t.Run("issue error skips fields fetch", func(t *testing.T) {
@@ -341,6 +367,21 @@ func TestGetIssueHistoryEdgeResponses(t *testing.T) {
 		}
 		if !slices.Equal(historyIDs(h), []string{"2", "1"}) {
 			t.Fatalf("stable order: %q", historyIDs(h))
+		}
+	})
+	t.Run("author surrounding whitespace", func(t *testing.T) {
+		body := issue("PROJ-123", `,"changelog":{"total":1,"histories":[`+
+			`{"id":"1","author":{"name":" ipetrov ","key":"JIRAUSER1","displayName":" Ivan Petrov ","active":true},`+
+			`"created":"2026-12-01T10:00:00.000+0300","items":[`+status+`]}]}`)
+		for _, author := range []string{"ipetrov", "Ivan Petrov"} {
+			c, _ := newHistoryTestClient(t, body)
+			h, err := c.GetIssueHistory(ctx, "PROJ-123", HistoryOptions{Authors: []string{author}})
+			if err != nil {
+				t.Fatalf("author %q: %v", author, err)
+			}
+			if got := historyIDs(h); !slices.Equal(got, []string{"1"}) || len(h.Diagnostics.UnmatchedAuthors) != 0 {
+				t.Fatalf("author %q: ids=%q unmatched=%q", author, got, h.Diagnostics.UnmatchedAuthors)
+			}
 		}
 	})
 }

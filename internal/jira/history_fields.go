@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 var historySystemNameToID = map[string]string{
@@ -24,7 +25,27 @@ var historyPseudoFields = map[string]bool{
 }
 
 func foldKey(s string) string {
-	return strings.ToLower(strings.TrimSpace(s))
+	return strings.Map(foldRune, strings.TrimSpace(s))
+}
+
+func foldRune(r rune) rune {
+	minAny := r
+	minLower := rune(-1)
+	if unicode.IsLower(r) {
+		minLower = r
+	}
+	for cur := unicode.SimpleFold(r); cur != r; cur = unicode.SimpleFold(cur) {
+		if cur < minAny {
+			minAny = cur
+		}
+		if unicode.IsLower(cur) && (minLower < 0 || cur < minLower) {
+			minLower = cur
+		}
+	}
+	if minLower >= 0 {
+		return minLower
+	}
+	return minAny
 }
 
 func isHistoryKnownName(spec string) bool {

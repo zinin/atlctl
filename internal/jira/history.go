@@ -62,7 +62,7 @@ func (c *Client) GetIssueHistory(ctx context.Context, key string, opts HistoryOp
 	if _, err := c.http.GetJSON(ctx, path, &raw); err != nil {
 		return nil, err
 	}
-	if raw.Changelog == nil {
+	if raw.Changelog == nil || raw.Changelog.Histories == nil {
 		return nil, output.NewError(output.ExitError, "changelog_missing",
 			fmt.Sprintf("Jira returned no changelog for %s", key), "")
 	}
@@ -287,9 +287,9 @@ func authorMatches(u *User, want string) bool {
 	if u == nil || want == "" {
 		return false
 	}
-	return strings.EqualFold(u.Username, want) ||
-		strings.EqualFold(u.Key, want) ||
-		strings.EqualFold(u.DisplayName, want)
+	return strings.EqualFold(strings.TrimSpace(u.Username), want) ||
+		strings.EqualFold(strings.TrimSpace(u.Key), want) ||
+		strings.EqualFold(strings.TrimSpace(u.DisplayName), want)
 }
 
 func authorMatchesAny(u *User, wants []string) bool {

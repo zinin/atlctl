@@ -92,8 +92,9 @@ func TestJiraIssueHistoryJSONEnvelope(t *testing.T) {
 				ID     string          `json:"id"`
 				Author json.RawMessage `json:"author"`
 				Items  []struct {
-					Field   string `json:"field"`
-					FieldID string `json:"field_id"`
+					Field    string `json:"field"`
+					FieldID  string `json:"field_id"`
+					ToString string `json:"to_string"`
 				} `json:"items"`
 			} `json:"histories"`
 		} `json:"data"`
@@ -110,6 +111,10 @@ func TestJiraIssueHistoryJSONEnvelope(t *testing.T) {
 	}
 	if d.Histories[4].Items[1].Field != "Team" || d.Histories[4].Items[1].FieldID != "" || d.Histories[1].Items[0].FieldID != "customfield_10104" {
 		t.Fatalf("field ids: %+v", d.Histories)
+	}
+	wantDesc := "Reproduced on *develop* with {{a b.txt}}.\nSteps:\n1. Upload a file whose name contains spaces\n2. Observe HTTP 500 from the upload endpoint"
+	if got := d.Histories[3].Items[1].ToString; got != wantDesc {
+		t.Fatalf("description to_string = %q, want %q", got, wantDesc)
 	}
 }
 
@@ -298,6 +303,23 @@ func TestFormatIssueHistoryTextAuthorLabelsAndEmptyItems(t *testing.T) {
 	}
 	if strings.Contains(out, "(Inactive) (inactive)") || !strings.Contains(out, "2026-12-01 12:00+03:00  JIRAUSER1") {
 		t.Fatalf("labels / empty-items row:\n%s", out)
+	}
+}
+
+func TestFormatIssueHistoryTextSanitizesHeaderFields(t *testing.T) {
+	res := profile.Resolved{ProfileName: "personal", InstanceURL: "https://jira.example.com"}
+	h := &jira.IssueHistory{Key: "PROJ-1", Summary: "a\x1b[31mb\nc", Total: 0, Shown: 0}
+	out := formatIssueHistoryText(res, h)
+	if !strings.Contains(out, "\nPROJ-1: a\uFFFD[31mb c\n") {
+		t.Fatalf("missing sanitized header line:\n%s", out)
+	}
+	if strings.Contains(out, "\x1b") {
+		t.Fatalf("output must not contain ESC:\n%q", out)
+	}
+	hKey := &jira.IssueHistory{Key: "PROJ\x1b[31m-1\n", Summary: "S", Total: 0, Shown: 0}
+	outKey := formatIssueHistoryText(res, hKey)
+	if !strings.Contains(outKey, "\nPROJ\uFFFD[31m-1: S\nPROJ\uFFFD[31m-1: no history records\n") || strings.Contains(outKey, "\x1b") {
+		t.Fatalf("key was not sanitized in both lines:\n%q", outKey)
 	}
 }
 

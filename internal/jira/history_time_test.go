@@ -44,6 +44,9 @@ func TestParseTimeBoundFormats(t *testing.T) {
 		"2026-12-01T10:00:05.432+0300",
 		"2026-12-01T10:00:05,432+03:00",
 		"2026-12-01T07:00:05.5Z",
+		"2026-12-01T10:00+05:45",
+		"2026-12-01T10:00-12:00",
+		"2026-12-01T10:00+14:00",
 	}
 	for _, s := range valid {
 		if _, err := ParseTimeBound(s); err != nil {
@@ -65,6 +68,9 @@ func TestParseTimeBoundFormats(t *testing.T) {
 		{"2026-12-01 10:00:05,432", "require an explicit offset"},
 		{"01.12.2026", "unrecognized date or time"},
 		{"2026-12-01Z", "unrecognized date or time"},
+		{"2026-12-01T10:00+00:60", "invalid UTC offset"},
+		{"2026-12-01T10:00:00+24:00", "invalid UTC offset"},
+		{"2026-12-01 10:00-0060", "invalid UTC offset"},
 	}
 	for _, tc := range invalid {
 		_, err := ParseTimeBound(tc.raw)
@@ -169,5 +175,32 @@ func TestNormalizeRFC3339DropsFractionButParseKeepsIt(t *testing.T) {
 	}
 	if got := normalizeRFC3339("   "); got != "" {
 		t.Fatalf("normalizeRFC3339 blank = %q, want empty", got)
+	}
+}
+
+func TestTimeBoundWallClockUsesRecordOffsetAcrossDST(t *testing.T) {
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Skipf("cannot load Europe/Berlin: %v", err)
+	}
+	newYork, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skipf("cannot load America/New_York: %v", err)
+	}
+
+	sinceBound := mustBound(t, "2026-03-29T02:45")
+	springRec := time.Date(2026, 3, 29, 3, 30, 0, 0, berlin)
+	if !sinceBound.AllowsSince(springRec) {
+		t.Fatalf("AllowsSince(%v) with bound 2026-03-29T02:45 = false, want true", springRec)
+	}
+
+	untilBound := mustBound(t, "2026-11-01 01:30")
+	fallParsed, err := time.Parse(time.RFC3339, "2026-11-01T01:15:00-05:00")
+	if err != nil {
+		t.Fatalf("time.Parse: %v", err)
+	}
+	fallRec := fallParsed.In(newYork)
+	if !untilBound.AllowsUntil(fallRec) {
+		t.Fatalf("AllowsUntil(%v) with bound 2026-11-01 01:30 = false, want true", fallRec)
 	}
 }

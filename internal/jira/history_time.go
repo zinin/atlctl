@@ -3,6 +3,7 @@ package jira
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -57,6 +58,7 @@ var (
 	}
 
 	fracSecondRe = regexp.MustCompile(`:\d{2}[.,]\d+`)
+	numOffsetRe  = regexp.MustCompile(`[+-](\d{2}):?(\d{2})$`)
 )
 
 // ParseTimeBound parses a wall-clock or absolute date/time boundary.
@@ -82,6 +84,13 @@ func ParseTimeBound(raw string) (TimeBound, error) {
 		t, err := time.Parse(bl.layout, s)
 		if err != nil {
 			continue
+		}
+		if m := numOffsetRe.FindStringSubmatch(s); m != nil {
+			hh, err1 := strconv.Atoi(m[1])
+			mm, err2 := strconv.Atoi(m[2])
+			if err1 != nil || err2 != nil || hh > 23 || mm > 59 {
+				return TimeBound{}, fmt.Errorf("invalid UTC offset in %q", s)
+			}
 		}
 		unit := bl.unit
 		if hasFrac {
@@ -119,17 +128,22 @@ func (b TimeBound) end(loc *time.Location) time.Time {
 	}
 }
 
+func recordZone(rec time.Time) *time.Location {
+	_, off := rec.Zone()
+	return time.FixedZone("", off)
+}
+
 // AllowsSince reports whether rec is at or after the start of b.
 func (b TimeBound) AllowsSince(rec time.Time) bool {
-	return !rec.Before(b.start(rec.Location()))
+	return !rec.Before(b.start(recordZone(rec)))
 }
 
 // AllowsUntil reports whether rec falls within or before b's inclusive interval.
 func (b TimeBound) AllowsUntil(rec time.Time) bool {
 	if b.unit == unitExact {
-		return !rec.After(b.start(rec.Location()))
+		return !rec.After(b.start(recordZone(rec)))
 	}
-	return rec.Before(b.end(rec.Location()))
+	return rec.Before(b.end(recordZone(rec)))
 }
 
 // TimeRangeEmpty reports whether the [since, until] interval has no points in common.

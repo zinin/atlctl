@@ -210,13 +210,15 @@ func historyWarnings(h *jira.IssueHistory) []string {
 }
 
 func formatIssueHistoryText(res profile.Resolved, h *jira.IssueHistory) string {
+	key, _ := output.OneLine(h.Key, 0)
+	summary, _ := output.OneLine(h.Summary, 0)
 	var b strings.Builder
 	b.WriteString(output.FormatHeader(res.ProfileName, config.DisplayHost(res.InstanceURL)))
 	b.WriteByte('\n')
-	fmt.Fprintf(&b, "%s: %s\n", h.Key, h.Summary)
+	fmt.Fprintf(&b, "%s: %s\n", key, summary)
 	if len(h.Histories) == 0 {
 		if h.Total == 0 {
-			fmt.Fprintf(&b, "%s: no history records\n", h.Key)
+			fmt.Fprintf(&b, "%s: no history records\n", key)
 		} else {
 			b.WriteString("no history records match the filters\n")
 		}
