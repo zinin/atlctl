@@ -878,16 +878,8 @@ func normalizeRFC3339(raw string) string {
 	if raw == "" {
 		return ""
 	}
-	for _, layout := range []string{
-		time.RFC3339Nano,
-		time.RFC3339,
-		"2006-01-02T15:04:05.000-0700",
-		"2006-01-02T15:04:05-0700",
-		"2006-01-02T15:04:05.999999999-0700",
-	} {
-		if t, err := time.Parse(layout, raw); err == nil {
-			return t.Format(time.RFC3339)
-		}
+	if t, ok := parseJiraTime(raw); ok {
+		return t.Format(time.RFC3339)
 	}
 	return raw
 }
