@@ -902,7 +902,7 @@ func (p *confluencePlugin) renderAcImage(_ converter.Context, w converter.Writer
 	if u := findHTMLChild(n, "ri:url"); u != nil {
 		src := strings.TrimSpace(htmlAttr(u, "ri:value"))
 		if src != "" {
-			_, _ = fmt.Fprintf(w, "![%s](%s)", alt, src)
+			_, _ = fmt.Fprintf(w, "![%s](%s)", escapeImageAlt(alt), src)
 		}
 		return converter.RenderSuccess
 	}
