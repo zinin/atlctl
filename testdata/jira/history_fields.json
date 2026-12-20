@@ -1,0 +1,17 @@
+[
+  {"id": "summary", "name": "Summary", "custom": false},
+  {"id": "status", "name": "Status", "custom": false},
+  {"id": "assignee", "name": "Assignee", "custom": false},
+  {"id": "priority", "name": "Priority", "custom": false},
+  {"id": "description", "name": "Description", "custom": false},
+  {"id": "environment", "name": "Environment", "custom": false},
+  {"id": "fixVersions", "name": "Fix Version/s", "custom": false},
+  {"id": "issuelinks", "name": "Linked Issues", "custom": false},
+  {"id": "worklog", "name": "Log Work", "custom": false},
+  {"id": "customfield_10104", "name": "Sprint", "custom": true},
+  {"id": "customfield_10500", "name": "Due Window", "custom": true},
+  {"id": "customfield_10601", "name": "Team", "custom": true},
+  {"id": "customfield_10602", "name": "Team", "custom": true},
+  {"id": "customfield_10700", "name": "Environment", "custom": true},
+  {"id": "customfield_10800", "name": "Готовность, %", "custom": true}
+]

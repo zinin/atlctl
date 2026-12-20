@@ -261,3 +261,31 @@ func TestTableRenderSanitizesControlCharacters(t *testing.T) {
 		t.Fatalf("sanitized row = %q, want %q", lines[1], wantRow)
 	}
 }
+
+func TestOneLine(t *testing.T) {
+	cases := []struct {
+		name, in string
+		max      int
+		want     string
+		cut      bool
+	}{
+		{"collapses whitespace", "  line1\n\n\tline2\r\nline3  ", 80, "line1 line2 line3", false},
+		{"short multiline is not a cut", "a\nb", 120, "a b", false},
+		{"truncates with ellipsis", strings.Repeat("x", 130), 120, strings.Repeat("x", 119) + "…", true},
+		{"exact length is not a cut", strings.Repeat("я", 80), 80, strings.Repeat("я", 80), false},
+		{"C0 escape replaced", "a\x1b[31mb\x00c\x7fd", 80, "a\uFFFD[31mb\uFFFDc\uFFFDd", false},
+		{"C1 CSI replaced", "a\u009bb", 80, "a\uFFFDb", false},
+		{"C1 NEL replaced", "a\u0085b", 80, "a\uFFFDb", false},
+		{"whitespace before control char", "a \x1b", 80, "a \uFFFD", false},
+		{"long input collapses within maxRunes", "a" + strings.Repeat(" ", 20) + "b", 10, "a b", false},
+		{"nbsp is whitespace", "a\u00a0\u00a0b", 80, "a b", false},
+		{"blank", " \n\t ", 80, "", false},
+		{"no limit", strings.Repeat("x", 200), 0, strings.Repeat("x", 200), false},
+	}
+	for _, tc := range cases {
+		got, cut := OneLine(tc.in, tc.max)
+		if got != tc.want || cut != tc.cut {
+			t.Fatalf("%s: OneLine(%q, %d) = (%q, %v), want (%q, %v)", tc.name, tc.in, tc.max, got, cut, tc.want, tc.cut)
+		}
+	}
+}

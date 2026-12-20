@@ -37,6 +37,30 @@ Notes:
 - `jira user search` always uses Data Center `username=` (never cloud `query=`).
 - `jira issue transitions` and `jira project meta --type` cap printed allowed values at 20 (`…`) in text mode; `--json` returns the complete list.
 - `jira field search` places exact matches first; confirm the exact field name or ID before passing `--field`.
+- `jira issue get --all-fields` without `--fields` prints each custom field value on one line in text mode, cut at 120 characters with `…`, and adds a hint line when any value was cut; use `--fields NAME|ID` or `--json` for full values.
+
+## Change History (`jira issue history`)
+
+Use `jira issue history` for the History tab: who changed which field, when, and from what to what. Never open a browser for it.
+
+```bash
+atlctl jira issue history PROJ-123
+atlctl jira issue history PROJ-123 --field Status --field customfield_10500
+atlctl jira issue history PROJ-123 --field "Fix Version/s" --since 2026-12-01 --until "2026-12-15 18:00"
+atlctl jira issue history PROJ-123 --author ipetrov --author asmirnova --reverse
+atlctl jira issue history PROJ-123 --json
+```
+
+- Oldest first; `--reverse` puts the newest first. Text shortens values to one line (80 characters); `--json` returns full values (for example the complete `description` before and after an edit).
+- `--field` takes a field name or ID (repeat it or separate with commas; pass a name that itself contains a comma, such as `Progress, %`, as its own `--field` value). Unknown names are not an error: history keeps deleted fields and old names. Some system fields appear in history under their own labels: `Fix Version` (`fixVersions`), `Version` (`versions`), `Component` (`components`), `Link` (`issuelinks`), `Key` (`issuekey`), `WorklogId` and `WorklogTimeSpent` (both `worklog`). The label selects only its own entries; the field ID or current name selects all labels of that field (`--field worklog` returns both worklog labels). Pseudo-fields without a Jira field (`Workflow`, `RemoteIssueLink`, `ProjectImport`, `Epic Child`) are matched by name. If a current custom field is named `Workflow`, `RemoteIssueLink` or `ProjectImport`, `--field` with that name returns the entries of both and warns; pass the custom field's ID to get only it.
+- `--since`/`--until` accept `YYYY-MM-DD`, `YYYY-MM-DD HH:MM[:SS]` (compared as displayed, in the server's offset) or a timestamp with an offset (`2026-12-01T10:00:00+03:00`, or the `2026-11-28 10:05+03:00` form atlctl prints). Both bounds are inclusive at the given precision.
+- `--author` matches a username, user key, or exact display name; repeat the flag for several authors.
+
+Limits (read the warnings on stderr):
+- History records only changes made through Jira events. Computed or scripted fields and values written around events never appear, so the current value may differ from the last entry.
+- Values set when the issue was created have no entries. A field with a value but no entries was most likely set at creation (see `created` in `jira issue get`).
+- Jira Data Center stores field names, not IDs: older entries of a renamed custom field use its old name. When `--field` targets a custom field, atlctl prints a `hint:` with custom field names from the history that are not current fields; add the old name to `--field`. If that old name is also the name of a current field, `--field` with the name returns the entries of both and warns; pass the field ID to get only the current field.
+- When several fields share a name, history cannot tell them apart: with `--field`, atlctl warns about such names and keeps all their entries. `field_id` in `--json` is resolved by atlctl and is empty when it cannot be determined (shared names, old or deleted fields, pseudo-fields).
 
 ## Searching with JQL
 

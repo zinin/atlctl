@@ -12,7 +12,9 @@ import (
 
 	"github.com/zinin/atlctl/internal/config"
 	"github.com/zinin/atlctl/internal/convert"
+	"github.com/zinin/atlctl/internal/jira"
 	"github.com/zinin/atlctl/internal/output"
+	"github.com/zinin/atlctl/internal/profile"
 )
 
 func mustReadTestdata(t *testing.T, parts ...string) []byte {
@@ -40,7 +42,11 @@ func setupStage1TestEnv(t *testing.T, token string) (cfgPath string, jiraURL str
 			_, _ = w.Write(mustReadTestdata(t, "jira", "fields.json"))
 		case "/rest/api/2/issue/PROJ-123":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(mustReadTestdata(t, "jira", "issue_full.json"))
+			if r.URL.Query().Get("expand") == "changelog" {
+				_, _ = w.Write(mustReadTestdata(t, "jira", "history_issue.json"))
+			} else {
+				_, _ = w.Write(mustReadTestdata(t, "jira", "issue_full.json"))
+			}
 		case "/rest/api/2/issue/PROJ-123/remotelink":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(mustReadTestdata(t, "jira", "remotelinks.json"))
@@ -457,6 +463,7 @@ func TestJSONOutputFileUnescapedAndEnvelopeMetadata(t *testing.T) {
 		outFile  string
 	}{
 		{"jira_issue_get", jiraURL, []string{"jira", "issue", "get", "PROJ-123", "--json"}, filepath.Join(tmp, "issue.json")},
+		{"jira_issue_history", jiraURL, []string{"jira", "issue", "history", "PROJ-123", "--json"}, filepath.Join(tmp, "history.json")},
 		{"jira_search", jiraURL, []string{"jira", "search", "project = PROJ", "--json"}, filepath.Join(tmp, "jsearch.json")},
 		{"wiki_search", wikiURL, []string{"wiki", "search", "--text", "camera", "--json"}, filepath.Join(tmp, "wsearch.json")},
 	} {
@@ -642,5 +649,136 @@ func TestCLIErrorHintsAttachedAtCLILayer(t *testing.T) {
 	code, _, errOut = runCLI(t, cfgPath, tmp, "", nil, "wiki", "attachment", "download", "777", "missing.txt", "--dir", filepath.Join(tmp, "dl"))
 	if code != output.ExitNotFound || !strings.Contains(errOut, "atlctl wiki attachment list 777") {
 		t.Fatalf("expected wiki attachment list hint, got code=%d err=%q", code, errOut)
+	}
+}
+
+func TestJiraSearchJSONCustomFieldsMirrorExtraFields(t *testing.T) {
+	cfgPath, _, _, cleanup := setupStage1TestEnv(t, "tok")
+	defer cleanup()
+	tmp := t.TempDir()
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", nil, "jira", "search", "project = PROJ", "--fields", "Epic Link", "--json")
+	if code != 0 {
+		t.Fatalf("search failed: code=%d err=%q", code, errOut)
+	}
+	var env struct {
+		Data struct {
+			Issues []struct {
+				CustomFields map[string]string `json:"custom_fields"`
+				ExtraFields  map[string]string `json:"extra_fields"`
+			} `json:"issues"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatal(err)
+	}
+	if got := env.Data.Issues[0]; got.CustomFields["Epic Link"] != "PROJ-50" || got.ExtraFields["Epic Link"] != "PROJ-50" {
+		t.Fatalf("expected both keys with Epic Link: %+v", got)
+	}
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil, "jira", "search", "project = PROJ", "--json")
+	if code != 0 || errOut != "" {
+		t.Fatalf("search without --fields failed: code=%d err=%q", code, errOut)
+	}
+	var plainEnv struct {
+		Data struct {
+			Issues []json.RawMessage `json:"issues"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &plainEnv); err != nil || len(plainEnv.Data.Issues) == 0 {
+		t.Fatalf("expected valid JSON with at least 1 issue: err=%v out=%s", err, out)
+	}
+	if strings.Contains(out, "custom_fields") || strings.Contains(out, "extra_fields") {
+		t.Fatalf("without --fields neither key may appear: %s", out)
+	}
+}
+
+const allFieldsHint = "  (long values shortened; use --fields NAME|ID or --json for full values)\n"
+
+func TestFormatIssueTextCompactCustomFields(t *testing.T) {
+	res := profile.Resolved{ProfileName: "personal", InstanceURL: "https://jira.example.com"}
+	issue := &jira.Issue{Key: "PROJ-1", Summary: "S", CustomFields: map[string]string{
+		"Development": strings.Repeat("x", 130),
+		"Notes":       "line1\nline2",
+		"Raw":         "a\x1b[31mb",
+	}}
+	compact := formatIssueText(res, issue, true)
+	for _, want := range []string{
+		"  Development: " + strings.Repeat("x", 119) + "…\n",
+		"  Notes: line1 line2\n",
+		"  Raw: a\uFFFD[31mb\n",
+	} {
+		if !strings.Contains(compact, want) {
+			t.Fatalf("compact output missing %q:\n%s", want, compact)
+		}
+	}
+	if strings.Count(compact, allFieldsHint) != 1 {
+		t.Fatalf("hint must appear exactly once:\n%s", compact)
+	}
+	full := formatIssueText(res, issue, false)
+	if !strings.Contains(full, "  Development: "+strings.Repeat("x", 130)+"\n") || strings.Contains(full, allFieldsHint) {
+		t.Fatalf("non-compact output must keep full values and no hint:\n%s", full)
+	}
+	short := formatIssueText(res, &jira.Issue{Key: "PROJ-1", CustomFields: map[string]string{"Notes": "line1\nline2"}}, true)
+	if strings.Contains(short, allFieldsHint) {
+		t.Fatalf("collapsing a short multi-line value must not print the hint:\n%s", short)
+	}
+}
+
+func TestJiraIssueGetAllFieldsCompactsLongValues(t *testing.T) {
+	long := strings.Repeat("y", 130)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/rest/api/2/project":
+			_, _ = w.Write([]byte(`[{"key":"PROJ"}]`))
+		case "/rest/api/2/field":
+			_, _ = w.Write([]byte(`[{"id":"customfield_10999","name":"Development","custom":true}]`))
+		case "/rest/api/2/issue/PROJ-9":
+			_, _ = w.Write([]byte(`{"id":"1","key":"PROJ-9","names":{"customfield_10999":"Development"},"fields":{"summary":"S","customfield_10999":"` + long + `"}}`))
+		case "/rest/api/2/issue/PROJ-9/remotelink":
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	cfgPath := writeTestConfig(t, srv.URL, false, "tok")
+	tmp := t.TempDir()
+	outFile := filepath.Join(tmp, "issue.txt")
+	code, _, errOut := runCLI(t, cfgPath, tmp, "", nil, "jira", "issue", "get", "PROJ-9", "--all-fields", "--comments", "0", "-o", outFile)
+	if code != 0 || errOut != "" {
+		t.Fatalf("get -o failed: code=%d err=%q", code, errOut)
+	}
+	raw, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatalf("read output file: %v", err)
+	}
+	if !strings.Contains(string(raw), "  Development: "+strings.Repeat("y", 119)+"…\n") || !strings.Contains(string(raw), allFieldsHint) {
+		t.Fatalf("-o FILE must use the compact form:\n%s", raw)
+	}
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", nil, "jira", "issue", "get", "PROJ-9", "--all-fields", "--comments", "0")
+	if code != 0 || errOut != "" || !strings.Contains(out, "  Development: "+strings.Repeat("y", 119)+"…\n") || !strings.Contains(out, allFieldsHint) {
+		t.Fatalf("stdout --all-fields must use the compact form: code=%d err=%q\n%s", code, errOut, out)
+	}
+	code, jsonOut, errOut := runCLI(t, cfgPath, tmp, "", nil, "jira", "issue", "get", "PROJ-9", "--all-fields", "--comments", "0", "--json")
+	if code != 0 || errOut != "" {
+		t.Fatalf("--all-fields --json failed: code=%d err=%q", code, errOut)
+	}
+	if strings.Contains(jsonOut, allFieldsHint) {
+		t.Fatalf("--all-fields --json must not include text hint:\n%s", jsonOut)
+	}
+	var jsonEnv struct {
+		Data struct {
+			CustomFields map[string]string `json:"custom_fields"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(jsonOut), &jsonEnv); err != nil {
+		t.Fatalf("unmarshal --all-fields --json: %v\n%s", err, jsonOut)
+	}
+	if jsonEnv.Data.CustomFields["Development"] != long {
+		t.Fatalf("--all-fields --json must preserve full value, got %q", jsonEnv.Data.CustomFields["Development"])
+	}
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", nil, "jira", "issue", "get", "PROJ-9", "--all-fields", "--fields", "Development", "--comments", "0")
+	if code != 0 || errOut != "" || !strings.Contains(out, "  Development: "+long+"\n") || strings.Contains(out, allFieldsHint) {
+		t.Fatalf("--all-fields with --fields must keep full values: code=%d err=%q\n%s", code, errOut, out)
 	}
 }

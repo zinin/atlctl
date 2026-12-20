@@ -1,0 +1,21 @@
+[personal · <HOST>]
+PROJ-123: Upload fails for files with spaces
+DATE                    AUTHOR               FIELD             FROM                      TO
+2026-11-28 10:05+03:00  ipetrov              status            Open                      In Progress
+2026-11-28 10:05+03:00  ipetrov              assignee          —                         Ivan Petrov
+2026-11-29 09:00+03:00  —                    Sprint            Sprint 1                  Sprint 2
+2026-11-30 13:31+03:00  —                    Fix Version       —                         1.4
+2026-11-30 13:31+03:00  —                    Link              —                         This issue blocks PROJ-124
+2026-12-01 09:12+03:00  osidorov (inactive)  Old Due Window    —                         15/Dec/26
+2026-12-01 09:12+03:00  osidorov (inactive)  description       Reproduced on *develop*.  Reproduced on *develop* with {{a b.txt}}. Steps: 1. Upload a file whose name co…
+2026-12-02 18:40+03:00  asmirnova            Due Window        15/Dec/26                 20/Dec/26
+2026-12-02 18:40+03:00  asmirnova            Team              Alpha                     Beta
+2026-12-03 08:00+03:00  ipetrov              environment       staging                   production
+2026-12-03 08:00+03:00  ipetrov              Environment       A                         B
+2026-12-03 08:00+03:00  ipetrov              WorklogId         —                         30001
+2026-12-03 08:00+03:00  ipetrov              WorklogTimeSpent  3600                      7200
+2026-12-03 08:00+03:00  ipetrov              Готовность, %     10                        20
+2026-12-03 08:00+03:00  ipetrov              Workflow          Default                   Software
+2026-12-03 08:00+03:00  ipetrov              priority          3                         High
+2026-12-04 10:00+03:00  ipetrov              —                 —                         —
+shown 7 of 7 history records
