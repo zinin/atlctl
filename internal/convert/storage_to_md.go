@@ -28,6 +28,7 @@ type StorageToMarkdownOptions struct {
 	BaseURL     string
 	JiraBaseURL string
 	SpaceKey    string
+	// PageID is retained for compatibility; StorageToMarkdown always emits attachment:<filename>.
 	PageID      string
 	ResolveUser UserResolver
 }
@@ -490,7 +491,13 @@ func (p *confluencePlugin) renderTaskBody(ctx converter.Context, bodyNode *html.
 	for ch := bodyNode.FirstChild; ch != nil; ch = ch.NextSibling {
 		if isTaskListChild(ch) {
 			flushHead()
-			appendBlock(ch, false)
+			blankBefore := false
+			if ch.Data == "ol" {
+				if start, err := strconv.Atoi(strings.TrimSpace(htmlAttr(ch, "start"))); err == nil && start != 1 {
+					blankBefore = true
+				}
+			}
+			appendBlock(ch, blankBefore)
 			continue
 		}
 		if isTaskNonListBlockChild(ch) {
@@ -853,7 +860,7 @@ func (p *confluencePlugin) renderAcLink(ctx converter.Context, w converter.Write
 		}
 		if filename != "" {
 			if !isRich {
-				label = escapeAttachmentLabel(label)
+				label = escapePlainLinkText(label)
 			}
 			_, _ = fmt.Fprintf(w, "[%s](%s)", label, encodeAttachmentDest(filename))
 			return converter.RenderSuccess
@@ -895,14 +902,14 @@ func (p *confluencePlugin) renderAcImage(_ converter.Context, w converter.Writer
 	if att := findHTMLChild(n, "ri:attachment"); att != nil {
 		filename := strings.TrimSpace(htmlAttr(att, "ri:filename"))
 		if filename != "" {
-			_, _ = fmt.Fprintf(w, "![%s](%s)", escapeImageAlt(alt), encodeAttachmentDest(filename))
+			_, _ = fmt.Fprintf(w, "![%s](%s)", escapePlainLinkText(alt), encodeAttachmentDest(filename))
 		}
 		return converter.RenderSuccess
 	}
 	if u := findHTMLChild(n, "ri:url"); u != nil {
 		src := strings.TrimSpace(htmlAttr(u, "ri:value"))
 		if src != "" {
-			_, _ = fmt.Fprintf(w, "![%s](%s)", escapeImageAlt(alt), src)
+			_, _ = fmt.Fprintf(w, "![%s](%s)", escapePlainLinkText(alt), src)
 		}
 		return converter.RenderSuccess
 	}
@@ -945,13 +952,13 @@ func shouldEncodeAttachmentRune(r rune) bool {
 		return true
 	}
 	switch r {
-	case '%', '(', ')', '<', '>', '\\', '"', '\'', '#', '?':
+	case '%', '(', ')', '<', '>', '\\', '"', '\'', '#', '?', '&':
 		return true
 	}
 	return false
 }
 
-var attachmentLabelEscaper = strings.NewReplacer(
+var plainLinkTextEscaper = strings.NewReplacer(
 	`\`, `\\`,
 	`[`, `\[`,
 	`]`, `\]`,
@@ -959,14 +966,13 @@ var attachmentLabelEscaper = strings.NewReplacer(
 	`_`, `\_`,
 	"`", "\\`",
 	`~`, `\~`,
+	`<`, `\<`,
+	`>`, `\>`,
+	`&`, `\&`,
 )
 
-func escapeAttachmentLabel(s string) string {
-	return attachmentLabelEscaper.Replace(s)
-}
-
-func escapeImageAlt(s string) string {
-	return attachmentLabelEscaper.Replace(s)
+func escapePlainLinkText(s string) string {
+	return plainLinkTextEscaper.Replace(s)
 }
 
 func (p *confluencePlugin) renderEmoticon(_ converter.Context, w converter.Writer, n *html.Node) converter.RenderStatus {

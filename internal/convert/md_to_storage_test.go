@@ -146,6 +146,31 @@ func TestMarkdownToStorageEscapesEntitiesAndSpecialCases(t *testing.T) {
 			want: `<blockquote><p>[!note] Literal</p></blockquote>`,
 		},
 		{
+			name: "blockquote starting with code span callout marker stays blockquote",
+			md:   "> `[!warning]` literal\n",
+			want: `<blockquote><p><code>[!warning]</code> literal</p></blockquote>`,
+		},
+		{
+			name: "blockquote starting with strong callout marker stays blockquote",
+			md:   "> **[!note]** text\n",
+			want: `<blockquote><p><strong>[!note]</strong> text</p></blockquote>`,
+		},
+		{
+			name: "blockquote starting with link callout marker stays blockquote",
+			md:   "> [!note](https://example.com)\n",
+			want: `<blockquote><p><a href="https://example.com">!note</a></p></blockquote>`,
+		},
+		{
+			name: "blockquote starting with bracketed link callout marker stays blockquote",
+			md:   "> [[!note]](https://example.com)\n",
+			want: `<blockquote><p><a href="https://example.com">[!note]</a></p></blockquote>`,
+		},
+		{
+			name: "callout title with inline markup stays callout",
+			md:   "> [!info] Title with **bold**\n> Body\n",
+			want: `<ac:structured-macro ac:name="info"><ac:parameter ac:name="title">Title with bold</ac:parameter><ac:rich-text-body><p>Body</p></ac:rich-text-body></ac:structured-macro>`,
+		},
+		{
 			name: "escaped link destination and title",
 			md:   `[click](https://example.org/a\(b\)?x=1&amp;y=2 "A \* B &copy;")`,
 			want: `<p><a href="https://example.org/a(b)?x=1&amp;y=2" title="A * B ©">click</a></p>`,
@@ -518,6 +543,76 @@ func TestAttachmentSchemeMarkdownToStorage(t *testing.T) {
 			name: "reject_fragment_image_not_bare_filename",
 			md:   `![alt](attachment:report.pdf#page=2)`,
 			want: `<p><ac:image ac:alt="alt"><ri:url ri:value="attachment:report.pdf#page=2"/></ac:image></p>`,
+		},
+		{
+			name: "reject_nul_control_link",
+			md:   `[label](attachment:%00)`,
+			want: `<p><a href="attachment:%00">label</a></p>`,
+		},
+		{
+			name: "reject_lf_control_link",
+			md:   `[label](attachment:a%0Ab.pdf)`,
+			want: `<p><a href="attachment:a%0Ab.pdf">label</a></p>`,
+		},
+		{
+			name: "reject_cr_control_link",
+			md:   `[label](attachment:a%0Db.pdf)`,
+			want: `<p><a href="attachment:a%0Db.pdf">label</a></p>`,
+		},
+		{
+			name: "reject_tab_control_link",
+			md:   `[label](attachment:a%09b.pdf)`,
+			want: `<p><a href="attachment:a%09b.pdf">label</a></p>`,
+		},
+		{
+			name: "reject_c0_control_link",
+			md:   `[label](attachment:a%1Fb.pdf)`,
+			want: `<p><a href="attachment:a%1Fb.pdf">label</a></p>`,
+		},
+		{
+			name: "reject_del_control_link",
+			md:   `[label](attachment:a%7Fb.pdf)`,
+			want: `<p><a href="attachment:a%7Fb.pdf">label</a></p>`,
+		},
+		{
+			name: "reject_c1_control_link",
+			md:   `[label](attachment:a%C2%85b.pdf)`,
+			want: `<p><a href="attachment:a%C2%85b.pdf">label</a></p>`,
+		},
+		{
+			name: "reject_nul_control_image",
+			md:   `![alt](attachment:%00)`,
+			want: `<p><ac:image ac:alt="alt"><ri:url ri:value="attachment:%00"/></ac:image></p>`,
+		},
+		{
+			name: "reject_lf_control_image",
+			md:   `![alt](attachment:a%0Ab.png)`,
+			want: `<p><ac:image ac:alt="alt"><ri:url ri:value="attachment:a%0Ab.png"/></ac:image></p>`,
+		},
+		{
+			name: "reject_cr_control_image",
+			md:   `![alt](attachment:a%0Db.png)`,
+			want: `<p><ac:image ac:alt="alt"><ri:url ri:value="attachment:a%0Db.png"/></ac:image></p>`,
+		},
+		{
+			name: "reject_tab_control_image",
+			md:   `![alt](attachment:a%09b.png)`,
+			want: `<p><ac:image ac:alt="alt"><ri:url ri:value="attachment:a%09b.png"/></ac:image></p>`,
+		},
+		{
+			name: "reject_del_control_image",
+			md:   `![alt](attachment:a%7Fb.png)`,
+			want: `<p><ac:image ac:alt="alt"><ri:url ri:value="attachment:a%7Fb.png"/></ac:image></p>`,
+		},
+		{
+			name: "reject_c1_control_image",
+			md:   `![alt](attachment:a%C2%9Fb.png)`,
+			want: `<p><ac:image ac:alt="alt"><ri:url ri:value="attachment:a%C2%9Fb.png"/></ac:image></p>`,
+		},
+		{
+			name: "image_nbsp_percent_encoded_allowed",
+			md:   `![Diagram](attachment:a%C2%A0b.png)`,
+			want: "<p><ac:image ac:alt=\"Diagram\"><ri:attachment ri:filename=\"a\u00a0b.png\"/></ac:image></p>",
 		},
 	}
 

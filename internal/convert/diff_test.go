@@ -652,4 +652,36 @@ func TestDiffLostElements(t *testing.T) {
 			t.Fatalf("expected (nil, err) for oversized newStorage, got (%#v, %v)", got, err)
 		}
 	})
+
+	t.Run("cross_page_attachment_and_section_anchor", func(t *testing.T) {
+		cur := `<p>` +
+			`<ac:link><ri:attachment ri:filename="spec.pdf"><ri:page ri:content-title="Other" ri:space-key="DEV"/></ri:attachment></ac:link>` +
+			`<ac:image ac:alt="Diagram"><ri:attachment ri:filename="img.png"><RI:BLOG-POST ri:content-title="Post" ri:posting-day="2026-01-01"/></ri:attachment></ac:image>` +
+			`<ac:link ac:anchor="sec1"><ri:page ri:content-title="Other" ri:space-key="DEV"/></ac:link>` +
+			`<ac:link ac:anchor="sec2"><ac:plain-text-link-body><![CDATA[Jump]]></ac:plain-text-link-body></ac:link>` +
+			`<ac:link><ri:attachment ri:filename="local.pdf"/></ac:link>` +
+			`<ac:link ac:anchor="   "><ri:page ri:content-title="Other" ri:space-key="DEV"/></ac:link>` +
+			`</p>`
+		got, err := DiffLostElements(cur, `<p>Replaced</p>`)
+		if err != nil {
+			t.Fatalf("DiffLostElements: %v", err)
+		}
+		want := []string{
+			`will remove cross-page attachment reference (2)`,
+			`will remove page section anchor (2)`,
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %#v, want %#v", got, want)
+		}
+
+		// Same-page attachments and blank anchors produce no warnings.
+		localOnly := `<p><ac:link><ri:attachment ri:filename="local.pdf"/></ac:link><ac:image><ri:attachment ri:filename="img.png"/></ac:image><ac:link ac:anchor=" "><ri:page ri:content-title="P"/></ac:link></p>`
+		gotLocal, err := DiffLostElements(localOnly, `<p>Replaced</p>`)
+		if err != nil {
+			t.Fatalf("DiffLostElements(localOnly): %v", err)
+		}
+		if len(gotLocal) != 0 {
+			t.Fatalf("expected no warnings for same-page attachments and blank anchors, got %#v", gotLocal)
+		}
+	})
 }

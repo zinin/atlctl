@@ -459,6 +459,26 @@ b]]></ac:plain-text-body></ac:structured-macro></blockquote>`
 					`</ac:task-body></ac:task></ac:task-list>`,
 				want: "- [ ] Check:\n\n  ```sh\n  cmd1\n  \n  cmd2\n  ```\n\n  | K | V |\n  | --- | --- |\n  | a | 1 |\n\n  > \\# note\n\n  ### Sub",
 			},
+			{
+				name: "nested_ol_start_2",
+				xml:  `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><p>Parent</p><ol start="2"><li>Child</li></ol></ac:task-body></ac:task></ac:task-list>`,
+				want: "- [ ] Parent\n\n  2. Child",
+			},
+			{
+				name: "nested_ol_start_0",
+				xml:  `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><p>Parent</p><ol start="0"><li>Zero</li></ol></ac:task-body></ac:task></ac:task-list>`,
+				want: "- [ ] Parent\n\n  0. Zero",
+			},
+			{
+				name: "nested_ol_start_1_and_omitted_compact",
+				xml:  `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><p>Parent</p><ol start="1"><li>One</li></ol></ac:task-body></ac:task><ac:task><ac:task-id>2</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><p>Parent 2</p><ol><li>One</li></ol></ac:task-body></ac:task></ac:task-list>`,
+				want: "- [ ] Parent\n  1. One\n- [ ] Parent 2\n  1. One",
+			},
+			{
+				name: "nested_task_list_compact",
+				xml:  `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><p>Parent</p><ac:task-list><ac:task><ac:task-id>2</ac:task-id><ac:task-status>complete</ac:task-status><ac:task-body>Child</ac:task-body></ac:task></ac:task-list></ac:task-body></ac:task></ac:task-list>`,
+				want: "- [ ] Parent\n  - [x] Child",
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -618,6 +638,26 @@ func TestAttachmentSchemeStorageToMarkdown(t *testing.T) {
 			xml:  `<p><ac:image ac:alt="a]b"><ri:attachment ri:filename="arch (1).png"/></ac:image></p>`,
 			want: `![a\]b](attachment:arch%20%281%29.png)`,
 		},
+		{
+			name: "filename_with_entity_ampersand",
+			xml:  `<p><ac:link><ri:attachment ri:filename="report&amp;copy;.pdf"/></ac:link></p>`,
+			want: `[report\&copy;.pdf](attachment:report%26copy;.pdf)`,
+		},
+		{
+			name: "plain_body_escapes_html_autolink_and_entity",
+			xml:  `<p><ac:link><ri:attachment ri:filename="doc.pdf"/><ac:plain-text-link-body><![CDATA[<b>&copy; <https://example.com></b>]]></ac:plain-text-link-body></ac:link></p>`,
+			want: `[\<b\>\&copy; \<https://example.com\>\</b\>](attachment:doc.pdf)`,
+		},
+		{
+			name: "attachment_image_alt_escapes_html_autolink_and_entity",
+			xml:  `<p><ac:image ac:alt="&lt;b&gt;&amp;copy; &lt;https://example.com&gt;&lt;/b&gt;"><ri:attachment ri:filename="arch.png"/></ac:image></p>`,
+			want: `![\<b\>\&copy; \<https://example.com\>\</b\>](attachment:arch.png)`,
+		},
+		{
+			name: "url_image_alt_escapes_html_autolink_and_entity",
+			xml:  `<p><ac:image ac:alt="&lt;b&gt;&amp;copy; &lt;https://example.com&gt;&lt;/b&gt;"><ri:url ri:value="https://cdn.example.com/logo.png"/></ac:image></p>`,
+			want: `![\<b\>\&copy; \<https://example.com\>\</b\>](https://cdn.example.com/logo.png)`,
+		},
 	}
 
 	for _, os := range optSets {
@@ -650,6 +690,7 @@ func TestAttachmentSchemeStorageToMarkdown(t *testing.T) {
 			{"100%done.pdf", "attachment:100%25done.pdf"},
 			{"a\x00\x1f\x7f\u0080\u009fb.pdf", "attachment:a%00%1F%7F%C2%80%C2%9Fb.pdf"},
 			{`a(b)c<d>e\f"g'h#i?j.pdf`, "attachment:a%28b%29c%3Cd%3Ee%5Cf%22g%27h%23i%3Fj.pdf"},
+			{"report&copy;.pdf", "attachment:report%26copy;.pdf"},
 		}
 		for _, tc := range destCases {
 			if got := encodeAttachmentDest(tc.in); got != tc.want {

@@ -1507,4 +1507,50 @@ func TestWikiPageUpdateDiagnosticsAndReplaceBody(t *testing.T) {
 	if !ok || jDetails["replace_body"] != true {
 		t.Fatalf("journal details = %#v, want replace_body:true", lastEntry["details"])
 	}
+
+	// 7. Failed PUT with --replace-body --yes journals replace_body:true on the error entry without version_after or body content.
+	const failBodyMarker = "FAILED_REPLACE_BODY_NO_JOURNAL_MARKER_7319"
+	failMD := filepath.Join(tmp, "fail-replace.md")
+	_ = os.WriteFile(failMD, []byte("# Broken\n\n"+failBodyMarker+"\n"), 0o600)
+	ws.mu.Lock()
+	ws.pageStorage = lossyPage
+	ws.mutations = nil
+	ws.failWriteStatus = http.StatusInternalServerError
+	ws.mu.Unlock()
+	defer func() {
+		ws.mu.Lock()
+		ws.failWriteStatus = 0
+		ws.mu.Unlock()
+	}()
+
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "update", "100", "--base-version", "6", "--body-file", failMD, "--format", "md", "--replace-body", "--yes")
+	if code == 0 || len(ws.mutations) != 1 || ws.mutations[0].Method != http.MethodPut {
+		t.Fatalf("failed --replace-body --yes: code=%d err=%s mutations=%+v", code, errOut, ws.mutations)
+	}
+	rawJournal, err = os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatalf("read journal after failed PUT: %v", err)
+	}
+	jText = string(rawJournal)
+	if strings.Contains(jText, failBodyMarker) {
+		t.Fatalf("failed PUT body content leaked into journal.jsonl:\n%s", jText)
+	}
+	lines = strings.Split(strings.TrimSpace(jText), "\n")
+	var failEntry map[string]any
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &failEntry); err != nil {
+		t.Fatalf("unmarshal failed PUT journal entry: %v", err)
+	}
+	if failEntry["result"] != "error" {
+		t.Fatalf("failed PUT journal result = %#v, want error", failEntry["result"])
+	}
+	failDetails, ok := failEntry["details"].(map[string]any)
+	if !ok {
+		t.Fatalf("failed PUT journal missing details: %#v", failEntry)
+	}
+	if failDetails["replace_body"] != true || failDetails["page_id"] != "100" || failDetails["version_before"] != float64(6) || failDetails["minor"] != false {
+		t.Fatalf("failed PUT journal details = %#v, want replace_body:true page_id:100 version_before:6 minor:false", failDetails)
+	}
+	if _, hasAfter := failDetails["version_after"]; hasAfter {
+		t.Fatalf("failed PUT journal details must omit version_after, got %#v", failDetails)
+	}
 }

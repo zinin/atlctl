@@ -199,6 +199,7 @@ func canonNode(n *Node, resolveUser UserResolver, defaultSpace string, preserveW
 
 	// Unwrap attribute-less <p> separated by block boundaries inside <li>, <td>, <th>, <ac:task-body>.
 	if tag == "li" || tag == "td" || tag == "th" || tag == "ac:task-body" {
+		children = trimBlockAdjacentWhitespace(children)
 		children = unwrapBlockSeparatedParagraphs(children)
 		children = mergeAdjacentText(children, false)
 		children = trimEdgeText(children)
@@ -348,6 +349,45 @@ func isBlockContainerSibling(n *Node) bool {
 		return !inlineMacroNames[macroName]
 	}
 	return false
+}
+
+func isBlockLevelChild(n *Node) bool {
+	return n != nil && n.Kind == ElementNode && (strings.EqualFold(strings.TrimSpace(n.Name), "p") || isBlockContainerSibling(n))
+}
+
+func trimBlockAdjacentWhitespace(children []*Node) []*Node {
+	if len(children) == 0 {
+		return children
+	}
+	var out []*Node
+	for i, ch := range children {
+		if ch != nil && ch.Kind == TextNode {
+			text := ch.Text
+			if i > 0 && isBlockLevelChild(children[i-1]) {
+				text = strings.TrimLeft(text, " ")
+			}
+			if i+1 < len(children) && isBlockLevelChild(children[i+1]) {
+				text = strings.TrimRight(text, " ")
+			}
+			if text != ch.Text {
+				if out == nil {
+					out = make([]*Node, 0, len(children))
+					out = append(out, children[:i]...)
+				}
+				if text != "" {
+					out = append(out, &Node{Kind: TextNode, Text: text})
+				}
+				continue
+			}
+		}
+		if out != nil {
+			out = append(out, ch)
+		}
+	}
+	if out == nil {
+		return children
+	}
+	return out
 }
 
 func unwrapBlockSeparatedParagraphs(children []*Node) []*Node {
@@ -718,6 +758,20 @@ func collectLossyReasons(root *Node) []string {
 				}
 				add("image attributes")
 				break
+			}
+		case "ri:attachment":
+			for _, ch := range n.Children {
+				if ch != nil && ch.Kind == ElementNode {
+					ct := strings.ToLower(strings.TrimSpace(ch.Name))
+					if ct == "ri:page" || ct == "ri:blog-post" {
+						add("cross-page attachment reference")
+						break
+					}
+				}
+			}
+		case "ac:link":
+			if strings.TrimSpace(n.Attr("ac:anchor")) != "" {
+				add("page section anchor")
 			}
 		case "time":
 			add("date (time)")

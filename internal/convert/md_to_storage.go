@@ -376,19 +376,31 @@ func (r *storageRenderer) parseCallout(bq *ast.Blockquote) (macroName, title str
 		return "", "", nil, nil, false
 	}
 
-	// Collect inline nodes belonging to the first line of the paragraph.
+	// Collect inline nodes belonging to the first line of the paragraph, and track
+	// leading consecutive plain-text nodes before the first non-Text inline child.
+	var leadingPlainBuf strings.Builder
 	var lineBuf strings.Builder
 	var afterBreak ast.Node
+	inLeadingPlain := true
 	for c := first.FirstChild(); c != nil; c = c.NextSibling() {
 		if tn, isText := c.(*ast.Text); isText {
-			lineBuf.Write(tn.Segment.Value(r.src))
+			seg := tn.Segment.Value(r.src)
+			if inLeadingPlain {
+				leadingPlainBuf.Write(seg)
+			}
+			lineBuf.Write(seg)
 			if tn.SoftLineBreak() || tn.HardLineBreak() {
 				afterBreak = c.NextSibling()
 				break
 			}
 		} else {
+			inLeadingPlain = false
 			lineBuf.WriteString(collectRawInlineText(c, r.src))
 		}
+	}
+
+	if !reCalloutHeader.MatchString(strings.TrimSpace(leadingPlainBuf.String())) {
+		return "", "", nil, nil, false
 	}
 
 	headerLine := strings.TrimSpace(lineBuf.String())
@@ -696,6 +708,11 @@ func parseAttachmentScheme(dest string) (string, bool) {
 	trimmed := strings.TrimSpace(name)
 	if trimmed == "" || trimmed == "." || trimmed == ".." || strings.ContainsAny(name, `/\`) {
 		return "", false
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7F || (r >= 0x80 && r <= 0x9F) {
+			return "", false
+		}
 	}
 	return name, true
 }

@@ -102,7 +102,6 @@ func newWikiConvertCmd(a *app) *cobra.Command {
 					BaseURL:     baseURL,
 					JiraBaseURL: jiraURL,
 					SpaceKey:    spaceKey,
-					PageID:      pageID,
 				})
 				if err != nil {
 					return err
@@ -131,7 +130,7 @@ func newWikiConvertCmd(a *app) *cobra.Command {
 	cmd.Flags().StringVar(&toFlag, "to", "", "Target format: storage or md (required)")
 	cmd.Flags().StringVar(&baseURLFlag, "base-url", "", "Confluence base URL for page and attachment link resolution")
 	cmd.Flags().StringVar(&spaceFlag, "space", "", "Default Confluence space key (used with --to md)")
-	cmd.Flags().StringVar(&pageIDFlag, "page-id", "", "Confluence page ID for legacy /download/attachments/ URL resolution")
+	cmd.Flags().StringVar(&pageIDFlag, "page-id", "", "Confluence page ID for legacy /download/attachments/ URL resolution (used with --to storage)")
 	cmd.Flags().StringVar(&jiraURLFlag, "jira-url", "", "Jira base URL for rendering Jira issue macros (used with --to md)")
 	return cmd
 }

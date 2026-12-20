@@ -247,6 +247,74 @@ func TestWikiConvertOfflineMarkdownAndStorage(t *testing.T) {
 		if env.SchemaVersion != output.SchemaVersion || env.Data.Written != outFileJSON || env.Data.Bytes != len(wantBody) {
 			t.Fatalf("unexpected json -o envelope: %+v (want written=%s bytes=%d)", env, outFileJSON, len(wantBody))
 		}
+
+		// --to md plain text stdout with -o FILE.
+		wantMD := "# Heading\n\nParagraph text."
+		outMDText := filepath.Join(tmp, "out-text.md")
+		code, out, errOut = runCLI(t, "", tmp, wantBody, nil,
+			"wiki", "convert", "--to", "md", "-o", outMDText,
+		)
+		if code != 0 {
+			t.Fatalf("md text -o failed: code=%d out=%q err=%q", code, out, errOut)
+		}
+		rawMDText, err := os.ReadFile(outMDText)
+		if err != nil {
+			t.Fatalf("read %s: %v", outMDText, err)
+		}
+		if string(rawMDText) != wantMD {
+			t.Fatalf("md text -o file content mismatch:\ngot:  %q\nwant: %q", string(rawMDText), wantMD)
+		}
+		if runtime.GOOS != "windows" {
+			fi, err := os.Stat(outMDText)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if perm := fi.Mode().Perm(); perm != 0o600 {
+				t.Fatalf("expected 0600 mode on %s, got %04o", outMDText, perm)
+			}
+		}
+		wantMDStdout := "written: " + outMDText + " (" + jsonIntString(len(wantMD)) + " bytes)\n"
+		if out != wantMDStdout {
+			t.Fatalf("md text -o stdout mismatch:\ngot:  %q\nwant: %q", out, wantMDStdout)
+		}
+
+		// --to md --json with -o FILE writes raw Markdown body to FILE and JSON envelope to stdout.
+		outMDJSON := filepath.Join(tmp, "out-json.md")
+		code, out, errOut = runCLI(t, "", tmp, wantBody, nil,
+			"wiki", "convert", "--to", "md", "-o", outMDJSON, "--json",
+		)
+		if code != 0 {
+			t.Fatalf("md json -o failed: code=%d out=%q err=%q", code, out, errOut)
+		}
+		rawMDJSONFile, err := os.ReadFile(outMDJSON)
+		if err != nil {
+			t.Fatalf("read %s: %v", outMDJSON, err)
+		}
+		if string(rawMDJSONFile) != wantMD {
+			t.Fatalf("md json -o file must contain raw Markdown body, not JSON envelope:\ngot:  %q\nwant: %q", string(rawMDJSONFile), wantMD)
+		}
+		if runtime.GOOS != "windows" {
+			fi, err := os.Stat(outMDJSON)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if perm := fi.Mode().Perm(); perm != 0o600 {
+				t.Fatalf("expected 0600 mode on %s, got %04o", outMDJSON, perm)
+			}
+		}
+		env = struct {
+			SchemaVersion int `json:"schema_version"`
+			Data          struct {
+				Written string `json:"written"`
+				Bytes   int    `json:"bytes"`
+			} `json:"data"`
+		}{}
+		if err := json.Unmarshal([]byte(out), &env); err != nil {
+			t.Fatalf("unmarshal md json -o stdout: %v\nraw: %s", err, out)
+		}
+		if env.SchemaVersion != output.SchemaVersion || env.Data.Written != outMDJSON || env.Data.Bytes != len(wantMD) {
+			t.Fatalf("unexpected md json -o envelope: %+v (want written=%s bytes=%d)", env, outMDJSON, len(wantMD))
+		}
 	})
 
 	t.Run("json_without_output_file", func(t *testing.T) {

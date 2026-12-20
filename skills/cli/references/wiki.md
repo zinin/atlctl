@@ -28,7 +28,7 @@ atlctl wiki page versions 123456 --limit 20
 ```
 
 - Default `--format md` renders clean Markdown without HTML metadata comments or raw HTML tables.
-- Every `wiki page get` reports `Markdown editable: yes` or `no (<reasons>; first diff at <location>: before <before> | after <after>)` (and `markdown_editable`, `markdown_editable_reasons`, and `markdown_editable_diff` in JSON), computed by verifying whether the page round-trips losslessly through Markdown.
+- Every `wiki page get` reports `Markdown editable: yes` or `no (<reasons>)` — appending `; first diff at <location>: before <before> | after <after>` when canonical trees diverge (and `markdown_editable`, optional `markdown_editable_reasons`, and optional `markdown_editable_diff` in JSON, omitted if conversion stops earlier such as on `unsafe link scheme`), computed by verifying whether the page round-trips losslessly through Markdown.
 - With `-o FILE`, `wiki page get` writes **only the body** to `FILE` and prints metadata + `body: <path> (<bytes>, <lines>, <format>)` to stdout. Use `-o` for large pages or before editing.
 - An empty page prints `(empty page)` (not an error).
 
@@ -83,7 +83,7 @@ atlctl wiki page update 123456 --base-version 12 --body-file page.md --yes
 ```
 
 - **Why a page may fail `Markdown editable`:** pages containing macros other than `code` and the `info`/`note`/`warning`/`tip`/`panel`/`expand` callouts, macro parameters other than code `language` and callout `title`, merged cells (`colspan`/`rowspan`), `colgroup` column widths, nested tables, page layouts, inline comments, template placeholders, image attributes other than `ac:alt`, dates (`time`), emoticons, `pre`, `u`/`sub`/`sup`, custom text colors/styling, or markup whose canonical form changes on round-trip cannot be edited losslessly via Markdown.
-- **Reading first-diff diagnostics:** whenever round-trip verification fails, both `wiki page get` and `wiki page update --format md` (`exit 6`) pinpoint the first canonical mismatch as `first diff at <location>: before <before> | after <after>` (for example, `first diff at section "Overview" > macro "toc" 1: before <ac:structured-macro ac:name="toc"/> | after <p><em>[toc]</em></p>`). In `--json`, this appears under `markdown_editable_diff` (`wiki page get`) or `error.details.first_diff` (`wiki page update`).
+- **Reading first-diff diagnostics:** when round-trip verification fails because canonical trees diverge, both `wiki page get` and `wiki page update --format md` (`exit 6`) pinpoint the first canonical mismatch as `first diff at <location>: before <before> | after <after>` (for example, `first diff at section "Overview" > macro "toc" 1: before <ac:structured-macro ac:name="toc"/> | after <p><em>[toc]</em></p>`). In `--json`, this optional field appears under `markdown_editable_diff` (`wiki page get`) or `error.details.first_diff` (`wiki page update`), and is omitted if conversion stops before tree comparison (such as on `unsafe link scheme`).
 - **Recovery paths when `Markdown editable: no (...)`:**
   1. **Preserve existing Confluence markup (recommended):** export raw storage XHTML (`atlctl wiki page get TARGET --format storage -o page.xml`), edit `page.xml`, and apply with `wiki page update TARGET --base-version N --body-file page.xml`.
   2. **Intentionally overwrite the whole page from Markdown:** pass `--replace-body` (see below) if removing macros or non-Markdown formatting is desired.
@@ -121,7 +121,8 @@ atlctl wiki page update 123456 --base-version 12 --body-file page.md --replace-b
 #   See [Architecture](https://wiki.example.com/display/DEV/Architecture), [spec.pdf](attachment:spec.pdf), and ![Diagram](attachment:diagram.png).
 atlctl wiki page create --parent 654321 --title "New Runbook" --body-file runbook.md
 atlctl wiki page create --parent 654321 --title "New Runbook" --body-file runbook.md --yes
-atlctl wiki attachment upload 789012 spec.pdf diagram.png --yes   # upload attachments to the created page ID
+atlctl wiki attachment upload 789012 spec.pdf diagram.png         # preview attachment upload to the created page ID
+atlctl wiki attachment upload 789012 spec.pdf diagram.png --yes   # apply after confirmation
 
 atlctl wiki page create --space DEV --title "Design" --body-file design.xml --yes
 # Case-insensitive duplicate titles in the same space exit 6 unless --allow-duplicate-title is passed
@@ -167,7 +168,7 @@ atlctl wiki convert --to storage guide.md --profile work
 - **Optional context flags:**
   - `--base-url URL`: Confluence base URL for `/display/SPACE/Title` page links and legacy `/download/attachments/` URLs.
   - `--space KEY`: default Confluence space key for same-space page links (used with `--to md`).
-  - `--page-id ID`: Confluence page ID for legacy `/download/attachments/<pageId>/<file>` URL resolution.
+  - `--page-id ID`: Confluence page ID for legacy `/download/attachments/<pageId>/<file>` URL resolution (used with `--to storage`).
   - `--jira-url URL`: Jira base URL for rendering `jira` issue macros as links (used with `--to md`).
   - `--profile NAME`: loads `confluence` and `jira` base URLs from `config.yaml` (explicit `--base-url` / `--jira-url` override profile values).
 - **Output:** text stdout prints the raw converted body with **no** `[<profile> · <host>]` banner so pipes and redirects work directly. `-o FILE` writes the raw converted body atomically (`0600`) in both text and `--json` modes; stdout reports `written: <path> (<bytes> bytes)` (text) or `{"written": ..., "bytes": ...}` (`--json`). `--json` without `-o` returns `data: {"format": "storage"|"md", "value": "...", "bytes": <n>}`.

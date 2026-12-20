@@ -371,6 +371,31 @@ func TestCanonicalizeBlockSeparatedParagraphs(t *testing.T) {
 			a:    `<table><tbody><tr><th><p>Head</p><ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[x]]></ac:plain-text-body></ac:structured-macro></th></tr><tr><td><table><tbody><tr><td>Inner</td></tr></tbody></table><p>Outro</p></td></tr></tbody></table>`,
 			b:    `<table><tbody><tr><th>Head<ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[x]]></ac:plain-text-body></ac:structured-macro></th></tr><tr><td><table><tbody><tr><td>Inner</td></tr></tbody></table>Outro</td></tr></tbody></table>`,
 		},
+		{
+			name: "pretty-printed li p before table",
+			a:    "<li>\n  <p>Intro</p>\n  <table><tbody><tr><th>A</th></tr><tr><td>1</td></tr></tbody></table>\n</li>",
+			b:    `<li>Intro<table><tbody><tr><th>A</th></tr><tr><td>1</td></tr></tbody></table></li>`,
+		},
+		{
+			name: "pretty-printed li tight text before and after table",
+			a:    "<li>\n  Intro\n  <table><tbody><tr><th>A</th></tr><tr><td>1</td></tr></tbody></table>\n  Outro\n</li>",
+			b:    `<li>Intro<table><tbody><tr><th>A</th></tr><tr><td>1</td></tr></tbody></table>Outro</li>`,
+		},
+		{
+			name: "pretty-printed td and th p before nested list",
+			a:    "<table><tbody><tr>\n  <th>\n    <p>Head</p>\n    <ul><li>H1</li></ul>\n  </th>\n</tr><tr>\n  <td>\n    <p>Cell</p>\n    <ul><li>C1</li></ul>\n  </td>\n</tr></tbody></table>",
+			b:    `<table><tbody><tr><th>Head<ul><li>H1</li></ul></th></tr><tr><td>Cell<ul><li>C1</li></ul></td></tr></tbody></table>`,
+		},
+		{
+			name: "pretty-printed task-body p before code macro",
+			a:    "<ac:task-body>\n  <p>Intro</p>\n  <ac:structured-macro ac:name=\"code\"><ac:plain-text-body><![CDATA[x]]></ac:plain-text-body></ac:structured-macro>\n</ac:task-body>",
+			b:    `<ac:task-body>Intro<ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[x]]></ac:plain-text-body></ac:structured-macro></ac:task-body>`,
+		},
+		{
+			name: "pretty-printed multi-paragraph matches compact multi-paragraph",
+			a:    "<li>\n  <p>A</p>\n  <p>B</p>\n</li>",
+			b:    `<li><p>A</p><p>B</p></li>`,
+		},
 	}
 
 	for _, tc := range equalCases {
@@ -420,6 +445,14 @@ func TestCanonicalizeBlockSeparatedParagraphs(t *testing.T) {
 		{
 			name:    "task-body p plus table",
 			storage: `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><p>Intro</p><table><tbody><tr><th>A</th></tr><tr><td>1</td></tr></tbody></table></ac:task-body></ac:task></ac:task-list>`,
+		},
+		{
+			name:    "pretty-printed ul li p plus table",
+			storage: "<ul>\n  <li>\n    <p>Intro</p>\n    <table><tbody><tr><th>A</th></tr><tr><td>1</td></tr></tbody></table>\n  </li>\n</ul>",
+		},
+		{
+			name:    "pretty-printed task-body p plus table",
+			storage: "<ac:task-list>\n  <ac:task>\n    <ac:task-id>1</ac:task-id>\n    <ac:task-status>incomplete</ac:task-status>\n    <ac:task-body>\n      <p>Intro</p>\n      <table><tbody><tr><th>A</th></tr><tr><td>1</td></tr></tbody></table>\n    </ac:task-body>\n  </ac:task>\n</ac:task-list>",
 		},
 	}
 
@@ -492,6 +525,26 @@ func TestCanonicalizeBlockSeparatedParagraphs(t *testing.T) {
 			name: "li multi-paragraph after table preserved",
 			a:    `<li><table><tbody><tr><th>A</th></tr><tr><td>1</td></tr></tbody></table><p>A</p><p>B</p></li>`,
 			b:    `<li><table><tbody><tr><th>A</th></tr><tr><td>1</td></tr></tbody></table>AB</li>`,
+		},
+		{
+			name: "pretty-printed li multi-paragraph stays distinct from merged text",
+			a:    "<li>\n  <p>A</p>\n  <p>B</p>\n</li>",
+			b:    `<li>AB</li>`,
+		},
+		{
+			name: "li preserves space between inline siblings",
+			a:    `<li><strong>A</strong> <em>B</em></li>`,
+			b:    `<li><strong>A</strong><em>B</em></li>`,
+		},
+		{
+			name: "td preserves space between inline siblings",
+			a:    `<td><strong>A</strong> <em>B</em></td>`,
+			b:    `<td><strong>A</strong><em>B</em></td>`,
+		},
+		{
+			name: "task-body preserves space between inline siblings",
+			a:    `<ac:task-body><strong>A</strong> <em>B</em></ac:task-body>`,
+			b:    `<ac:task-body><strong>A</strong><em>B</em></ac:task-body>`,
 		},
 	}
 
@@ -654,6 +707,26 @@ func TestAttachmentSchemeRoundTrip(t *testing.T) {
 			storage: "<p><ac:image ac:alt=\"Diagram\"><ri:attachment ri:filename=\"a\u00a0b.png\"/></ac:image></p>",
 			wantMD:  `![Diagram](attachment:a%C2%A0b.png)`,
 		},
+		{
+			name:    "filename_with_entity_ampersand",
+			storage: `<p><ac:link><ri:attachment ri:filename="report&amp;copy;.pdf"/></ac:link></p>`,
+			wantMD:  `[report\&copy;.pdf](attachment:report%26copy;.pdf)`,
+		},
+		{
+			name:    "plain_label_with_html_autolink_and_entity",
+			storage: `<p><ac:link><ri:attachment ri:filename="doc.pdf"/><ac:plain-text-link-body><![CDATA[<b>&copy; <https://example.com></b>]]></ac:plain-text-link-body></ac:link></p>`,
+			wantMD:  `[\<b\>\&copy; \<https://example.com\>\</b\>](attachment:doc.pdf)`,
+		},
+		{
+			name:    "attachment_image_alt_html_autolink_and_entity",
+			storage: `<p><ac:image ac:alt="&lt;b&gt;&amp;copy; &lt;https://example.com&gt;&lt;/b&gt;"><ri:attachment ri:filename="arch.png"/></ac:image></p>`,
+			wantMD:  `![\<b\>\&copy; \<https://example.com\>\</b\>](attachment:arch.png)`,
+		},
+		{
+			name:    "url_image_alt_html_autolink_and_entity",
+			storage: `<p><ac:image ac:alt="&lt;b&gt;&amp;copy; &lt;https://example.com&gt;&lt;/b&gt;"><ri:url ri:value="https://cdn.example.com/logo.png"/></ac:image></p>`,
+			wantMD:  `![\<b\>\&copy; \<https://example.com\>\</b\>](https://cdn.example.com/logo.png)`,
+		},
 	}
 
 	for _, op := range optPairs {
@@ -738,4 +811,75 @@ func TestIsBlockContainerSibling(t *testing.T) {
 			t.Errorf("isBlockContainerSibling(macro %q) = %v, want %v", tc.name, got, tc.want)
 		}
 	}
+}
+
+func TestCollectLossyReasonsCrossPageAttachmentAndAnchor(t *testing.T) {
+	toMD := StorageToMarkdownOptions{BaseURL: "https://wiki.example.com", SpaceKey: "DEV"}
+	toStorage := MarkdownToStorageOptions{BaseURL: "https://wiki.example.com", PageID: "123"}
+
+	cases := []struct {
+		name       string
+		storage    string
+		wantReason string
+	}{
+		{
+			name:       "cross_page_attachment_link_with_ri_page",
+			storage:    `<p><ac:link><ri:attachment ri:filename="spec.pdf"><ri:page ri:content-title="Other Page" ri:space-key="DEV"/></ri:attachment></ac:link></p>`,
+			wantReason: "cross-page attachment reference",
+		},
+		{
+			name:       "cross_page_attachment_image_with_ri_page",
+			storage:    `<p><ac:image ac:alt="Diagram"><ri:attachment ri:filename="arch.png"><ri:page ri:content-title="Other Page" ri:space-key="DEV"/></ri:attachment></ac:image></p>`,
+			wantReason: "cross-page attachment reference",
+		},
+		{
+			name:       "cross_page_attachment_link_with_ri_blog_post_case_insensitive",
+			storage:    `<p><ac:link><ri:attachment ri:filename="notes.pdf"><RI:BLOG-POST ri:content-title="Release" ri:posting-day="2026-01-01"/></ri:attachment></ac:link></p>`,
+			wantReason: "cross-page attachment reference",
+		},
+		{
+			name:       "ac_link_with_section_anchor",
+			storage:    `<p><ac:link ac:anchor="Overview"><ri:page ri:content-title="Architecture" ri:space-key="DEV"/></ac:link></p>`,
+			wantReason: "page section anchor",
+		},
+		{
+			name:       "ac_link_same_page_section_anchor",
+			storage:    `<p><ac:link ac:anchor="Summary"><ac:plain-text-link-body><![CDATA[Jump]]></ac:plain-text-link-body></ac:link></p>`,
+			wantReason: "page section anchor",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root, err := ParseStorage(tc.storage)
+			if err != nil {
+				t.Fatalf("ParseStorage: %v", err)
+			}
+			reasons := collectLossyReasons(root)
+			if !strings.Contains(strings.Join(reasons, ", "), tc.wantReason) {
+				t.Fatalf("collectLossyReasons = %v, want %q", reasons, tc.wantReason)
+			}
+			ed, err := CheckMarkdownEditable(tc.storage, toMD, toStorage)
+			if err != nil {
+				t.Fatalf("CheckMarkdownEditable: %v", err)
+			}
+			if ed.Editable {
+				t.Fatalf("expected Editable=false for %s", tc.name)
+			}
+			if !strings.Contains(strings.Join(ed.Reasons, ", "), tc.wantReason) {
+				t.Fatalf("Editability.Reasons = %v, want %q", ed.Reasons, tc.wantReason)
+			}
+		})
+	}
+
+	t.Run("same_page_attachment_and_blank_anchor_not_flagged", func(t *testing.T) {
+		xml := `<p><ac:link><ri:attachment ri:filename="local.pdf"/></ac:link><ac:link ac:anchor="   "><ri:page ri:content-title="Other" ri:space-key="DEV"/></ac:link></p>`
+		root, err := ParseStorage(xml)
+		if err != nil {
+			t.Fatalf("ParseStorage: %v", err)
+		}
+		if reasons := collectLossyReasons(root); len(reasons) != 0 {
+			t.Fatalf("expected no lossy reasons, got %v", reasons)
+		}
+	})
 }

@@ -565,6 +565,20 @@ func countLossyElements(root *Node) map[string]int {
 				counts["image attributes"]++
 				break
 			}
+		case "ri:attachment":
+			for _, ch := range n.Children {
+				if ch != nil && ch.Kind == ElementNode {
+					ct := strings.ToLower(strings.TrimSpace(ch.Name))
+					if ct == "ri:page" || ct == "ri:blog-post" {
+						counts["cross-page attachment reference"]++
+						break
+					}
+				}
+			}
+		case "ac:link":
+			if strings.TrimSpace(n.Attr("ac:anchor")) != "" {
+				counts["page section anchor"]++
+			}
 		case "time":
 			counts["date (time)"]++
 		case "ac:emoticon":

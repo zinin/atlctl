@@ -588,15 +588,17 @@ func newWikiPageUpdateCmd(a *app) *cobra.Command {
 					return output.RenderPreviewText(res.ProfileName, config.DisplayHost(res.InstanceURL), op, previewBody.String(), warnings)
 				},
 				func() (any, map[string]any, func() string, error) {
-					updated, err := cc.UpdatePage(cmd.Context(), cur.ID, cur.Space.Key, newTitle, cur.Version.Number+1, messageFlag, minorFlag, newStorage)
-					if err != nil {
-						return nil, nil, nil, err
-					}
-					result := map[string]any{"id": updated.ID, "title": updated.Title, "version": updated.Version.Number, "url": updated.URL}
-					details := map[string]any{"page_id": updated.ID, "version_before": cur.Version.Number, "version_after": updated.Version.Number, "minor": minorFlag}
+					details := map[string]any{"page_id": cur.ID, "version_before": cur.Version.Number, "minor": minorFlag}
 					if replaceBody {
 						details["replace_body"] = true
 					}
+					updated, err := cc.UpdatePage(cmd.Context(), cur.ID, cur.Space.Key, newTitle, cur.Version.Number+1, messageFlag, minorFlag, newStorage)
+					if err != nil {
+						return nil, details, nil, err
+					}
+					result := map[string]any{"id": updated.ID, "title": updated.Title, "version": updated.Version.Number, "url": updated.URL}
+					details["page_id"] = updated.ID
+					details["version_after"] = updated.Version.Number
 					render := func() string {
 						var b strings.Builder
 						b.WriteString(output.FormatHeader(res.ProfileName, config.DisplayHost(res.InstanceURL)))

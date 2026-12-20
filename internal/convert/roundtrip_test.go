@@ -849,6 +849,25 @@ func TestMarkdownRoundTripCorpus(t *testing.T) {
 			name: "user_mentions",
 			md:   "Assigned to [@Ivan Petrov](user:ipetrov) and fallback [@user](user:key:uk-999).\n",
 		},
+		{
+			name: "blockquote_inline_markup_callout_markers",
+			md: "> `[!warning]` literal\n\n" +
+				"> **[!note]** text\n\n" +
+				"> [!note](https://example.com)\n\n" +
+				"> [[!note]](https://example.com)\n",
+		},
+		{
+			name: "task_list_with_nested_ol_start_non_one",
+			md: "- [ ] Parent\n\n" +
+				"  2. Child\n" +
+				"  3. Next\n" +
+				"- [x] Zero start\n\n" +
+				"  0. Zero\n" +
+				"- [ ] Compact\n" +
+				"  1. One\n" +
+				"- [ ] Bullet\n" +
+				"  - Sub\n",
+		},
 	}
 
 	for _, tc := range cases {
