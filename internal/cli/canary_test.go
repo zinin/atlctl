@@ -273,14 +273,29 @@ func TestTokenCanaryStage3WikiWrites(t *testing.T) {
 		}
 	}
 
+	// After the update above bumped page 100 to version 6, run --replace-body on a non-editable page with a toc macro.
+	ws.mu.Lock()
+	ws.pageStorage = `<p><ac:structured-macro ac:name="toc"/></p><p>Old body</p>`
+	ws.mu.Unlock()
+	replaceArgs := []string{"wiki", "page", "update", "100", "--base-version", "6", "--body-file", mdFile, "--replace-body", "--yes", "--debug", "--json"}
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", env, replaceArgs...)
+	if code != 0 {
+		t.Fatalf("wiki write canary %v failed (code %d):\nstdout: %s\nstderr: %s", replaceArgs, code, out, errOut)
+	}
+	for _, secret := range []string{canary, pageSecret, commentSecret, attSecret} {
+		if strings.Contains(out, secret) || strings.Contains(errOut, secret) {
+			t.Fatalf("WIKI SECRET %q LEAKED on %v!\nstdout: %s\nstderr: %s", secret, replaceArgs, out, errOut)
+		}
+	}
+
 	journalPath := filepath.Join(stateDir, "atlctl", "journal.jsonl")
 	rawJournal, err := os.ReadFile(journalPath)
 	if err != nil {
 		t.Fatalf("read journal %s: %v", journalPath, err)
 	}
 	jText := string(rawJournal)
-	if !strings.Contains(jText, `"wiki page create"`) || !strings.Contains(jText, `"wiki page update"`) {
-		t.Fatalf("journal missing expected wiki commands:\n%s", jText)
+	if !strings.Contains(jText, `"wiki page create"`) || !strings.Contains(jText, `"wiki page update"`) || !strings.Contains(jText, `"replace_body":true`) {
+		t.Fatalf("journal missing expected wiki commands or replace_body detail:\n%s", jText)
 	}
 	for _, secret := range []string{canary, pageSecret, commentSecret, attSecret} {
 		if strings.Contains(jText, secret) {

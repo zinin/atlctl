@@ -240,6 +240,9 @@ func newWikiWriteTestServer(t *testing.T) *wikiWriteTestServer {
 			if tStr, ok := reqBody["title"].(string); ok && tStr != "" {
 				newTitle = tStr
 			}
+			ws.mu.Lock()
+			ws.pageVersion = nextVer
+			ws.mu.Unlock()
 			resp := map[string]any{
 				"id": "100", "type": "page", "status": "current", "title": newTitle,
 				"space":   map[string]any{"key": "DEV"},
@@ -823,10 +826,13 @@ func TestWikiPageWriteSafetyChecksAndEdgeCases(t *testing.T) {
 		t.Fatalf("partial upload: code=%d err=%s out=\n%s", code, errOut, out)
 	}
 
-	// 12. wiki page get text and JSON for a non-editable page.
+	// 12. wiki page get text and JSON for a non-editable page (and editable page omitting diff).
+	ws.mu.Lock()
 	ws.pageStorage = `<p><ac:structured-macro ac:name="status"><ac:parameter ac:name="title">DONE</ac:parameter></ac:structured-macro></p>`
+	ws.mu.Unlock()
 	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "get", "100")
-	if code != 0 || !strings.Contains(out, "Markdown editable: no (") || !strings.Contains(out, "status macro") {
+	if code != 0 || !strings.Contains(out, "Markdown editable: no (") || !strings.Contains(out, "status macro") ||
+		!strings.Contains(out, "; first diff at ") || !strings.Contains(out, ": before ") || !strings.Contains(out, " | after ") {
 		t.Fatalf("wiki page get non-editable text: code=%d err=%s out=\n%s", code, errOut, out)
 	}
 	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "get", "100", "--json")
@@ -844,6 +850,35 @@ func TestWikiPageWriteSafetyChecksAndEdgeCases(t *testing.T) {
 	reasons, ok := getData["markdown_editable_reasons"].([]any)
 	if !ok || len(reasons) == 0 {
 		t.Fatalf("expected non-empty markdown_editable_reasons, got %#v", getData["markdown_editable_reasons"])
+	}
+	diffObj, ok := getData["markdown_editable_diff"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected markdown_editable_diff object in JSON, got %#v", getData["markdown_editable_diff"])
+	}
+	diffLoc, _ := diffObj["location"].(string)
+	diffBefore, _ := diffObj["before"].(string)
+	diffAfter, _ := diffObj["after"].(string)
+	if diffLoc == "" || diffBefore == "" || diffAfter == "" || diffBefore == diffAfter {
+		t.Fatalf("invalid markdown_editable_diff: %#v", diffObj)
+	}
+
+	ws.mu.Lock()
+	ws.pageStorage = `<p>Editable plain body.</p>`
+	ws.mu.Unlock()
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "get", "100", "--json")
+	if code != 0 {
+		t.Fatalf("wiki page get editable json: code=%d err=%s", code, errOut)
+	}
+	var editableEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &editableEnv); err != nil {
+		t.Fatalf("unmarshal editable get JSON: %v", err)
+	}
+	editableData := editableEnv["data"].(map[string]any)
+	if editableData["markdown_editable"] != true {
+		t.Fatalf("expected markdown_editable=true, got %#v", editableData["markdown_editable"])
+	}
+	if _, hasDiff := editableData["markdown_editable_diff"]; hasDiff {
+		t.Fatalf("editable page must omit markdown_editable_diff, got %#v", editableData["markdown_editable_diff"])
 	}
 
 	// 13. Deeply nested Markdown exits 2 with markdown_too_deep (not invalid_storage_xhtml).
@@ -1215,5 +1250,258 @@ func TestWikiCommentAddInfersFormatFromBodyFileExtension(t *testing.T) {
 	}
 	if errObj := errEnv["error"].(map[string]any); errObj["code"] != "invalid_storage_xhtml" {
 		t.Fatalf("bad_reply.xml error.code = %#v, want invalid_storage_xhtml", errObj["code"])
+	}
+}
+
+func TestWikiPageUpdateDiagnosticsAndReplaceBody(t *testing.T) {
+	ws := newWikiWriteTestServer(t)
+	defer ws.srv.Close()
+	cfgPath := writeWikiTestConfig(t, ws.srv.URL, false, "tok")
+	tmp := t.TempDir()
+	stateDir := filepath.Join(tmp, "state")
+	env := map[string]string{"XDG_STATE_HOME": stateDir}
+
+	mdFile := filepath.Join(tmp, "replacement.md")
+	_ = os.WriteFile(mdFile, []byte("# Replaced\n\nNew body content.\n"), 0o600)
+	xmlFile := filepath.Join(tmp, "body.xml")
+	_ = os.WriteFile(xmlFile, []byte("<p>Storage body.</p>"), 0o600)
+
+	// 1. Non-editable page update without --replace-body: exit 6 with first diff, dual hint, and JSON error.details.
+	ws.mu.Lock()
+	ws.pageStorage = `<h2>Overview</h2><p><ac:structured-macro ac:name="status"><ac:parameter ac:name="title">DONE</ac:parameter></ac:structured-macro></p>`
+	ws.mutations = nil
+	ws.mu.Unlock()
+
+	code, out, errOut := runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "update", "100", "--base-version", "5", "--body-file", mdFile)
+	if code != output.ExitConflict || len(ws.mutations) != 0 {
+		t.Fatalf("non-editable text update: code=%d mutations=%d out=%q err=%q", code, len(ws.mutations), out, errOut)
+	}
+	if !strings.Contains(errOut, "error: page 100 cannot be edited via Markdown without data loss (") ||
+		!strings.Contains(errOut, "first diff at ") ||
+		!strings.Contains(errOut, ": before ") ||
+		!strings.Contains(errOut, " | after ") {
+		t.Fatalf("non-editable text update missing first diff diagnostics:\n%s", errOut)
+	}
+	if !strings.Contains(errOut, "hint:") ||
+		!strings.Contains(errOut, "--format storage -o page.xml") ||
+		!strings.Contains(errOut, "--replace-body") {
+		t.Fatalf("non-editable text update hint missing storage or --replace-body guidance:\n%s", errOut)
+	}
+
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "update", "100", "--base-version", "5", "--body-file", mdFile, "--json")
+	if code != output.ExitConflict || out != "" {
+		t.Fatalf("non-editable json update: code=%d out=%q err=%q", code, out, errOut)
+	}
+	var conflictEnv map[string]any
+	if err := json.Unmarshal([]byte(errOut), &conflictEnv); err != nil {
+		t.Fatalf("unmarshal non-editable JSON error: %v\n%s", err, errOut)
+	}
+	errObj := conflictEnv["error"].(map[string]any)
+	if errObj["code"] != "not_markdown_editable" {
+		t.Fatalf("error.code = %#v, want not_markdown_editable", errObj["code"])
+	}
+	details, ok := errObj["details"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected error.details object, got %#v", errObj["details"])
+	}
+	reasons, ok := details["reasons"].([]any)
+	if !ok || len(reasons) == 0 {
+		t.Fatalf("expected non-empty error.details.reasons, got %#v", details["reasons"])
+	}
+	firstDiff, ok := details["first_diff"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected error.details.first_diff object, got %#v", details["first_diff"])
+	}
+	loc, _ := firstDiff["location"].(string)
+	before, _ := firstDiff["before"].(string)
+	after, _ := firstDiff["after"].(string)
+	if loc == "" || before == "" || after == "" || before == after {
+		t.Fatalf("invalid error.details.first_diff: %#v", firstDiff)
+	}
+
+	// 2. --replace-body with --format storage (explicit and inferred) exits 2 (invalid_flag_combination) before any HTTP request.
+	ws.mu.Lock()
+	reqBefore := ws.requests
+	ws.mu.Unlock()
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "update", "100", "--base-version", "5", "--body-file", xmlFile, "--format", "storage", "--replace-body", "--json")
+	ws.mu.Lock()
+	reqAfter := ws.requests
+	ws.mu.Unlock()
+	if code != output.ExitUsage || reqAfter != reqBefore {
+		t.Fatalf("--replace-body --format storage: code=%d requests=%d->%d err=%s", code, reqBefore, reqAfter, errOut)
+	}
+	var badFlagEnv map[string]any
+	if err := json.Unmarshal([]byte(errOut), &badFlagEnv); err != nil {
+		t.Fatalf("unmarshal invalid_flag_combination JSON: %v\n%s", err, errOut)
+	}
+	if badFlagEnv["error"].(map[string]any)["code"] != "invalid_flag_combination" {
+		t.Fatalf("error.code = %#v, want invalid_flag_combination", badFlagEnv["error"].(map[string]any)["code"])
+	}
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "update", "100", "--base-version", "5", "--body-file", xmlFile, "--replace-body")
+	ws.mu.Lock()
+	reqAfterInferred := ws.requests
+	ws.mu.Unlock()
+	if code != output.ExitUsage || reqAfterInferred != reqBefore {
+		t.Fatalf("--replace-body inferred storage: code=%d requests=%d->%d err=%s", code, reqBefore, reqAfterInferred, errOut)
+	}
+
+	// 3. --replace-body with --format md on page with toc macro + colgroup (preview without --yes).
+	const lossyPage = `<p><ac:structured-macro ac:name="toc"/></p><table><colgroup><col/></colgroup><tbody><tr><th><p>A</p></th></tr><tr><td><p>1</p></td></tr></tbody></table>`
+	const wantReplaceWarn = "--replace-body skips Markdown round-trip verification and overwrites the entire page body"
+	const wantTocWarn = `will remove macro "toc" (1)`
+	const wantColgroupWarn = "will remove table column widths (colgroup) (1)"
+
+	ws.mu.Lock()
+	ws.pageStorage = lossyPage
+	ws.mutations = nil
+	ws.mu.Unlock()
+
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "update", "100", "--base-version", "5", "--body-file", mdFile, "--format", "md", "--replace-body")
+	if code != output.ExitPreview || len(ws.mutations) != 0 {
+		t.Fatalf("--replace-body text preview: code=%d mutations=%d err=%s out=\n%s", code, len(ws.mutations), errOut, out)
+	}
+	if !strings.Contains(out, "--- current (storage)") || !strings.Contains(out, "+++ new (storage)") || strings.Contains(out, "--- current (md)") {
+		t.Fatalf("--replace-body text preview must show canonical storage diff, not Markdown diff:\n%s", out)
+	}
+	if !strings.Contains(out, "Warnings:\n") ||
+		!strings.Contains(out, wantReplaceWarn) ||
+		!strings.Contains(out, wantTocWarn) ||
+		!strings.Contains(out, wantColgroupWarn) {
+		t.Fatalf("--replace-body text preview missing expected warnings:\n%s", out)
+	}
+
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "update", "100", "--base-version", "5", "--body-file", mdFile, "--format", "md", "--replace-body", "--json")
+	if code != output.ExitPreview || len(ws.mutations) != 0 {
+		t.Fatalf("--replace-body json preview: code=%d mutations=%d err=%s out=\n%s", code, len(ws.mutations), errOut, out)
+	}
+	var prevEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &prevEnv); err != nil {
+		t.Fatalf("unmarshal --replace-body preview JSON: %v\n%s", err, out)
+	}
+	prevData := prevEnv["data"].(map[string]any)
+	prevChanges := prevData["changes"].(map[string]any)
+	if prevChanges["replace_body"] != true {
+		t.Fatalf("preview changes.replace_body = %#v, want true", prevChanges["replace_body"])
+	}
+	diffStr, _ := prevChanges["diff"].(string)
+	if !strings.Contains(diffStr, "--- current (storage)") || !strings.Contains(diffStr, "+++ new (storage)") || strings.Contains(diffStr, "--- current (md)") {
+		t.Fatalf("preview JSON changes.diff must be canonical storage diff, got:\n%s", diffStr)
+	}
+	rawWarns, ok := prevData["warnings"].([]any)
+	if !ok || len(rawWarns) < 3 {
+		t.Fatalf("expected >= 3 preview warnings, got %#v", prevData["warnings"])
+	}
+	if rawWarns[0] != wantReplaceWarn {
+		t.Fatalf("warnings[0] = %#v, want %q", rawWarns[0], wantReplaceWarn)
+	}
+	warnSet := map[string]bool{}
+	for _, wv := range rawWarns {
+		if s, ok := wv.(string); ok {
+			warnSet[s] = true
+		}
+	}
+	if !warnSet[wantTocWarn] || !warnSet[wantColgroupWarn] {
+		t.Fatalf("preview warnings missing toc/colgroup entries: %#v", rawWarns)
+	}
+
+	// 4. --replace-body when current storage is unparseable still previews with fallback inspection warning.
+	ws.mu.Lock()
+	ws.pageStorage = `<p><unclosed`
+	ws.mu.Unlock()
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "update", "100", "--base-version", "5", "--body-file", mdFile, "--replace-body", "--json")
+	if code != output.ExitPreview {
+		t.Fatalf("--replace-body malformed current storage preview: code=%d err=%s out=%s", code, errOut, out)
+	}
+	if !strings.Contains(out, "could not inspect current page storage for removed macros/elements") {
+		t.Fatalf("expected DiffLostElements fallback warning in preview JSON, got:\n%s", out)
+	}
+
+	// 5. --replace-body safety invariants: stale --base-version -> exit 6; read_only -> exit 5; canonical no-op -> exit 0.
+	ws.mu.Lock()
+	ws.pageStorage = lossyPage
+	ws.mutations = nil
+	ws.mu.Unlock()
+
+	code, _, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "update", "100", "--base-version", "4", "--body-file", mdFile, "--replace-body")
+	if code != output.ExitConflict || len(ws.mutations) != 0 {
+		t.Fatalf("--replace-body stale base-version: code=%d mutations=%d err=%s", code, len(ws.mutations), errOut)
+	}
+
+	roCfg := writeWikiTestConfig(t, ws.srv.URL, true, "tok")
+	ws.mu.Lock()
+	reqBefore = ws.requests
+	ws.mu.Unlock()
+	code, _, errOut = runCLI(t, roCfg, tmp, "", env, "wiki", "page", "update", "100", "--base-version", "5", "--body-file", mdFile, "--replace-body", "--yes")
+	ws.mu.Lock()
+	reqAfter = ws.requests
+	ws.mu.Unlock()
+	if code != output.ExitPermission || reqAfter != reqBefore {
+		t.Fatalf("--replace-body read_only: code=%d requests=%d->%d err=%s", code, reqBefore, reqAfter, errOut)
+	}
+
+	ws.mu.Lock()
+	ws.pageStorage = `<h1>Replaced</h1><p>New body content.</p>`
+	ws.mutations = nil
+	ws.mu.Unlock()
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "update", "100", "--base-version", "5", "--body-file", mdFile, "--replace-body", "--yes")
+	if code != 0 || !strings.Contains(out, "No changes.") || len(ws.mutations) != 0 {
+		t.Fatalf("--replace-body no-op: code=%d mutations=%d out=%q err=%q", code, len(ws.mutations), out, errOut)
+	}
+
+	// Normal (non---replace-body) JSON preview omits replace_body key.
+	diffMD := filepath.Join(tmp, "diff.md")
+	_ = os.WriteFile(diffMD, []byte("# Replaced\n\nDifferent text.\n"), 0o600)
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "update", "100", "--base-version", "5", "--body-file", diffMD, "--json")
+	if code != output.ExitPreview {
+		t.Fatalf("normal preview json: code=%d err=%s", code, errOut)
+	}
+	var normEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &normEnv); err != nil {
+		t.Fatalf("unmarshal normal preview JSON: %v", err)
+	}
+	if _, hasRB := normEnv["data"].(map[string]any)["changes"].(map[string]any)["replace_body"]; hasRB {
+		t.Fatalf("normal preview must omit replace_body key, got %#v", normEnv["data"])
+	}
+
+	// 6. --replace-body --yes sends PUT with converted storage, exits 0, and journals replace_body:true without body content.
+	const bodyMarker = "REPLACE_BODY_NO_JOURNAL_MARKER_9123"
+	applyMD := filepath.Join(tmp, "apply.md")
+	_ = os.WriteFile(applyMD, []byte("# Fresh\n\n"+bodyMarker+"\n"), 0o600)
+	ws.mu.Lock()
+	ws.pageStorage = lossyPage
+	ws.mutations = nil
+	ws.mu.Unlock()
+
+	code, out, errOut = runCLI(t, cfgPath, tmp, "", env, "wiki", "page", "update", "100", "--base-version", "5", "--body-file", applyMD, "--format", "md", "--replace-body", "--yes")
+	if code != 0 || len(ws.mutations) != 1 || ws.mutations[0].Method != http.MethodPut {
+		t.Fatalf("--replace-body --yes: code=%d err=%s out=%s mutations=%+v", code, errOut, out, ws.mutations)
+	}
+	var putBody map[string]any
+	if err := json.Unmarshal([]byte(ws.mutations[0].Body), &putBody); err != nil {
+		t.Fatalf("unmarshal PUT body: %v", err)
+	}
+	gotStorage := putBody["body"].(map[string]any)["storage"].(map[string]any)["value"].(string)
+	wantStorage := "<h1>Fresh</h1><p>" + bodyMarker + "</p>"
+	if gotStorage != wantStorage {
+		t.Fatalf("PUT storage = %q, want %q", gotStorage, wantStorage)
+	}
+
+	journalPath := filepath.Join(stateDir, "atlctl", "journal.jsonl")
+	rawJournal, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatalf("read journal: %v", err)
+	}
+	jText := string(rawJournal)
+	if strings.Contains(jText, bodyMarker) {
+		t.Fatalf("body content leaked into journal.jsonl:\n%s", jText)
+	}
+	lines := strings.Split(strings.TrimSpace(jText), "\n")
+	var lastEntry map[string]any
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &lastEntry); err != nil {
+		t.Fatalf("unmarshal journal entry: %v", err)
+	}
+	jDetails, ok := lastEntry["details"].(map[string]any)
+	if !ok || jDetails["replace_body"] != true {
+		t.Fatalf("journal details = %#v, want replace_body:true", lastEntry["details"])
 	}
 }

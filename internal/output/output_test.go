@@ -57,6 +57,63 @@ func TestExitCodesAndJSONError(t *testing.T) {
 	}
 }
 
+func TestWriteErrorJSONWithAndWithoutDetails(t *testing.T) {
+	// Plain NewError omits "details" completely, preserving golden output.
+	plainErr := NewError(ExitNotFound, "not_found", "issue PROJ-999 not found", "check the key; do not retry another profile")
+	var out, errBuf bytes.Buffer
+	w := &Writer{Out: &out, Err: &errBuf, JSON: true}
+	w.WriteError(plainErr)
+
+	golden, err := os.ReadFile(filepath.Join("..", "..", "testdata", "golden", "output_error.json"))
+	if err != nil {
+		t.Fatalf("read golden: %v", err)
+	}
+	if errBuf.String() != string(golden) {
+		t.Fatalf("plain JSON error = %q, want golden %q", errBuf.String(), string(golden))
+	}
+	if strings.Contains(errBuf.String(), `"details"`) {
+		t.Fatalf("plain JSON error must omit details key, got %q", errBuf.String())
+	}
+
+	// NewError(...).WithDetails(...) includes "details":{"k":"v"} in JSON error output.
+	out.Reset()
+	errBuf.Reset()
+	detailErr := NewError(ExitConflict, "not_markdown_editable", "cannot edit via Markdown", "use storage").
+		WithDetails(map[string]any{"k": "v"})
+	w.WriteError(detailErr)
+
+	if out.Len() != 0 {
+		t.Fatalf("stdout must be empty on JSON error, got %q", out.String())
+	}
+	if !strings.Contains(errBuf.String(), `"details":{"k":"v"}`) {
+		t.Fatalf("expected details in JSON error, got %q", errBuf.String())
+	}
+	var env map[string]any
+	if err := json.Unmarshal(errBuf.Bytes(), &env); err != nil {
+		t.Fatalf("unmarshal JSON error: %v\n%s", err, errBuf.String())
+	}
+	errObj := env["error"].(map[string]any)
+	details, ok := errObj["details"].(map[string]any)
+	if !ok || details["k"] != "v" {
+		t.Fatalf("error.details = %#v, want map[k:v]", errObj["details"])
+	}
+
+	// Text mode prints error and hint cleanly even when Details is set.
+	out.Reset()
+	errBuf.Reset()
+	w.JSON = false
+	w.WriteError(detailErr)
+	if errBuf.String() != "error: cannot edit via Markdown\nhint: use storage\n" {
+		t.Fatalf("text mode with details = %q", errBuf.String())
+	}
+
+	// Nil receiver safety on WithDetails.
+	var nilErr *CLIError
+	if got := nilErr.WithDetails(map[string]any{"k": "v"}); got != nil {
+		t.Fatalf("nil.WithDetails() = %v, want nil", got)
+	}
+}
+
 func TestEnvelopeAndLargeOutputHint(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	w := &Writer{Out: &out, Err: &errBuf, JSON: true}

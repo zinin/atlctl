@@ -288,6 +288,9 @@ func newWikiPageGetCmd(a *app) *cobra.Command {
 				if len(editability.Reasons) > 0 {
 					data["markdown_editable_reasons"] = editability.Reasons
 				}
+				if editability.FirstDiff != nil {
+					data["markdown_editable_diff"] = editability.FirstDiff
+				}
 				return w.WriteJSON(res.ProfileName, res.InstanceURL, data)
 			}
 
@@ -331,7 +334,7 @@ func newWikiPageGetCmd(a *app) *cobra.Command {
 			if editability.Editable {
 				b.WriteString("Markdown editable: yes\n")
 			} else {
-				fmt.Fprintf(&b, "Markdown editable: no (%s)\n", strings.Join(editability.Reasons, ", "))
+				fmt.Fprintf(&b, "Markdown editable: no (%s)\n", formatEditabilitySummary(editability))
 			}
 
 			if a.flags.Output != "" {
@@ -354,6 +357,19 @@ func newWikiPageGetCmd(a *app) *cobra.Command {
 	cmd.Flags().StringVar(&formatFlag, "format", "md", "Output body format: md or storage")
 	cmd.Flags().IntVar(&versionFlag, "version", 0, "Fetch historical page version N")
 	return cmd
+}
+
+func formatEditabilitySummary(ed convert.Editability) string {
+	summary := strings.Join(ed.Reasons, ", ")
+	if ed.FirstDiff != nil {
+		diffPart := fmt.Sprintf("first diff at %s: before %s | after %s",
+			ed.FirstDiff.Location, ed.FirstDiff.Before, ed.FirstDiff.After)
+		if summary == "" {
+			return diffPart
+		}
+		return summary + "; " + diffPart
+	}
+	return summary
 }
 
 func formatWikiUser(u *confluence.User) string {

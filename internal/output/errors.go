@@ -24,7 +24,17 @@ type CLIError struct {
 	ExitCode int
 	Message  string
 	Hint     string
+	Details  any
 	Err      error
+}
+
+// WithDetails attaches optional structured details for JSON error output and returns e.
+func (e *CLIError) WithDetails(details any) *CLIError {
+	if e == nil {
+		return nil
+	}
+	e.Details = details
+	return e
 }
 
 func (e *CLIError) Error() string {
