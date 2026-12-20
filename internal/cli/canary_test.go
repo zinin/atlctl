@@ -49,6 +49,20 @@ func TestTokenCanaryStage1(t *testing.T) {
 		}
 	}
 
+	// Offline wiki convert with explicit --profile loads config.yaml and must never leak tokens.
+	for _, args := range [][]string{
+		{"wiki", "convert", "--to", "storage", "--profile", "personal", "--debug"},
+		{"wiki", "convert", "--to", "storage", "--profile", "personal", "--debug", "--json"},
+	} {
+		code, out, errOut := runCLI(t, cfgPath, tmp, "# Canary\n\nHello **world**.\n", env, args...)
+		if code != 0 {
+			t.Fatalf("wiki convert canary %v failed (code %d):\nstdout: %s\nstderr: %s", args, code, out, errOut)
+		}
+		if strings.Contains(out, canary) || strings.Contains(errOut, canary) {
+			t.Fatalf("CANARY LEAKED on %v!\nstdout: %s\nstderr: %s", args, out, errOut)
+		}
+	}
+
 	// auth login with --debug and --json must never leak the token.
 	loginCfg := filepath.Join(t.TempDir(), "login-config.yaml")
 	for _, args := range [][]string{
