@@ -386,6 +386,53 @@ b]]></ac:plain-text-body></ac:structured-macro></blockquote>`
 		}
 	})
 
+	t.Run("callout_title_escapes_markdown_delimiters", func(t *testing.T) {
+		cases := []struct {
+			name string
+			xml  string
+			want string
+		}{
+			{
+				name: "backslash_and_paired_emphasis",
+				xml:  `<ac:structured-macro ac:name="info"><ac:parameter ac:name="title">Step 1: a\b *c*</ac:parameter><ac:rich-text-body><p>Body</p></ac:rich-text-body></ac:structured-macro>`,
+				want: "> [!info] Step 1: a\\\\b \\*c\\*\n> Body",
+			},
+			{
+				name: "backticks_and_strikethrough",
+				xml:  "<ac:structured-macro ac:name=\"tip\"><ac:parameter ac:name=\"title\">Run `cmd` and ~~old~~</ac:parameter><ac:rich-text-body><p>Body</p></ac:rich-text-body></ac:structured-macro>",
+				want: "> [!tip] Run \\`cmd\\` and \\~\\~old\\~\\~\n> Body",
+			},
+			{
+				name: "html_entity",
+				xml:  `<ac:structured-macro ac:name="note"><ac:parameter ac:name="title">A &amp;copy; B</ac:parameter><ac:rich-text-body><p>Body</p></ac:rich-text-body></ac:structured-macro>`,
+				want: "> [!note] A \\&copy; B\n> Body",
+			},
+			{
+				name: "angle_bracket_url",
+				xml:  `<ac:structured-macro ac:name="warning"><ac:parameter ac:name="title">See &lt;https://example.com&gt;</ac:parameter><ac:rich-text-body><p>Body</p></ac:rich-text-body></ac:structured-macro>`,
+				want: "> [!warning] See \\<https://example.com\\>\n> Body",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := StorageToMarkdown(tc.xml, opts)
+				if err != nil {
+					t.Fatalf("StorageToMarkdown: %v", err)
+				}
+				if got != tc.want {
+					t.Fatalf("markdown mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, tc.want)
+				}
+				rt, err := MarkdownToStorage(got, MarkdownToStorageOptions{BaseURL: opts.BaseURL, PageID: opts.PageID})
+				if err != nil {
+					t.Fatalf("MarkdownToStorage: %v", err)
+				}
+				if rt != tc.xml {
+					t.Fatalf("round-trip mismatch:\n--- got ---\n%s\n--- want ---\n%s", rt, tc.xml)
+				}
+			})
+		}
+	})
+
 	t.Run("deeply_nested_ol_callout_ul_code_preserves_blank_lines_and_nbsp", func(t *testing.T) {
 		xml := "<ol><li><p>Outer\u00a0text</p>" +
 			`<ac:structured-macro ac:name="info"><ac:parameter ac:name="title">Tip</ac:parameter><ac:rich-text-body>` +

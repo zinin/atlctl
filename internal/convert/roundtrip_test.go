@@ -868,6 +868,17 @@ func TestMarkdownRoundTripCorpus(t *testing.T) {
 				"- [ ] Bullet\n" +
 				"  - Sub\n",
 		},
+		{
+			name: "callout_titles_with_markdown_delimiters_entities_and_autolinks",
+			md: "> [!info] Step 1: a\\\\b \\*c\\*\n" +
+				"> Body 1\n\n" +
+				"> [!tip] Run \\`cmd\\` and \\~\\~old\\~\\~\n" +
+				"> Body 2\n\n" +
+				"> [!note] A \\&copy; B\n" +
+				"> Body 3\n\n" +
+				"> [!warning] See \\<https://example.com\\>\n" +
+				"> Body 4\n",
+		},
 	}
 
 	for _, tc := range cases {

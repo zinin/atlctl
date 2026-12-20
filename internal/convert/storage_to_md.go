@@ -675,7 +675,7 @@ func (p *confluencePlugin) renderMacro(ctx converter.Context, w converter.Writer
 		title := strings.TrimSpace(params["title"])
 		header := "> [!" + name + "]"
 		if title != "" {
-			header += " " + title
+			header += " " + escapePlainLinkText(title)
 		}
 		var body string
 		if richBody != nil {
