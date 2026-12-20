@@ -15,8 +15,9 @@ const maxEditabilityReasons = 5
 // Editability reports whether a Confluence page can be round-tripped through
 // Markdown without losing visible content or formatting (§12.4).
 type Editability struct {
-	Editable bool     `json:"editable"`
-	Reasons  []string `json:"reasons,omitempty"`
+	Editable  bool           `json:"editable"`
+	Reasons   []string       `json:"reasons,omitempty"`
+	FirstDiff *RoundTripDiff `json:"first_diff,omitempty"`
 }
 
 // invisibleEditorAttrs are Confluence 10.2 editor metadata attributes that carry no visible content (§12.4, §20.9).
@@ -630,7 +631,11 @@ func CheckMarkdownEditable(storage string, toMDOpts StorageToMarkdownOptions, to
 	if len(reasons) == 0 {
 		reasons = []string{"formatting differs after Markdown round-trip"}
 	}
-	return Editability{Editable: false, Reasons: reasons}, nil
+	return Editability{
+		Editable:  false,
+		Reasons:   reasons,
+		FirstDiff: findFirstDiff(canonOrig, canonRT),
+	}, nil
 }
 
 func collectLossyReasons(root *Node) []string {

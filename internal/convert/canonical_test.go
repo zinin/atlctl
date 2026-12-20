@@ -74,6 +74,9 @@ func TestCheckMarkdownEditableLosslessPages(t *testing.T) {
 			if !ed.Editable {
 				t.Fatalf("expected Editable=true for %q, got false with reasons: %v", tc.name, ed.Reasons)
 			}
+			if ed.FirstDiff != nil {
+				t.Fatalf("expected FirstDiff=nil for lossless case %q, got %+v", tc.name, ed.FirstDiff)
+			}
 		})
 	}
 }
@@ -161,6 +164,21 @@ func TestCheckMarkdownEditableRejectsLossyFeatures(t *testing.T) {
 			joined := strings.ToLower(strings.Join(ed.Reasons, "; "))
 			if !strings.Contains(joined, strings.ToLower(tc.wantReason)) {
 				t.Fatalf("reasons %v missing %q", ed.Reasons, tc.wantReason)
+			}
+			if tc.name == "unsafe link scheme" {
+				if ed.FirstDiff != nil {
+					t.Fatalf("expected FirstDiff=nil for %q, got %+v", tc.name, ed.FirstDiff)
+				}
+			} else {
+				if ed.FirstDiff == nil {
+					t.Fatalf("expected non-nil FirstDiff for %q", tc.name)
+				}
+				if ed.FirstDiff.Location == "" {
+					t.Fatalf("expected non-empty FirstDiff.Location for %q", tc.name)
+				}
+				if ed.FirstDiff.Before == ed.FirstDiff.After {
+					t.Fatalf("expected FirstDiff.Before != FirstDiff.After for %q, both %q", tc.name, ed.FirstDiff.Before)
+				}
 			}
 		})
 	}
@@ -408,6 +426,9 @@ func TestCanonicalizeBlockSeparatedParagraphs(t *testing.T) {
 			}
 			if !ed.Editable {
 				t.Fatalf("expected Editable=true for %q, got false with reasons: %v", tc.name, ed.Reasons)
+			}
+			if ed.FirstDiff != nil {
+				t.Fatalf("expected FirstDiff=nil for lossless case %q, got %+v", tc.name, ed.FirstDiff)
 			}
 		})
 	}
