@@ -4,7 +4,7 @@
 
 - `stdout`: command results only. `stderr`: warnings, hints, errors, `--debug`.
 - UTF-8 without BOM, `\n` line endings, no ANSI color codes.
-- Every text response starts with `[<profile> · <host>]` (including non-default port and context path if present).
+- Every text response starts with `[<profile> · <host>]` (including non-default port and context path if present), except offline `wiki convert`, which writes the raw converted Markdown or storage XHTML directly to `stdout` without a banner.
 - Timestamps in text mode: `YYYY-MM-DD HH:MM±HH:MM` (server offset preserved).
 - Users: `Display Name (username)`.
 - Output larger than 100 KiB without `-o` emits `hint: output is >100 KB; consider -o FILE` on `stderr` without silently truncating.
@@ -12,6 +12,7 @@
 ## `-o FILE`
 
 - `wiki page get -o FILE`: writes **only the page body** (Markdown or storage XHTML) to `FILE`, and writes metadata plus `body: <path> (<bytes> bytes, <lines> lines, <format>)` to `stdout`.
+- `wiki convert -o FILE`: writes the **raw converted body** (Markdown or storage XHTML) atomically (`0600`) to `FILE` in both text and `--json` modes, and prints `written: <path> (<bytes> bytes)` to `stdout` (or a `--json` envelope whose `data` is `{"written": "<path>", "bytes": <n>}`).
 - Other read commands (`jira issue get`, `jira issue history`, `jira search`, `wiki search`, `wiki space list`, `wiki space get`): write the entire output to `FILE` (the JSON envelope with `--json`) and print `written: <path> (<bytes> bytes)` to `stdout`; with `--json`, `stdout` gets an envelope whose `data` is `{"written": "<path>", "bytes": <n>}` instead of that line.
 - `-o -` is rejected (exit code `2`).
 
@@ -30,7 +31,10 @@ All `--json` responses use a versioned envelope:
 {"schema_version":1,"error":{"code":"not_found","exit_code":4,"message":"...","hint":"..."}}
 ```
 
+- Error objects may include an optional `details` field with structured diagnostics (for example, `wiki page update --format md` returning `not_markdown_editable` sets `error.details` to `{"reasons": [...], "first_diff": {"location", "before", "after"}}`).
 - On write preview (without `--yes`), exit code is `10` and `data` contains `{"preview": true, "operation": "...", "target": {...}, "changes": {...}, "warnings": [...]}`.
+- `wiki page get --json`: includes `markdown_editable`, optional `markdown_editable_reasons`, and (when round-trip verification fails) `markdown_editable_diff: {"location", "before", "after"}`.
+- `wiki convert --json` (without `-o`): returns `data: {"format": "storage"|"md", "value": "...", "bytes": <n>}` (omitting `profile` and `instance` when neither `--profile` nor `--base-url` is provided).
 - Requested fields (`--fields`) are under `custom_fields` in both `jira issue get --json` and `jira search --json` (`jira search` also keeps `extra_fields` for compatibility).
 - `jira issue history --json`: `{"key", "summary", "total", "shown", "truncated"?, "histories": [{"id", "created", "author": {...} | null, "items": [{"field", "field_id", "field_type", "from", "from_string", "to", "to_string"}]}]}`; `total` counts the issue's history records, `shown` those after filters, and `truncated: true` appears only when Jira returned fewer records than it reported.
 

@@ -142,7 +142,7 @@ Write (preview with exit code `10` unless `--yes` is passed):
 
 ### Confluence (Read & Write)
 
-Read:
+Read & offline:
 - `atlctl wiki page get TARGET [--format md|storage] [-o FILE] [--version N]`
 - `atlctl wiki page versions TARGET [--limit N]`
 - `atlctl wiki search [CQL] [--text WORDS] [--title WORDS] [--space S] [--type TYPE] [--limit N] [--start N] [-o FILE]`
@@ -152,10 +152,11 @@ Read:
 - `atlctl wiki attachment download TARGET [ID|NAME...] [--dir DIR] [--only FILTERS] [--force]`
 - `atlctl wiki space list [--type global|personal] [--status current|archived] [--limit N | --all] [-o FILE]`
 - `atlctl wiki space get TARGET [-o FILE]`
+- `atlctl wiki convert --to storage|md [FILE] [-o FILE] [--base-url URL] [--space S] [--page-id ID] [--jira-url URL] [--profile NAME]`
 
 Write (preview with exit code `10` unless `--yes` is passed):
 - `atlctl wiki page create (--space S | --parent TARGET) --title T (--body-file F | --body T) [--format md|storage] [--allow-duplicate-title]`
-- `atlctl wiki page update TARGET --base-version N (--body-file F | --body T) [--format md|storage] [--title T] [--message M] [--minor] [--allow-duplicate-title]`
+- `atlctl wiki page update TARGET --base-version N (--body-file F | --body T) [--format md|storage] [--title T] [--message M] [--minor] [--allow-duplicate-title] [--replace-body]`
 - `atlctl wiki page move TARGET --parent TARGET [--position append|above|below]`
 - `atlctl wiki page delete TARGET`
 - `atlctl wiki page restore TARGET --version N [--message M]`

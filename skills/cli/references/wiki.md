@@ -28,7 +28,7 @@ atlctl wiki page versions 123456 --limit 20
 ```
 
 - Default `--format md` renders clean Markdown without HTML metadata comments or raw HTML tables.
-- Every `wiki page get` reports `Markdown editable: yes` or `no (<reasons>)` (and `markdown_editable` in JSON), computed by verifying whether the page round-trips losslessly through Markdown.
+- Every `wiki page get` reports `Markdown editable: yes` or `no (<reasons>; first diff at <location>: before <before> | after <after>)` (and `markdown_editable`, `markdown_editable_reasons`, and `markdown_editable_diff` in JSON), computed by verifying whether the page round-trips losslessly through Markdown.
 - With `-o FILE`, `wiki page get` writes **only the body** to `FILE` and prints metadata + `body: <path> (<bytes>, <lines>, <format>)` to stdout. Use `-o` for large pages or before editing.
 - An empty page prints `(empty page)` (not an error).
 
@@ -82,16 +82,47 @@ atlctl wiki page update 123456 --base-version 12 --body-file page.md
 atlctl wiki page update 123456 --base-version 12 --body-file page.md --yes
 ```
 
-- If the page contains macros other than `code` and the info/note/warning/tip/panel/expand callouts, macro parameters other than code `language` and callout `title`, merged cells, `colgroup`, image widths, dates, emoticons, or custom colors, `wiki page update --format md` refuses with exit code `6` and prints the `wiki page get --format storage -o page.xml` hint.
-- Invisible editor attributes (`ac:macro-id`, `ac:schema-version`, `ac:local-id`, `ac:task-id`) and empty paragraphs may be normalized away on Markdown edits.
+- **Why a page may fail `Markdown editable`:** pages containing macros other than `code` and the `info`/`note`/`warning`/`tip`/`panel`/`expand` callouts, macro parameters other than code `language` and callout `title`, merged cells (`colspan`/`rowspan`), `colgroup` column widths, nested tables, page layouts, inline comments, template placeholders, image attributes other than `ac:alt`, dates (`time`), emoticons, `pre`, `u`/`sub`/`sup`, custom text colors/styling, or markup whose canonical form changes on round-trip cannot be edited losslessly via Markdown.
+- **Reading first-diff diagnostics:** whenever round-trip verification fails, both `wiki page get` and `wiki page update --format md` (`exit 6`) pinpoint the first canonical mismatch as `first diff at <location>: before <before> | after <after>` (for example, `first diff at section "Overview" > macro "toc" 1: before <ac:structured-macro ac:name="toc"/> | after <p><em>[toc]</em></p>`). In `--json`, this appears under `markdown_editable_diff` (`wiki page get`) or `error.details.first_diff` (`wiki page update`).
+- **Recovery paths when `Markdown editable: no (...)`:**
+  1. **Preserve existing Confluence markup (recommended):** export raw storage XHTML (`atlctl wiki page get TARGET --format storage -o page.xml`), edit `page.xml`, and apply with `wiki page update TARGET --base-version N --body-file page.xml`.
+  2. **Intentionally overwrite the whole page from Markdown:** pass `--replace-body` (see below) if removing macros or non-Markdown formatting is desired.
+- Invisible editor attributes (`ac:macro-id`, `ac:schema-version`, `ac:local-id`, `ac:task-id`, etc.) and empty paragraphs may be normalized away on Markdown edits.
 - If the canonical body and title match the server's current page, `wiki page update` prints `No changes.` and exits `0` without sending a PUT.
 - If someone edited the page after version `N`, `--base-version N` fails with exit code `6`; re-read and re-apply.
+
+### Replacing a Page Body from Markdown (`--replace-body`)
+
+```bash
+# 1. Preview canonical storage XHTML diff and removed macros/elements warnings (exit 10)
+atlctl wiki page update 123456 --base-version 12 --body-file page.md --replace-body
+
+# 2. Apply after user confirmation
+atlctl wiki page update 123456 --base-version 12 --body-file page.md --replace-body --yes
+```
+
+- Valid **only** with `--format md` (explicit `--format md` or inferred from `.md`/`.markdown`; combining `--replace-body` with `--format storage` exits `2`).
+- Skips the Markdown round-trip check and overwrites the entire page body from Markdown, while keeping `--base-version`, `read_only`, duplicate-title detection, `No changes.` no-op detection, preview/`--yes`, and `journal.jsonl` logging (`replace_body: true`) enforced.
+- Preview always renders a **canonical storage XHTML diff** (not a Markdown diff) and lists warnings for every macro or Confluence-only element the replacement will remove (e.g., `will remove macro "toc" (1)`, `will remove table column widths (colgroup) (1)`).
+
+### Markdown Syntax for Confluence Links, Attachments & Macros
+
+- **Confluence page links:** `[Architecture](https://wiki.example.com/display/DEV/Architecture)` (URL-encode spaces as `+` or `%20`; uses the instance base URL, or `--base-url`/`--profile` in `wiki convert`, to emit `<ac:link><ri:page .../></ac:link>`).
+- **Attachment links (no `pageId` required):** `[Spec PDF](attachment:spec.pdf)` or `[report.pdf](attachment:report.pdf)`. Works on `wiki page create` (before a page ID exists), `wiki page update`, and offline `wiki convert`. Percent-encode spaces and Markdown-active punctuation (`%`, `(`, `)`, `#`, `?`), e.g. `attachment:spec%20%28v2%29.pdf`; non-ASCII UTF-8 characters stay readable (`attachment:отчёт.pdf`). Legacy `<base>/download/attachments/<pageId>/<file>` URLs are still accepted on input.
+- **Attachment images:** `![Architecture diagram](attachment:diagram.png)`. Bare filenames (`![alt](diagram.png)`) and legacy `/download/attachments/<pageId>/<file>` URLs are also accepted on input. `wiki page get --format md` and `wiki convert --to md` always emit `attachment:<filename>` for both attachment links and images.
+- **User mentions:** `[@Display Name](user:username)` (offline `wiki convert --to md` emits `[@user](user:key:<userkey>)` when only `ri:userkey` is present).
+- **Callout macros:** blockquotes starting with `> [!info]`, `> [!note]`, `> [!warning]`, `> [!tip]`, `> [!panel]`, or `> [!expand]` (optional title on the first line).
 
 ### Create, Move, Restore, Delete Pages
 
 ```bash
 # Create (format inferred from .md vs .xml/.html/.storage, or pass --format)
+# Markdown bodies can reference other Confluence pages and future attachments via attachment: links/images:
+#   See [Architecture](https://wiki.example.com/display/DEV/Architecture), [spec.pdf](attachment:spec.pdf), and ![Diagram](attachment:diagram.png).
 atlctl wiki page create --parent 654321 --title "New Runbook" --body-file runbook.md
+atlctl wiki page create --parent 654321 --title "New Runbook" --body-file runbook.md --yes
+atlctl wiki attachment upload 789012 spec.pdf diagram.png --yes   # upload attachments to the created page ID
+
 atlctl wiki page create --space DEV --title "Design" --body-file design.xml --yes
 # Case-insensitive duplicate titles in the same space exit 6 unless --allow-duplicate-title is passed
 
@@ -108,6 +139,38 @@ atlctl wiki page restore 123456 --version 10 --yes
 atlctl wiki page delete 123456
 atlctl wiki page delete 123456 --yes
 ```
+
+## Offline Conversion (`wiki convert`)
+
+Convert between GitHub Flavored Markdown and Confluence storage XHTML locally using the same converter engine as `wiki page get`/`create`/`update`:
+
+```bash
+# Markdown -> storage XHTML (from file or stdin)
+atlctl wiki convert --to storage guide.md
+atlctl wiki convert --to storage guide.md -o page.xml
+cat guide.md | atlctl wiki convert --to storage --base-url https://wiki.example.com
+
+# Storage XHTML -> Markdown (from file or stdin)
+atlctl wiki convert --to md page.xml --space DEV --base-url https://wiki.example.com --jira-url https://jira.example.com
+atlctl wiki convert --to md - < page.xml
+
+# Write raw converted body to file or return structured JSON
+atlctl wiki convert --to storage guide.md -o page.xml --json
+atlctl wiki convert --to md page.xml --json
+
+# Pull Confluence/Jira base URLs from a local profile without network or token
+atlctl wiki convert --to storage guide.md --profile work
+```
+
+- **Offline guarantees:** never makes HTTP calls, never requires a token, and does not read `config.yaml` unless `--profile NAME` is explicitly passed on the CLI (ambient `ATLCTL_PROFILE`, `ATLCTL_URL`, `ATLCTL_TOKEN`, and `ATLCTL_PRODUCT` environment variables are ignored).
+- **Required flag & input:** `--to storage|md`; reads `[FILE]` or stdin when `[FILE]` is omitted or `-`.
+- **Optional context flags:**
+  - `--base-url URL`: Confluence base URL for `/display/SPACE/Title` page links and legacy `/download/attachments/` URLs.
+  - `--space KEY`: default Confluence space key for same-space page links (used with `--to md`).
+  - `--page-id ID`: Confluence page ID for legacy `/download/attachments/<pageId>/<file>` URL resolution.
+  - `--jira-url URL`: Jira base URL for rendering `jira` issue macros as links (used with `--to md`).
+  - `--profile NAME`: loads `confluence` and `jira` base URLs from `config.yaml` (explicit `--base-url` / `--jira-url` override profile values).
+- **Output:** text stdout prints the raw converted body with **no** `[<profile> · <host>]` banner so pipes and redirects work directly. `-o FILE` writes the raw converted body atomically (`0600`) in both text and `--json` modes; stdout reports `written: <path> (<bytes> bytes)` (text) or `{"written": ..., "bytes": ...}` (`--json`). `--json` without `-o` returns `data: {"format": "storage"|"md", "value": "...", "bytes": <n>}`.
 
 ## Comments, Labels & Attachments (Write)
 
