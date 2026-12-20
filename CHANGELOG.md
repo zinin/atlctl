@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-20
+
 ### Added
 - **Jira issue history:** `jira issue history TARGET` reads the change history (the History tab) via `expand=changelog`: who changed which field and when, with old and new values. Filters `--field` (name or ID, category-aware, with a hint for renamed custom fields and warnings for typos, ambiguous and shared names), `--since`/`--until`, `--author`, `--reverse`; `--json` (`schema_version: 1`) and `-o FILE`.
 - `jira search --json` also returns requested fields under `custom_fields`, like `jira issue get --json`; `extra_fields` stays for compatibility.
@@ -51,6 +53,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Confluence DC write & version APIs and CLI commands: `wiki page versions`, `wiki page create|update|move|delete|restore`, `wiki comment add|delete`, `wiki label add|remove`, `wiki attachment upload [--replace]|delete` (with optimistic `--base-version`, case-insensitive duplicate title guard, `movepage.action` confirmation polling, and `#1729` post-delete re-list check).
   - Dev-only corpus converter comparison tool (`tools/convdiff`) and finalized Stage 3 skills and documentation.
 
-[Unreleased]: https://github.com/zinin/atlctl/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/zinin/atlctl/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/zinin/atlctl/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/zinin/atlctl/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/zinin/atlctl/releases/tag/v0.1.0
