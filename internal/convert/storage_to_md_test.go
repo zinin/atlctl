@@ -99,8 +99,8 @@ func TestStorageToMarkdownGoldenTable(t *testing.T) {
 				"[@Ivan Petrov](user:ipetrov)",
 				"[@user](user:key:unknown-key)",
 				"[API Guide](https://wiki.example.com/display/DEV/API+Guide)",
-				"[spec 1.pdf](https://wiki.example.com/download/attachments/123456/spec%201.pdf)",
-				"![Diagram](https://wiki.example.com/download/attachments/123456/arch.png)",
+				"[spec 1.pdf](attachment:spec%201.pdf)",
+				"![Diagram](attachment:arch.png)",
 				"![](https://cdn.example.com/logo.png)",
 				"✅",
 				":custom-emoji:",
@@ -520,6 +520,131 @@ line2]]></ac:plain-text-body></ac:structured-macro></td><td>ok</td></tr></tbody>
 		want := "1. Item\n\n   ```\n   - ```\n   a\u00a0b\n   ```\n\n> ```\n> > ```\n> c\u00a0d\n> ```\n\nOut side"
 		if got := normalizeOutsideFences(in); got != want {
 			t.Fatalf("normalizeOutsideFences mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, want)
+		}
+	})
+}
+
+func TestAttachmentSchemeStorageToMarkdown(t *testing.T) {
+	optSets := []struct {
+		name string
+		opts StorageToMarkdownOptions
+	}{
+		{
+			name: "empty_base_and_page_id",
+			opts: StorageToMarkdownOptions{},
+		},
+		{
+			name: "populated_base_and_page_id",
+			opts: StorageToMarkdownOptions{
+				BaseURL:  "https://wiki.example.com",
+				SpaceKey: "DEV",
+				PageID:   "123456",
+			},
+		},
+	}
+
+	cases := []struct {
+		name string
+		xml  string
+		want string
+	}{
+		{
+			name: "plain_attachment_link",
+			xml:  `<p><ac:link><ri:attachment ri:filename="report.pdf"/></ac:link></p>`,
+			want: `[report.pdf](attachment:report.pdf)`,
+		},
+		{
+			name: "cyrillic_unencoded_dest_and_label",
+			xml:  `<p><ac:link><ri:attachment ri:filename="файл.pdf"/><ac:plain-text-link-body><![CDATA[отчёт]]></ac:plain-text-link-body></ac:link></p>`,
+			want: `[отчёт](attachment:файл.pdf)`,
+		},
+		{
+			name: "space_in_filename",
+			xml:  `<p><ac:link><ri:attachment ri:filename="spec 1.pdf"/></ac:link></p>`,
+			want: `[spec 1.pdf](attachment:spec%201.pdf)`,
+		},
+		{
+			name: "plain_filename_punctuation_escaped",
+			xml:  `<p><ac:link><ri:attachment ri:filename="_draft_ (1).pdf"/></ac:link></p>`,
+			want: `[\_draft\_ (1).pdf](attachment:_draft_%20%281%29.pdf)`,
+		},
+		{
+			name: "plain_body_punctuation_escaped",
+			xml:  "<p><ac:link><ri:attachment ri:filename=\"doc.pdf\"/><ac:plain-text-link-body><![CDATA[a\\b [c] *d* _e_ `f` ~g~]]></ac:plain-text-link-body></ac:link></p>",
+			want: `[a\\b \[c\] \*d\* \_e\_ ` + "\\`f\\`" + ` \~g\~](attachment:doc.pdf)`,
+		},
+		{
+			name: "rich_link_body_not_double_escaped",
+			xml:  `<p><ac:link><ri:attachment ri:filename="_draft_ (1).pdf"/><ac:link-body><strong>_draft_ (1).pdf</strong></ac:link-body></ac:link></p>`,
+			want: `[**\_draft_ (1).pdf**](attachment:_draft_%20%281%29.pdf)`,
+		},
+		{
+			name: "rich_link_body_with_closing_bracket_escaped_by_commonmark",
+			xml:  `<p><ac:link><ri:attachment ri:filename="doc.pdf"/><ac:link-body><strong>a]b</strong></ac:link-body></ac:link></p>`,
+			want: `[**a\]b**](attachment:doc.pdf)`,
+		},
+		{
+			name: "empty_rich_link_body_falls_back_and_escapes_filename",
+			xml:  `<p><ac:link><ri:attachment ri:filename="_draft_ (1).pdf"/><ac:link-body></ac:link-body></ac:link></p>`,
+			want: `[\_draft\_ (1).pdf](attachment:_draft_%20%281%29.pdf)`,
+		},
+		{
+			name: "nbsp_filename_percent_encoded",
+			xml:  "<p><ac:link><ri:attachment ri:filename=\"a\u00a0b.pdf\"/></ac:link></p>",
+			want: `[a b.pdf](attachment:a%C2%A0b.pdf)`,
+		},
+		{
+			name: "attachment_image_basic",
+			xml:  `<p><ac:image ac:alt="Diagram"><ri:attachment ri:filename="arch.png"/></ac:image></p>`,
+			want: `![Diagram](attachment:arch.png)`,
+		},
+		{
+			name: "attachment_image_alt_escapes_bracket_and_backslash",
+			xml:  `<p><ac:image ac:alt="a]b\c"><ri:attachment ri:filename="arch.png"/></ac:image></p>`,
+			want: `![a\]b\\c](attachment:arch.png)`,
+		},
+		{
+			name: "attachment_image_with_spaces_and_parens",
+			xml:  `<p><ac:image ac:alt="a]b"><ri:attachment ri:filename="arch (1).png"/></ac:image></p>`,
+			want: `![a\]b](attachment:arch%20%281%29.png)`,
+		},
+	}
+
+	for _, os := range optSets {
+		t.Run(os.name, func(t *testing.T) {
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					got, err := StorageToMarkdown(tc.xml, os.opts)
+					if err != nil {
+						t.Fatalf("StorageToMarkdown: %v", err)
+					}
+					if got != tc.want {
+						t.Fatalf("mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, tc.want)
+					}
+				})
+			}
+		})
+	}
+
+	t.Run("encodeAttachmentDest_characters", func(t *testing.T) {
+		destCases := []struct {
+			in   string
+			want string
+		}{
+			{"report.pdf", "attachment:report.pdf"},
+			{"файл.pdf", "attachment:файл.pdf"},
+			{"spec 1.pdf", "attachment:spec%201.pdf"},
+			{"_draft_ (1).pdf", "attachment:_draft_%20%281%29.pdf"},
+			{"a\u00a0b.pdf", "attachment:a%C2%A0b.pdf"},
+			{"a\u3000b.pdf", "attachment:a%E3%80%80b.pdf"},
+			{"100%done.pdf", "attachment:100%25done.pdf"},
+			{"a\x00\x1f\x7f\u0080\u009fb.pdf", "attachment:a%00%1F%7F%C2%80%C2%9Fb.pdf"},
+			{`a(b)c<d>e\f"g'h#i?j.pdf`, "attachment:a%28b%29c%3Cd%3Ee%5Cf%22g%27h%23i%3Fj.pdf"},
+		}
+		for _, tc := range destCases {
+			if got := encodeAttachmentDest(tc.in); got != tc.want {
+				t.Errorf("encodeAttachmentDest(%q) = %q, want %q", tc.in, got, tc.want)
+			}
 		}
 	})
 }

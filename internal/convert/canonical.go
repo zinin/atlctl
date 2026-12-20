@@ -388,6 +388,7 @@ func canonicalizeAcLinkChildren(children []*Node) []*Node {
 			targetTitle = strings.TrimSpace(findAttrValue(ch.Attrs, "ri:filename"))
 		}
 	}
+	normTarget := strings.TrimSpace(collapseWhitespace(targetTitle))
 	out := make([]*Node, 0, len(children))
 	for _, ch := range children {
 		if ch.Kind == ElementNode && (ch.Name == "ac:plain-text-link-body" || ch.Name == "ac:link-body") {
@@ -400,7 +401,7 @@ func canonicalizeAcLinkChildren(children []*Node) []*Node {
 			}
 			if plainOnly {
 				txt := strings.TrimSpace(ch.TextContent())
-				if txt == "" || (targetTitle != "" && txt == targetTitle) {
+				if txt == "" || (normTarget != "" && txt == normTarget) {
 					continue
 				}
 				// Unify plain-only link-body and plain-text-link-body.

@@ -331,6 +331,219 @@ func TestMarkdownToStorageNestingDepthGuards(t *testing.T) {
 	})
 }
 
+func TestAttachmentSchemeMarkdownToStorage(t *testing.T) {
+	optSets := []struct {
+		name string
+		opts MarkdownToStorageOptions
+	}{
+		{
+			name: "empty_base_and_page_id",
+			opts: MarkdownToStorageOptions{},
+		},
+		{
+			name: "populated_base_and_page_id",
+			opts: MarkdownToStorageOptions{
+				BaseURL: "https://wiki.example.com",
+				PageID:  "123456",
+			},
+		},
+	}
+
+	cases := []struct {
+		name string
+		md   string
+		want string
+	}{
+		{
+			name: "link_with_custom_label",
+			md:   `[label](attachment:report.pdf)`,
+			want: `<p><ac:link><ri:attachment ri:filename="report.pdf"/><ac:plain-text-link-body><![CDATA[label]]></ac:plain-text-link-body></ac:link></p>`,
+		},
+		{
+			name: "link_label_equals_filename_omits_body",
+			md:   `[report.pdf](attachment:report.pdf)`,
+			want: `<p><ac:link><ri:attachment ri:filename="report.pdf"/></ac:link></p>`,
+		},
+		{
+			name: "link_rich_body_preserved",
+			md:   `[**\_draft\_ (1).pdf**](attachment:_draft_%20%281%29.pdf)`,
+			want: `<p><ac:link><ri:attachment ri:filename="_draft_ (1).pdf"/><ac:link-body><strong>_draft_ (1).pdf</strong></ac:link-body></ac:link></p>`,
+		},
+		{
+			name: "link_cyrillic_unencoded",
+			md:   `[отчёт](attachment:файл.pdf)`,
+			want: `<p><ac:link><ri:attachment ri:filename="файл.pdf"/><ac:plain-text-link-body><![CDATA[отчёт]]></ac:plain-text-link-body></ac:link></p>`,
+		},
+		{
+			name: "link_percent_encoded_space",
+			md:   `[label](attachment:spec%201.pdf)`,
+			want: `<p><ac:link><ri:attachment ri:filename="spec 1.pdf"/><ac:plain-text-link-body><![CDATA[label]]></ac:plain-text-link-body></ac:link></p>`,
+		},
+		{
+			name: "link_angle_bracket_space",
+			md:   `[label](<attachment:spec 1.pdf>)`,
+			want: `<p><ac:link><ri:attachment ri:filename="spec 1.pdf"/><ac:plain-text-link-body><![CDATA[label]]></ac:plain-text-link-body></ac:link></p>`,
+		},
+		{
+			name: "link_unescaped_percent_fallback",
+			md:   `[label](attachment:100%done.pdf)`,
+			want: `<p><ac:link><ri:attachment ri:filename="100%done.pdf"/><ac:plain-text-link-body><![CDATA[label]]></ac:plain-text-link-body></ac:link></p>`,
+		},
+		{
+			name: "link_case_insensitive_scheme",
+			md:   `[label](ATTACHMENT:report.pdf)`,
+			want: `<p><ac:link><ri:attachment ri:filename="report.pdf"/><ac:plain-text-link-body><![CDATA[label]]></ac:plain-text-link-body></ac:link></p>`,
+		},
+		{
+			name: "link_encoded_hash_allowed",
+			md:   `[label](attachment:a%23b.pdf)`,
+			want: `<p><ac:link><ri:attachment ri:filename="a#b.pdf"/><ac:plain-text-link-body><![CDATA[label]]></ac:plain-text-link-body></ac:link></p>`,
+		},
+		{
+			name: "link_nbsp_percent_encoded_matching_label_omits_body",
+			md:   `[a b.pdf](attachment:a%C2%A0b.pdf)`,
+			want: "<p><ac:link><ri:attachment ri:filename=\"a\u00a0b.pdf\"/></ac:link></p>",
+		},
+		{
+			name: "image_attachment_scheme",
+			md:   `![alt](attachment:arch.png)`,
+			want: `<p><ac:image ac:alt="alt"><ri:attachment ri:filename="arch.png"/></ac:image></p>`,
+		},
+		{
+			name: "image_bare_filename",
+			md:   `![alt](diagram.png)`,
+			want: `<p><ac:image ac:alt="alt"><ri:attachment ri:filename="diagram.png"/></ac:image></p>`,
+		},
+		{
+			name: "image_escaped_alt",
+			md:   `![a\]b](attachment:arch.png)`,
+			want: `<p><ac:image ac:alt="a]b"><ri:attachment ri:filename="arch.png"/></ac:image></p>`,
+		},
+		{
+			name: "reject_empty_link",
+			md:   `[label](attachment:)`,
+			want: `<p><a href="attachment:">label</a></p>`,
+		},
+		{
+			name: "reject_whitespace_only_link",
+			md:   `[label](attachment:%20)`,
+			want: `<p><a href="attachment:%20">label</a></p>`,
+		},
+		{
+			name: "reject_dot_link",
+			md:   `[label](attachment:.)`,
+			want: `<p><a href="attachment:.">label</a></p>`,
+		},
+		{
+			name: "reject_dotdot_link",
+			md:   `[label](attachment:..)`,
+			want: `<p><a href="attachment:..">label</a></p>`,
+		},
+		{
+			name: "reject_encoded_dotdot_link",
+			md:   `[label](attachment:%2e%2e)`,
+			want: `<p><a href="attachment:%2e%2e">label</a></p>`,
+		},
+		{
+			name: "reject_slash_link",
+			md:   `[label](attachment:a/b.pdf)`,
+			want: `<p><a href="attachment:a/b.pdf">label</a></p>`,
+		},
+		{
+			name: "reject_encoded_slash_link",
+			md:   `[label](attachment:a%2Fb.pdf)`,
+			want: `<p><a href="attachment:a%2Fb.pdf">label</a></p>`,
+		},
+		{
+			name: "reject_backslash_link",
+			md:   `[label](attachment:a\b.pdf)`,
+			want: `<p><a href="attachment:a\b.pdf">label</a></p>`,
+		},
+		{
+			name: "reject_fragment_link",
+			md:   `[label](attachment:report.pdf#page=2)`,
+			want: `<p><a href="attachment:report.pdf#page=2">label</a></p>`,
+		},
+		{
+			name: "reject_empty_image_not_bare_filename",
+			md:   `![alt](attachment:)`,
+			want: `<p><ac:image ac:alt="alt"><ri:url ri:value="attachment:"/></ac:image></p>`,
+		},
+		{
+			name: "reject_dotdot_image_not_bare_filename",
+			md:   `![alt](attachment:..)`,
+			want: `<p><ac:image ac:alt="alt"><ri:url ri:value="attachment:.."/></ac:image></p>`,
+		},
+		{
+			name: "reject_slash_image",
+			md:   `![alt](attachment:a/b.pdf)`,
+			want: `<p><ac:image ac:alt="alt"><ri:url ri:value="attachment:a/b.pdf"/></ac:image></p>`,
+		},
+		{
+			name: "reject_backslash_image",
+			md:   `![alt](attachment:a\b.pdf)`,
+			want: `<p><ac:image ac:alt="alt"><ri:url ri:value="attachment:a\b.pdf"/></ac:image></p>`,
+		},
+		{
+			name: "reject_fragment_image_not_bare_filename",
+			md:   `![alt](attachment:report.pdf#page=2)`,
+			want: `<p><ac:image ac:alt="alt"><ri:url ri:value="attachment:report.pdf#page=2"/></ac:image></p>`,
+		},
+	}
+
+	for _, os := range optSets {
+		t.Run(os.name, func(t *testing.T) {
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					got, err := MarkdownToStorage(tc.md, os.opts)
+					if err != nil {
+						t.Fatalf("MarkdownToStorage: %v", err)
+					}
+					if got != tc.want {
+						t.Fatalf("mismatch:\ngot:\n%s\nwant:\n%s", got, tc.want)
+					}
+					if _, err := ParseStorage(got); err != nil {
+						t.Fatalf("ParseStorage failed: %v\n%s", err, got)
+					}
+				})
+			}
+		})
+	}
+
+	// Legacy /download/attachments/<pageId>/<file> URLs remain supported when BaseURL + PageID are set.
+	legacyOpts := MarkdownToStorageOptions{
+		BaseURL: "https://wiki.example.com",
+		PageID:  "123456",
+	}
+	legacyCases := []struct {
+		name string
+		md   string
+		want string
+	}{
+		{
+			name: "legacy_link",
+			md:   `[label](https://wiki.example.com/download/attachments/123456/report.pdf)`,
+			want: `<p><ac:link><ri:attachment ri:filename="report.pdf"/><ac:plain-text-link-body><![CDATA[label]]></ac:plain-text-link-body></ac:link></p>`,
+		},
+		{
+			name: "legacy_image",
+			md:   `![alt](https://wiki.example.com/download/attachments/123456/arch.png)`,
+			want: `<p><ac:image ac:alt="alt"><ri:attachment ri:filename="arch.png"/></ac:image></p>`,
+		},
+	}
+	for _, tc := range legacyCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := MarkdownToStorage(tc.md, legacyOpts)
+			if err != nil {
+				t.Fatalf("MarkdownToStorage: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got:\n%s\nwant:\n%s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestMarkdownToStorageUnsafeURLSchemes(t *testing.T) {
 	opts := MarkdownToStorageOptions{
 		BaseURL: "https://wiki.example.com",

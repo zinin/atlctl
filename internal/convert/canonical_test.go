@@ -498,6 +498,138 @@ func TestCanonicalizeBlockSeparatedParagraphs(t *testing.T) {
 	})
 }
 
+func TestAttachmentSchemeRoundTrip(t *testing.T) {
+	optPairs := []struct {
+		name      string
+		toMD      StorageToMarkdownOptions
+		toStorage MarkdownToStorageOptions
+	}{
+		{
+			name:      "empty_base_and_page_id",
+			toMD:      StorageToMarkdownOptions{},
+			toStorage: MarkdownToStorageOptions{},
+		},
+		{
+			name: "populated_base_and_page_id",
+			toMD: StorageToMarkdownOptions{
+				BaseURL:  "https://wiki.example.com",
+				SpaceKey: "DEV",
+				PageID:   "123456",
+			},
+			toStorage: MarkdownToStorageOptions{
+				BaseURL: "https://wiki.example.com",
+				PageID:  "123456",
+			},
+		},
+	}
+
+	cases := []struct {
+		name    string
+		storage string
+		wantMD  string
+	}{
+		{
+			name:    "plain_attachment_link",
+			storage: `<p><ac:link><ri:attachment ri:filename="report.pdf"/></ac:link></p>`,
+			wantMD:  `[report.pdf](attachment:report.pdf)`,
+		},
+		{
+			name:    "cyrillic_filename_and_label",
+			storage: `<p><ac:link><ri:attachment ri:filename="файл.pdf"/><ac:plain-text-link-body><![CDATA[отчёт]]></ac:plain-text-link-body></ac:link></p>`,
+			wantMD:  `[отчёт](attachment:файл.pdf)`,
+		},
+		{
+			name:    "filename_with_space",
+			storage: `<p><ac:link><ri:attachment ri:filename="spec 1.pdf"/></ac:link></p>`,
+			wantMD:  `[spec 1.pdf](attachment:spec%201.pdf)`,
+		},
+		{
+			name:    "plain_filename_punctuation",
+			storage: `<p><ac:link><ri:attachment ri:filename="_draft_ (1).pdf"/></ac:link></p>`,
+			wantMD:  `[\_draft\_ (1).pdf](attachment:_draft_%20%281%29.pdf)`,
+		},
+		{
+			name:    "rich_link_body_not_double_escaped",
+			storage: `<p><ac:link><ri:attachment ri:filename="_draft_ (1).pdf"/><ac:link-body><strong>_draft_ (1).pdf</strong></ac:link-body></ac:link></p>`,
+			wantMD:  `[**\_draft_ (1).pdf**](attachment:_draft_%20%281%29.pdf)`,
+		},
+		{
+			name:    "rich_link_body_both_underscores_before_marker",
+			storage: `<p><ac:link><ri:attachment ri:filename="_draft_.pdf"/><ac:link-body><strong>_draft_</strong></ac:link-body></ac:link></p>`,
+			wantMD:  `[**\_draft\_**](attachment:_draft_.pdf)`,
+		},
+		{
+			name:    "rich_link_body_closing_bracket",
+			storage: `<p><ac:link><ri:attachment ri:filename="doc.pdf"/><ac:link-body><strong>a]b</strong></ac:link-body></ac:link></p>`,
+			wantMD:  `[**a\]b**](attachment:doc.pdf)`,
+		},
+		{
+			name:    "plain_link_body_not_double_escaped",
+			storage: `<p><ac:link><ri:attachment ri:filename="_draft_ (1).pdf"/><ac:link-body>_draft_ (1).pdf</ac:link-body></ac:link></p>`,
+			wantMD:  `[\_draft_ (1).pdf](attachment:_draft_%20%281%29.pdf)`,
+		},
+		{
+			name:    "nbsp_filename_default_label",
+			storage: "<p><ac:link><ri:attachment ri:filename=\"a\u00a0b.pdf\"/></ac:link></p>",
+			wantMD:  `[a b.pdf](attachment:a%C2%A0b.pdf)`,
+		},
+		{
+			name:    "nbsp_filename_matching_plain_body",
+			storage: "<p><ac:link><ri:attachment ri:filename=\"a\u00a0b.pdf\"/><ac:plain-text-link-body><![CDATA[a\u00a0b.pdf]]></ac:plain-text-link-body></ac:link></p>",
+			wantMD:  `[a b.pdf](attachment:a%C2%A0b.pdf)`,
+		},
+		{
+			name:    "nbsp_filename_custom_label",
+			storage: "<p><ac:link><ri:attachment ri:filename=\"a\u00a0b.pdf\"/><ac:plain-text-link-body><![CDATA[Download]]></ac:plain-text-link-body></ac:link></p>",
+			wantMD:  `[Download](attachment:a%C2%A0b.pdf)`,
+		},
+		{
+			name:    "special_chars_percent_hash_question",
+			storage: `<p><ac:link><ri:attachment ri:filename="100% #1? (v2).pdf"/></ac:link></p>`,
+			wantMD:  `[100% #1? (v2).pdf](attachment:100%25%20%231%3F%20%28v2%29.pdf)`,
+		},
+		{
+			name:    "attachment_image_basic",
+			storage: `<p><ac:image ac:alt="Diagram"><ri:attachment ri:filename="arch.png"/></ac:image></p>`,
+			wantMD:  `![Diagram](attachment:arch.png)`,
+		},
+		{
+			name:    "attachment_image_escaped_alt",
+			storage: `<p><ac:image ac:alt="a]b\c"><ri:attachment ri:filename="arch.png"/></ac:image></p>`,
+			wantMD:  `![a\]b\\c](attachment:arch.png)`,
+		},
+		{
+			name:    "attachment_image_nbsp_filename",
+			storage: "<p><ac:image ac:alt=\"Diagram\"><ri:attachment ri:filename=\"a\u00a0b.png\"/></ac:image></p>",
+			wantMD:  `![Diagram](attachment:a%C2%A0b.png)`,
+		},
+	}
+
+	for _, op := range optPairs {
+		t.Run(op.name, func(t *testing.T) {
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					md, err := StorageToMarkdown(tc.storage, op.toMD)
+					if err != nil {
+						t.Fatalf("StorageToMarkdown: %v", err)
+					}
+					if md != tc.wantMD {
+						t.Fatalf("Markdown mismatch:\n--- got ---\n%q\n--- want ---\n%q", md, tc.wantMD)
+					}
+					ed, err := CheckMarkdownEditable(tc.storage, op.toMD, op.toStorage)
+					if err != nil {
+						t.Fatalf("CheckMarkdownEditable: %v", err)
+					}
+					if !ed.Editable {
+						rt, _ := MarkdownToStorage(md, op.toStorage)
+						t.Fatalf("expected Editable=true, got false (reasons=%v)\nmd: %q\nrt: %s", ed.Reasons, md, rt)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestIsBlockContainerSibling(t *testing.T) {
 	trueTags := []string{
 		"ul", "ol", "ac:task-list", "table", "blockquote", "pre", "hr",

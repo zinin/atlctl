@@ -603,22 +603,14 @@ func (r *storageRenderer) renderLink(link *ast.Link) {
 		return
 	}
 
-	// 3. Confluence attachment link on the same page: [text](<base>/download/attachments/<pageId>/<file>).
+	// 3. Confluence attachment link: [text](attachment:<file>) or legacy [text](<base>/download/attachments/<pageId>/<file>).
+	if filename, ok := parseAttachmentScheme(dest); ok {
+		r.renderAttachmentLink(link, filename)
+		return
+	}
 	if !strings.Contains(dest, "#") {
 		if filename, ok := r.parsePageAttachmentURL(dest); ok {
-			r.b.WriteString(`<ac:link><ri:attachment ri:filename="`)
-			r.b.WriteString(xmlEscapeAttr(filename))
-			r.b.WriteString(`"/>`)
-			if hasRichInlineChildren(link) {
-				r.b.WriteString(`<ac:link-body>`)
-				r.renderChildren(link)
-				r.b.WriteString(`</ac:link-body>`)
-			} else if plain := strings.TrimSpace(collectInlineText(link, r.src)); plain != "" && plain != filename {
-				r.b.WriteString(`<ac:plain-text-link-body><![CDATA[`)
-				r.b.WriteString(escapeCDATA(plain))
-				r.b.WriteString(`]]></ac:plain-text-link-body>`)
-			}
-			r.b.WriteString(`</ac:link>`)
+			r.renderAttachmentLink(link, filename)
 			return
 		}
 	}
@@ -650,7 +642,11 @@ func (r *storageRenderer) renderImage(img *ast.Image) {
 	}
 	r.b.WriteByte('>')
 
-	if filename, ok := r.parsePageAttachmentURL(dest); ok {
+	if filename, ok := parseAttachmentScheme(dest); ok {
+		r.b.WriteString(`<ri:attachment ri:filename="`)
+		r.b.WriteString(xmlEscapeAttr(filename))
+		r.b.WriteString(`"/>`)
+	} else if filename, ok := r.parsePageAttachmentURL(dest); ok {
 		r.b.WriteString(`<ri:attachment ri:filename="`)
 		r.b.WriteString(xmlEscapeAttr(filename))
 		r.b.WriteString(`"/>`)
@@ -664,6 +660,43 @@ func (r *storageRenderer) renderImage(img *ast.Image) {
 		r.b.WriteString(`"/>`)
 	}
 	r.b.WriteString(`</ac:image>`)
+}
+
+func (r *storageRenderer) renderAttachmentLink(link *ast.Link, filename string) {
+	r.b.WriteString(`<ac:link><ri:attachment ri:filename="`)
+	r.b.WriteString(xmlEscapeAttr(filename))
+	r.b.WriteString(`"/>`)
+	if hasRichInlineChildren(link) {
+		r.b.WriteString(`<ac:link-body>`)
+		r.renderChildren(link)
+		r.b.WriteString(`</ac:link-body>`)
+	} else if plain := strings.TrimSpace(collectInlineText(link, r.src)); plain != "" &&
+		plain != filename &&
+		strings.TrimSpace(collapseWhitespace(plain)) != strings.TrimSpace(collapseWhitespace(filename)) {
+		r.b.WriteString(`<ac:plain-text-link-body><![CDATA[`)
+		r.b.WriteString(escapeCDATA(plain))
+		r.b.WriteString(`]]></ac:plain-text-link-body>`)
+	}
+	r.b.WriteString(`</ac:link>`)
+}
+
+func parseAttachmentScheme(dest string) (string, bool) {
+	const prefix = "attachment:"
+	if len(dest) <= len(prefix) || !strings.EqualFold(dest[:len(prefix)], prefix) {
+		return "", false
+	}
+	raw := dest[len(prefix):]
+	if strings.Contains(raw, "#") {
+		return "", false
+	}
+	name, err := url.PathUnescape(raw)
+	if err != nil {
+		name = raw
+	}
+	if strings.TrimSpace(name) == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return "", false
+	}
+	return name, true
 }
 
 func (r *storageRenderer) parseDisplayPageURL(dest string) (space, title string, ok bool) {
@@ -717,7 +750,7 @@ func isBareFilename(dest string) bool {
 		return false
 	}
 	lower := strings.ToLower(dest)
-	if strings.HasPrefix(lower, "data:") || strings.HasPrefix(lower, "mailto:") || strings.HasPrefix(lower, "user:") {
+	if strings.HasPrefix(lower, "data:") || strings.HasPrefix(lower, "mailto:") || strings.HasPrefix(lower, "user:") || strings.HasPrefix(lower, "attachment:") {
 		return false
 	}
 	return true

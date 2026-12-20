@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
 	"github.com/JohannesKaufmann/html-to-markdown/v2/marker"
@@ -785,10 +787,13 @@ func (p *confluencePlugin) renderMacro(ctx converter.Context, w converter.Writer
 
 func (p *confluencePlugin) renderAcLink(ctx converter.Context, w converter.Writer, n *html.Node) converter.RenderStatus {
 	linkText := ""
+	isRich := false
 	if body := findHTMLChild(n, "ac:plain-text-link-body"); body != nil {
 		linkText = strings.TrimSpace(htmlNodeRawText(body))
 	} else if body := findHTMLChild(n, "ac:link-body"); body != nil {
-		linkText = strings.TrimSpace(renderChildrenToString(ctx, body))
+		linkCtx := ctx.WithValue("is_inside_link", true)
+		linkText = strings.TrimSpace(renderChildrenToString(linkCtx, body))
+		isRich = linkText != ""
 	}
 
 	if u := findHTMLChild(n, "ri:user"); u != nil {
@@ -844,11 +849,13 @@ func (p *confluencePlugin) renderAcLink(ctx converter.Context, w converter.Write
 		label := linkText
 		if label == "" {
 			label = filename
+			isRich = false
 		}
-		if filename != "" && p.opts.BaseURL != "" && p.opts.PageID != "" {
-			href := fmt.Sprintf("%s/download/attachments/%s/%s",
-				strings.TrimRight(p.opts.BaseURL, "/"), p.opts.PageID, url.PathEscape(filename))
-			_, _ = fmt.Fprintf(w, "[%s](%s)", label, href)
+		if filename != "" {
+			if !isRich {
+				label = escapeAttachmentLabel(label)
+			}
+			_, _ = fmt.Fprintf(w, "[%s](%s)", label, encodeAttachmentDest(filename))
 			return converter.RenderSuccess
 		}
 		_, _ = w.WriteString(label)
@@ -888,12 +895,7 @@ func (p *confluencePlugin) renderAcImage(_ converter.Context, w converter.Writer
 	if att := findHTMLChild(n, "ri:attachment"); att != nil {
 		filename := strings.TrimSpace(htmlAttr(att, "ri:filename"))
 		if filename != "" {
-			src := filename
-			if p.opts.BaseURL != "" && p.opts.PageID != "" {
-				src = fmt.Sprintf("%s/download/attachments/%s/%s",
-					strings.TrimRight(p.opts.BaseURL, "/"), p.opts.PageID, url.PathEscape(filename))
-			}
-			_, _ = fmt.Fprintf(w, "![%s](%s)", alt, src)
+			_, _ = fmt.Fprintf(w, "![%s](%s)", escapeImageAlt(alt), encodeAttachmentDest(filename))
 		}
 		return converter.RenderSuccess
 	}
@@ -905,6 +907,72 @@ func (p *confluencePlugin) renderAcImage(_ converter.Context, w converter.Writer
 		return converter.RenderSuccess
 	}
 	return converter.RenderSuccess
+}
+
+const attachmentUpperHex = "0123456789ABCDEF"
+
+func encodeAttachmentDest(filename string) string {
+	var b strings.Builder
+	b.Grow(len("attachment:") + len(filename))
+	b.WriteString("attachment:")
+	for i := 0; i < len(filename); {
+		r, size := utf8.DecodeRuneInString(filename[i:])
+		if r == utf8.RuneError && size == 1 {
+			c := filename[i]
+			b.WriteByte('%')
+			b.WriteByte(attachmentUpperHex[c>>4])
+			b.WriteByte(attachmentUpperHex[c&0x0F])
+			i++
+			continue
+		}
+		if shouldEncodeAttachmentRune(r) {
+			for j := i; j < i+size; j++ {
+				c := filename[j]
+				b.WriteByte('%')
+				b.WriteByte(attachmentUpperHex[c>>4])
+				b.WriteByte(attachmentUpperHex[c&0x0F])
+			}
+		} else {
+			b.WriteString(filename[i : i+size])
+		}
+		i += size
+	}
+	return b.String()
+}
+
+func shouldEncodeAttachmentRune(r rune) bool {
+	if r <= 0x20 || r == 0x7F || (r >= 0x80 && r <= 0x9F) || unicode.IsSpace(r) {
+		return true
+	}
+	switch r {
+	case '%', '(', ')', '<', '>', '\\', '"', '\'', '#', '?':
+		return true
+	}
+	return false
+}
+
+var (
+	attachmentLabelEscaper = strings.NewReplacer(
+		`\`, `\\`,
+		`[`, `\[`,
+		`]`, `\]`,
+		`*`, `\*`,
+		`_`, `\_`,
+		"`", "\\`",
+		`~`, `\~`,
+	)
+	imageAltEscaper = strings.NewReplacer(
+		`\`, `\\`,
+		`]`, `\]`,
+	)
+)
+
+func escapeAttachmentLabel(s string) string {
+	return attachmentLabelEscaper.Replace(s)
+}
+
+func escapeImageAlt(s string) string {
+	return imageAltEscaper.Replace(s)
 }
 
 func (p *confluencePlugin) renderEmoticon(_ converter.Context, w converter.Writer, n *html.Node) converter.RenderStatus {
