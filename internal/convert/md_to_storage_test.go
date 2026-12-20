@@ -610,6 +610,36 @@ func TestAttachmentSchemeMarkdownToStorage(t *testing.T) {
 			want: `<p><ac:image ac:alt="alt"><ri:url ri:value="attachment:a%C2%9Fb.png"/></ac:image></p>`,
 		},
 		{
+			name: "reject_leading_space_link",
+			md:   `[foo.pdf](attachment:%20foo.pdf)`,
+			want: `<p><a href="attachment:%20foo.pdf">foo.pdf</a></p>`,
+		},
+		{
+			name: "reject_trailing_space_link",
+			md:   `[foo.pdf](attachment:foo.pdf%20)`,
+			want: `<p><a href="attachment:foo.pdf%20">foo.pdf</a></p>`,
+		},
+		{
+			name: "reject_leading_nbsp_link",
+			md:   `[foo.pdf](attachment:%C2%A0foo.pdf)`,
+			want: `<p><a href="attachment:%C2%A0foo.pdf">foo.pdf</a></p>`,
+		},
+		{
+			name: "reject_leading_space_image",
+			md:   `![alt](attachment:%20foo.pdf)`,
+			want: `<p><ac:image ac:alt="alt"><ri:url ri:value="attachment:%20foo.pdf"/></ac:image></p>`,
+		},
+		{
+			name: "reject_trailing_space_image",
+			md:   `![alt](attachment:foo.pdf%20)`,
+			want: `<p><ac:image ac:alt="alt"><ri:url ri:value="attachment:foo.pdf%20"/></ac:image></p>`,
+		},
+		{
+			name: "reject_leading_nbsp_image",
+			md:   `![alt](attachment:%C2%A0foo.pdf)`,
+			want: `<p><ac:image ac:alt="alt"><ri:url ri:value="attachment:%C2%A0foo.pdf"/></ac:image></p>`,
+		},
+		{
 			name: "image_nbsp_percent_encoded_allowed",
 			md:   `![Diagram](attachment:a%C2%A0b.png)`,
 			want: "<p><ac:image ac:alt=\"Diagram\"><ri:attachment ri:filename=\"a\u00a0b.png\"/></ac:image></p>",
