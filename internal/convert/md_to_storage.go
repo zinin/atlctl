@@ -479,7 +479,20 @@ func (r *storageRenderer) renderTaskItem(li *ast.ListItem, checked bool) {
 
 	first := li.FirstChild()
 	if first != nil {
-		// Render inline nodes after the TaskCheckBox without an extra <p> wrapper.
+		wrapFirstPara := false
+		if _, isPara := first.(*ast.Paragraph); isPara {
+			for sib := first.NextSibling(); sib != nil; sib = sib.NextSibling() {
+				if _, ok := sib.(*ast.Paragraph); ok {
+					wrapFirstPara = true
+					break
+				}
+			}
+		}
+		if wrapFirstPara {
+			r.b.WriteString("<p>")
+		}
+		// Render inline nodes after the TaskCheckBox without an extra <p> wrapper
+		// unless this task item contains multiple paragraphs.
 		trimLead := true
 		for c := first.FirstChild(); c != nil; c = c.NextSibling() {
 			if _, isCB := c.(*extast.TaskCheckBox); isCB {
@@ -505,6 +518,9 @@ func (r *storageRenderer) renderTaskItem(li *ast.ListItem, checked bool) {
 				}
 			}
 			r.renderNode(c)
+		}
+		if wrapFirstPara {
+			r.b.WriteString("</p>")
 		}
 		for blk := first.NextSibling(); blk != nil; blk = blk.NextSibling() {
 			r.renderNode(blk)

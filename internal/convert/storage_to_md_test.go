@@ -242,6 +242,288 @@ func TestStorageToMarkdownExactGoldenCases(t *testing.T) {
 	}
 }
 
+func TestStorageToMarkdownMultilineContainers(t *testing.T) {
+	opts := StorageToMarkdownOptions{
+		BaseURL:     "https://wiki.example.com",
+		JiraBaseURL: "https://jira.example.com",
+		SpaceKey:    "DEV",
+		PageID:      "123456",
+	}
+
+	t.Run("ordered_list_code_macro_and_heading", func(t *testing.T) {
+		xml := `<ol><li><p>Run script:</p><ac:structured-macro ac:name="code"><ac:parameter ac:name="language">py</ac:parameter><ac:plain-text-body><![CDATA[a = 1
+b = 2
+c = 3]]></ac:plain-text-body></ac:structured-macro><h3>Result</h3></li></ol>`
+		want := "1. Run script:\n\n   ```py\n   a = 1\n   b = 2\n   c = 3\n   ```\n\n   ### Result"
+		got, err := StorageToMarkdown(xml, opts)
+		if err != nil {
+			t.Fatalf("StorageToMarkdown: %v", err)
+		}
+		if got != want {
+			t.Fatalf("mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, want)
+		}
+	})
+
+	t.Run("ordered_list_noformat_and_pre", func(t *testing.T) {
+		xml := `<ol><li><p>Noformat:</p><ac:structured-macro ac:name="noformat"><ac:plain-text-body><![CDATA[x = 1
+y = 2]]></ac:plain-text-body></ac:structured-macro></li><li><p>Pre:</p><pre>p1
+p2</pre></li></ol>`
+		want := "1. Noformat:\n\n   ```\n   x = 1\n   y = 2\n   ```\n2. Pre:\n\n   ```\n   p1\n   p2\n   ```"
+		got, err := StorageToMarkdown(xml, opts)
+		if err != nil {
+			t.Fatalf("StorageToMarkdown: %v", err)
+		}
+		if got != want {
+			t.Fatalf("mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, want)
+		}
+	})
+
+	t.Run("blockquote_multiline_code_with_blank_lines", func(t *testing.T) {
+		xml := `<blockquote><p>Example:</p><ac:structured-macro ac:name="code"><ac:parameter ac:name="language">go</ac:parameter><ac:plain-text-body><![CDATA[a
+
+b]]></ac:plain-text-body></ac:structured-macro></blockquote>`
+		want := "> Example:\n>\n> ```go\n> a\n>\n> b\n> ```"
+		got, err := StorageToMarkdown(xml, opts)
+		if err != nil {
+			t.Fatalf("StorageToMarkdown: %v", err)
+		}
+		if got != want {
+			t.Fatalf("mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, want)
+		}
+	})
+
+	t.Run("blockquote_escaped_block_start_markers", func(t *testing.T) {
+		cases := []struct {
+			name string
+			xml  string
+			want string
+		}{
+			{"atx_header", `<blockquote><p># literal</p></blockquote>`, `> \# literal`},
+			{"unordered_list", `<blockquote><p>- item</p></blockquote>`, `> \- item`},
+			{"ordered_list", `<blockquote><p>1. num</p></blockquote>`, `> 1\. num`},
+			{"nested_quote", `<blockquote><p>&gt; q</p></blockquote>`, `> &gt; q`},
+			{"divider", `<blockquote><p>---</p></blockquote>`, `> \---`},
+			{"tilde_fence", `<blockquote><p>~~~</p></blockquote>`, `> \~~~`},
+			{"callout_literal", `<blockquote><p>[!note] Literal</p></blockquote>`, `> \[!note] Literal`},
+			{"br_hard_break", `<blockquote><p>Line 1<br/>Line 2</p></blockquote>`, "> Line 1  \n> Line 2"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := StorageToMarkdown(tc.xml, opts)
+				if err != nil {
+					t.Fatalf("StorageToMarkdown: %v", err)
+				}
+				if got != tc.want {
+					t.Fatalf("markdown mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, tc.want)
+				}
+				rt, err := MarkdownToStorage(got, MarkdownToStorageOptions{BaseURL: opts.BaseURL, PageID: opts.PageID})
+				if err != nil {
+					t.Fatalf("MarkdownToStorage: %v", err)
+				}
+				if rt != tc.xml {
+					t.Fatalf("round-trip mismatch:\n--- got ---\n%s\n--- want ---\n%s", rt, tc.xml)
+				}
+			})
+		}
+		// Unescaped [!note] emitted directly by an inline macro inside a blockquote must still be escaped.
+		t.Run("unescaped_callout_header_guard", func(t *testing.T) {
+			xml := `<blockquote><p><ac:structured-macro ac:name="status"><ac:parameter ac:name="title">!note</ac:parameter></ac:structured-macro> Literal</p></blockquote>`
+			got, err := StorageToMarkdown(xml, opts)
+			if err != nil {
+				t.Fatalf("StorageToMarkdown: %v", err)
+			}
+			want := `> \[!note] Literal`
+			if got != want {
+				t.Fatalf("mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, want)
+			}
+		})
+	})
+
+	t.Run("callout_first_child_hr_and_ol_start_2", func(t *testing.T) {
+		cases := []struct {
+			name string
+			xml  string
+			want string
+		}{
+			{
+				name: "hr",
+				xml:  `<ac:structured-macro ac:name="info"><ac:parameter ac:name="title">Title</ac:parameter><ac:rich-text-body><hr/></ac:rich-text-body></ac:structured-macro>`,
+				want: "> [!info] Title\n>\n> ---",
+			},
+			{
+				name: "ol_start_2",
+				xml:  `<ac:structured-macro ac:name="info"><ac:parameter ac:name="title">Title</ac:parameter><ac:rich-text-body><ol start="2"><li>Two</li></ol></ac:rich-text-body></ac:structured-macro>`,
+				want: "> [!info] Title\n>\n> 2. Two",
+			},
+			{
+				name: "setext_equals_paragraph",
+				xml:  `<ac:structured-macro ac:name="info"><ac:parameter ac:name="title">Title</ac:parameter><ac:rich-text-body><p>===</p></ac:rich-text-body></ac:structured-macro>`,
+				want: "> [!info] Title\n>\n> ===",
+			},
+			{
+				name: "escaped_block_start_in_callout",
+				xml:  `<ac:structured-macro ac:name="info"><ac:parameter ac:name="title">Title</ac:parameter><ac:rich-text-body><p># literal</p><p>- item</p></ac:rich-text-body></ac:structured-macro>`,
+				want: "> [!info] Title\n> \\# literal\n>\n> \\- item",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := StorageToMarkdown(tc.xml, opts)
+				if err != nil {
+					t.Fatalf("StorageToMarkdown: %v", err)
+				}
+				if got != tc.want {
+					t.Fatalf("markdown mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, tc.want)
+				}
+				rt, err := MarkdownToStorage(got, MarkdownToStorageOptions{BaseURL: opts.BaseURL, PageID: opts.PageID})
+				if err != nil {
+					t.Fatalf("MarkdownToStorage: %v", err)
+				}
+				if rt != tc.xml {
+					t.Fatalf("round-trip mismatch:\n--- got ---\n%s\n--- want ---\n%s", rt, tc.xml)
+				}
+			})
+		}
+	})
+
+	t.Run("deeply_nested_ol_callout_ul_code_preserves_blank_lines_and_nbsp", func(t *testing.T) {
+		xml := "<ol><li><p>Outer\u00a0text</p>" +
+			`<ac:structured-macro ac:name="info"><ac:parameter ac:name="title">Tip</ac:parameter><ac:rich-text-body>` +
+			"<ul><li><p>Inner\u00a0text</p>" +
+			"<ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">txt</ac:parameter><ac:plain-text-body><![CDATA[line1\n\n\nline2\u00a0end]]></ac:plain-text-body></ac:structured-macro>" +
+			`</li></ul></ac:rich-text-body></ac:structured-macro></li></ol>`
+		got, err := StorageToMarkdown(xml, opts)
+		if err != nil {
+			t.Fatalf("StorageToMarkdown: %v", err)
+		}
+		if !strings.Contains(got, "1. Outer text") {
+			t.Fatalf("expected NBSP replaced outside code (Outer), got:\n%q", got)
+		}
+		if !strings.Contains(got, "   > - Inner text") {
+			t.Fatalf("expected NBSP replaced outside code (Inner), got:\n%q", got)
+		}
+		if !strings.Contains(got, "   >   line2\u00a0end") {
+			t.Fatalf("expected NBSP preserved inside deeply nested code block, got:\n%q", got)
+		}
+		want := "1. Outer text\n\n   > [!info] Tip\n   > - Inner text\n   >\n   >   ```txt\n   >   line1\n   >   \n   >   \n   >   line2\u00a0end\n   >   ```"
+		if got != want {
+			t.Fatalf("mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, want)
+		}
+		rt, err := MarkdownToStorage(got, MarkdownToStorageOptions{BaseURL: opts.BaseURL, PageID: opts.PageID})
+		if err != nil {
+			t.Fatalf("MarkdownToStorage: %v", err)
+		}
+		if !strings.Contains(rt, "line1\n\n\nline2\u00a0end") {
+			t.Fatalf("expected round-tripped code to preserve double blank line and NBSP, got:\n%s", rt)
+		}
+	})
+
+	t.Run("task_body_br_multiparagraph_and_blocks", func(t *testing.T) {
+		cases := []struct {
+			name string
+			xml  string
+			want string
+		}{
+			{
+				name: "br_hard_break",
+				xml:  `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>Line 1<br/>Line 2</ac:task-body></ac:task></ac:task-list>`,
+				want: "- [ ] Line 1  \n  Line 2",
+			},
+			{
+				name: "multi_paragraph",
+				xml:  `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>` + "\n  " + `<p>A</p>` + "\n  " + `<p>B</p>` + "\n" + `</ac:task-body></ac:task></ac:task-list>`,
+				want: "- [ ] A\n\n  B",
+			},
+			{
+				name: "leading_text_plus_paragraph",
+				xml:  `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>Para 1<p>Para 2</p></ac:task-body></ac:task></ac:task-list>`,
+				want: "- [ ] Para 1\n\n  Para 2",
+			},
+			{
+				name: "nested_code_table_blockquote_heading",
+				xml: `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><p>Check:</p>` +
+					`<ac:structured-macro ac:name="code"><ac:parameter ac:name="language">sh</ac:parameter><ac:plain-text-body><![CDATA[cmd1` + "\n\n" + `cmd2]]></ac:plain-text-body></ac:structured-macro>` +
+					`<table><tbody><tr><th>K</th><th>V</th></tr><tr><td>a</td><td>1</td></tr></tbody></table>` +
+					`<blockquote><p># note</p></blockquote>` +
+					`<h3>Sub</h3>` +
+					`</ac:task-body></ac:task></ac:task-list>`,
+				want: "- [ ] Check:\n\n  ```sh\n  cmd1\n  \n  cmd2\n  ```\n\n  | K | V |\n  | --- | --- |\n  | a | 1 |\n\n  > \\# note\n\n  ### Sub",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := StorageToMarkdown(tc.xml, opts)
+				if err != nil {
+					t.Fatalf("StorageToMarkdown: %v", err)
+				}
+				if got != tc.want {
+					t.Fatalf("mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("table_cell_multiline_code_macro_single_row", func(t *testing.T) {
+		xml := `<table><tbody><tr><th>Code</th><th>Desc</th></tr><tr><td><ac:structured-macro ac:name="code"><ac:parameter ac:name="language">go</ac:parameter><ac:plain-text-body><![CDATA[line1
+line2]]></ac:plain-text-body></ac:structured-macro></td><td>ok</td></tr></tbody></table>`
+		got, err := StorageToMarkdown(xml, opts)
+		if err != nil {
+			t.Fatalf("StorageToMarkdown: %v", err)
+		}
+		lines := strings.Split(got, "\n")
+		if len(lines) != 3 {
+			t.Fatalf("expected 3 GFM table lines (header, sep, 1 row), got %d:\n%s", len(lines), got)
+		}
+		wantRow := "| ```go<br>line1<br>line2<br>``` | ok |"
+		if lines[2] != wantRow {
+			t.Fatalf("row mismatch:\n--- got ---\n%q\n--- want ---\n%q", lines[2], wantRow)
+		}
+	})
+
+	t.Run("empty_and_blank_edge_code_macros_in_li", func(t *testing.T) {
+		cases := []struct {
+			name string
+			xml  string
+			want string
+		}{
+			{
+				name: "empty_code_in_li",
+				xml:  `<ol><li><p>Empty:</p><ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[]]></ac:plain-text-body></ac:structured-macro></li></ol>`,
+				want: "1. Empty:\n\n   ```\n   ```",
+			},
+			{
+				name: "leading_blank_line_in_li",
+				xml:  "<ol><li><p>Lead:</p><ac:structured-macro ac:name=\"code\"><ac:plain-text-body><![CDATA[\nline1]]></ac:plain-text-body></ac:structured-macro></li></ol>",
+				want: "1. Lead:\n\n   ```\n   \n   line1\n   ```",
+			},
+			{
+				name: "trailing_blank_lines_in_li",
+				xml:  "<ol><li><p>Trail:</p><ac:structured-macro ac:name=\"code\"><ac:plain-text-body><![CDATA[line1\n\n]]></ac:plain-text-body></ac:structured-macro></li></ol>",
+				want: "1. Trail:\n\n   ```\n   line1\n   ```",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := StorageToMarkdown(tc.xml, opts)
+				if err != nil {
+					t.Fatalf("StorageToMarkdown: %v", err)
+				}
+				if got != tc.want {
+					t.Fatalf("mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("normalize_outside_fences_ignores_inner_markers", func(t *testing.T) {
+		in := "1. Item\n   \n   ```\n   - ```\n   a\u00a0b\n   ```\n   \n> ```\n> > ```\n> c\u00a0d\n> ```\n\nOut\u00a0side"
+		want := "1. Item\n\n   ```\n   - ```\n   a\u00a0b\n   ```\n\n> ```\n> > ```\n> c\u00a0d\n> ```\n\nOut side"
+		if got := normalizeOutsideFences(in); got != want {
+			t.Fatalf("normalizeOutsideFences mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, want)
+		}
+	})
+}
+
 func TestChooseFenceLinear(t *testing.T) {
 	if got := chooseFence("plain text"); got != "```" {
 		t.Fatalf("0 backticks = %q, want ```", got)

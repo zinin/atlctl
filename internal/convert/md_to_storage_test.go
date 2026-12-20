@@ -228,6 +228,59 @@ func TestMarkdownToStorageEscapesEntitiesAndSpecialCases(t *testing.T) {
 	}
 }
 
+func TestMarkdownToStorageMultiParagraphTaskItem(t *testing.T) {
+	opts := MarkdownToStorageOptions{
+		BaseURL: "https://wiki.example.com",
+		PageID:  "123456",
+	}
+	cases := []struct {
+		name string
+		md   string
+		want string
+	}{
+		{
+			name: "two_paragraphs_wrapped_in_p",
+			md:   "- [ ] First\n\n  Second\n",
+			want: `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><p>First</p><p>Second</p></ac:task-body></ac:task></ac:task-list>`,
+		},
+		{
+			name: "paragraph_code_paragraph_wrapped_in_p",
+			md:   "- [x] First\n\n  ```go\n  x := 1\n  ```\n\n  Third\n",
+			want: `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>complete</ac:task-status><ac:task-body><p>First</p><ac:structured-macro ac:name="code"><ac:parameter ac:name="language">go</ac:parameter><ac:plain-text-body><![CDATA[x := 1]]></ac:plain-text-body></ac:structured-macro><p>Third</p></ac:task-body></ac:task></ac:task-list>`,
+		},
+		{
+			name: "single_paragraph_stays_unwrapped",
+			md:   "- [ ] Done\n",
+			want: `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>Done</ac:task-body></ac:task></ac:task-list>`,
+		},
+		{
+			name: "single_paragraph_with_nested_list_stays_unwrapped",
+			md:   "- [ ] Parent\n  - child\n",
+			want: `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>Parent<ul><li>child</li></ul></ac:task-body></ac:task></ac:task-list>`,
+		},
+		{
+			name: "loose_single_paragraph_tasks_stay_unwrapped",
+			md:   "- [ ] One\n\n- [ ] Two\n",
+			want: `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>One</ac:task-body></ac:task><ac:task><ac:task-id>2</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>Two</ac:task-body></ac:task></ac:task-list>`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := MarkdownToStorage(tc.md, opts)
+			if err != nil {
+				t.Fatalf("MarkdownToStorage: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got:\n%s\nwant:\n%s", got, tc.want)
+			}
+			if _, err := ParseStorage(got); err != nil {
+				t.Fatalf("ParseStorage failed: %v\n%s", err, got)
+			}
+		})
+	}
+}
+
 func TestMarkdownToStorageNestingDepthGuards(t *testing.T) {
 	assertTooDeep := func(t *testing.T, err error) {
 		t.Helper()
