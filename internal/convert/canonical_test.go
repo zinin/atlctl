@@ -288,3 +288,268 @@ func TestCanonicalizeLinearMergeAdjacentText(t *testing.T) {
 		t.Fatalf("merged text length=%d, want=%d", len(got), len(want))
 	}
 }
+
+func TestCanonicalizeBlockSeparatedParagraphs(t *testing.T) {
+	toMD := StorageToMarkdownOptions{BaseURL: "https://wiki.example.com", SpaceKey: "DEV", PageID: "123456"}
+	toStorage := MarkdownToStorageOptions{BaseURL: "https://wiki.example.com", PageID: "123456"}
+
+	equalCases := []struct {
+		name string
+		a    string
+		b    string
+	}{
+		{
+			name: "li leading p before table",
+			a:    `<li><p>Intro</p><table><tbody><tr><th>A</th></tr><tr><td>1</td></tr></tbody></table></li>`,
+			b:    `<li>Intro<table><tbody><tr><th>A</th></tr><tr><td>1</td></tr></tbody></table></li>`,
+		},
+		{
+			name: "li leading p before code macro",
+			a:    `<li>Intro<ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[x]]></ac:plain-text-body></ac:structured-macro></li>`,
+			b:    `<li><p>Intro</p><ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[x]]></ac:plain-text-body></ac:structured-macro></li>`,
+		},
+		{
+			name: "li leading p before h3",
+			a:    `<li>Intro<h3>Sub</h3></li>`,
+			b:    `<li><p>Intro</p><h3>Sub</h3></li>`,
+		},
+		{
+			name: "li leading p before blockquote",
+			a:    `<li><p>Intro</p><blockquote><p>Q</p></blockquote></li>`,
+			b:    `<li>Intro<blockquote><p>Q</p></blockquote></li>`,
+		},
+		{
+			name: "li trailing p after table",
+			a:    `<li><table><tbody><tr><th>A</th></tr><tr><td>1</td></tr></tbody></table><p>Outro</p></li>`,
+			b:    `<li><table><tbody><tr><th>A</th></tr><tr><td>1</td></tr></tbody></table>Outro</li>`,
+		},
+		{
+			name: "li middle p between two block containers",
+			a:    `<li><table><tbody><tr><th>A</th></tr><tr><td>1</td></tr></tbody></table><p>Mid</p><blockquote><p>Q</p></blockquote></li>`,
+			b:    `<li><table><tbody><tr><th>A</th></tr><tr><td>1</td></tr></tbody></table>Mid<blockquote><p>Q</p></blockquote></li>`,
+		},
+		{
+			name: "li leading p before callout macro",
+			a:    `<li><p>Intro</p><ac:structured-macro ac:name="info"><ac:rich-text-body><p>Note</p></ac:rich-text-body></ac:structured-macro></li>`,
+			b:    `<li>Intro<ac:structured-macro ac:name="info"><ac:rich-text-body><p>Note</p></ac:rich-text-body></ac:structured-macro></li>`,
+		},
+		{
+			name: "li leading p before hr pre and layout",
+			a:    `<li><p>A</p><hr/><p>B</p><pre>code</pre><p>C</p><ac:layout><ac:layout-section><ac:layout-cell><p>D</p></ac:layout-cell></ac:layout-section></ac:layout></li>`,
+			b:    `<li>A<hr/>B<pre>code</pre>C<ac:layout><ac:layout-section><ac:layout-cell><p>D</p></ac:layout-cell></ac:layout-section></ac:layout></li>`,
+		},
+		{
+			name: "task-body leading p before code macro",
+			a:    `<ac:task-body><p>Intro</p><ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[x]]></ac:plain-text-body></ac:structured-macro></ac:task-body>`,
+			b:    `<ac:task-body>Intro<ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[x]]></ac:plain-text-body></ac:structured-macro></ac:task-body>`,
+		},
+		{
+			name: "td and th leading p before nested list",
+			a:    `<table><tbody><tr><th><p>Head</p><ul><li>H1</li></ul></th></tr><tr><td><p>Cell</p><ul><li>C1</li></ul></td></tr></tbody></table>`,
+			b:    `<table><tbody><tr><th>Head<ul><li>H1</li></ul></th></tr><tr><td>Cell<ul><li>C1</li></ul></td></tr></tbody></table>`,
+		},
+	}
+
+	for _, tc := range equalCases {
+		t.Run("equal/"+tc.name, func(t *testing.T) {
+			eq, err := CanonicalEqual(tc.a, tc.b, nil, "")
+			if err != nil {
+				t.Fatalf("CanonicalEqual: %v", err)
+			}
+			if !eq {
+				t.Fatalf("expected CanonicalEqual=true for %q", tc.name)
+			}
+		})
+	}
+
+	editableCases := []struct {
+		name    string
+		storage string
+	}{
+		{
+			name:    "ul li p plus table (Bug B)",
+			storage: `<ul><li><p>Intro</p><table><tbody><tr><th>A</th></tr><tr><td>1</td></tr></tbody></table></li></ul>`,
+		},
+		{
+			name:    "ol li p plus table (Bug B)",
+			storage: `<ol><li><p>Intro</p><table><tbody><tr><th>A</th></tr><tr><td>1</td></tr></tbody></table></li></ol>`,
+		},
+		{
+			name:    "ul li tight text plus code macro",
+			storage: `<ul><li>Intro<ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[x]]></ac:plain-text-body></ac:structured-macro></li></ul>`,
+		},
+		{
+			name:    "ul li p plus code macro",
+			storage: `<ul><li><p>Intro</p><ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[x]]></ac:plain-text-body></ac:structured-macro></li></ul>`,
+		},
+		{
+			name:    "ul li tight text plus h3",
+			storage: `<ul><li>Intro<h3>Sub</h3></li></ul>`,
+		},
+		{
+			name:    "ul li p plus h3",
+			storage: `<ul><li><p>Intro</p><h3>Sub</h3></li></ul>`,
+		},
+		{
+			name:    "ul li p plus blockquote",
+			storage: `<ul><li><p>Intro</p><blockquote><p>Q</p></blockquote></li></ul>`,
+		},
+		{
+			name:    "task-body p plus table",
+			storage: `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><p>Intro</p><table><tbody><tr><th>A</th></tr><tr><td>1</td></tr></tbody></table></ac:task-body></ac:task></ac:task-list>`,
+		},
+	}
+
+	for _, tc := range editableCases {
+		t.Run("editable/"+tc.name, func(t *testing.T) {
+			ed, err := CheckMarkdownEditable(tc.storage, toMD, toStorage)
+			if err != nil {
+				t.Fatalf("CheckMarkdownEditable: %v", err)
+			}
+			if !ed.Editable {
+				t.Fatalf("expected Editable=true for %q, got false with reasons: %v", tc.name, ed.Reasons)
+			}
+		})
+	}
+
+	notEqualCases := []struct {
+		name string
+		a    string
+		b    string
+	}{
+		{
+			name: "li multi-paragraph preserved",
+			a:    `<li><p>A</p><p>B</p></li>`,
+			b:    `<li>AB</li>`,
+		},
+		{
+			name: "td multi-paragraph preserved",
+			a:    `<td><p>A</p><p>B</p></td>`,
+			b:    `<td>AB</td>`,
+		},
+		{
+			name: "th multi-paragraph preserved",
+			a:    `<th><p>A</p><p>B</p></th>`,
+			b:    `<th>AB</th>`,
+		},
+		{
+			name: "task-body multi-paragraph preserved",
+			a:    `<ac:task-body><p>A</p><p>B</p></ac:task-body>`,
+			b:    `<ac:task-body>AB</ac:task-body>`,
+		},
+		{
+			name: "li p before inline status macro not unwrapped",
+			a:    `<li><p>A</p><ac:structured-macro ac:name="status"><ac:parameter ac:name="title">OK</ac:parameter></ac:structured-macro></li>`,
+			b:    `<li>A<ac:structured-macro ac:name="status"><ac:parameter ac:name="title">OK</ac:parameter></ac:structured-macro></li>`,
+		},
+		{
+			name: "li p before inline jira macro not unwrapped",
+			a:    `<li><p>A</p><ac:structured-macro ac:name="jira"><ac:parameter ac:name="key">DEV-1</ac:parameter></ac:structured-macro></li>`,
+			b:    `<li>A<ac:structured-macro ac:name="jira"><ac:parameter ac:name="key">DEV-1</ac:parameter></ac:structured-macro></li>`,
+		},
+		{
+			name: "li p before inline anchor macro not unwrapped",
+			a:    `<li><p>A</p><ac:structured-macro ac:name="anchor"><ac:parameter ac:name="">top</ac:parameter></ac:structured-macro></li>`,
+			b:    `<li>A<ac:structured-macro ac:name="anchor"><ac:parameter ac:name="">top</ac:parameter></ac:structured-macro></li>`,
+		},
+		{
+			name: "li attributed p before table not unwrapped",
+			a:    `<li><p style="text-align:center">Intro</p><table><tbody><tr><th>A</th></tr><tr><td>1</td></tr></tbody></table></li>`,
+			b:    `<li>Intro<table><tbody><tr><th>A</th></tr><tr><td>1</td></tr></tbody></table></li>`,
+		},
+		{
+			name: "li inline text before p not unwrapped",
+			a:    `<li>Intro<p>Para</p></li>`,
+			b:    `<li>IntroPara</li>`,
+		},
+		{
+			name: "li multi-paragraph after table preserved",
+			a:    `<li><table><tbody><tr><th>A</th></tr><tr><td>1</td></tr></tbody></table><p>A</p><p>B</p></li>`,
+			b:    `<li><table><tbody><tr><th>A</th></tr><tr><td>1</td></tr></tbody></table>AB</li>`,
+		},
+	}
+
+	for _, tc := range notEqualCases {
+		t.Run("not_equal/"+tc.name, func(t *testing.T) {
+			eq, err := CanonicalEqual(tc.a, tc.b, nil, "")
+			if err != nil {
+				t.Fatalf("CanonicalEqual: %v", err)
+			}
+			if eq {
+				t.Fatalf("expected CanonicalEqual=false for %q", tc.name)
+			}
+		})
+	}
+
+	// Explicitly verify canonical AST retains <p> before inline status macro.
+	t.Run("ast/status_macro_keeps_p", func(t *testing.T) {
+		root, err := ParseStorage(`<li><p>A</p><ac:structured-macro ac:name="status"><ac:parameter ac:name="title">OK</ac:parameter></ac:structured-macro></li>`)
+		if err != nil {
+			t.Fatalf("ParseStorage: %v", err)
+		}
+		canon := Canonicalize(root, nil)
+		if len(canon.Children) != 1 || canon.Children[0].Name != "li" {
+			t.Fatalf("unexpected root shape: %+v", canon)
+		}
+		li := canon.Children[0]
+		if len(li.Children) != 2 || li.Children[0].Kind != ElementNode || li.Children[0].Name != "p" {
+			t.Fatalf("expected leading <p> to be preserved before inline status macro, got children: %+v", li.Children)
+		}
+	})
+}
+
+func TestIsBlockContainerSibling(t *testing.T) {
+	trueTags := []string{
+		"ul", "ol", "ac:task-list", "table", "blockquote", "pre", "hr",
+		"h1", "h2", "h3", "h4", "h5", "h6",
+		"ac:layout", "ac:layout-section", "ac:layout-cell",
+		"TABLE", " H3 ",
+	}
+	for _, tag := range trueTags {
+		if !isBlockContainerSibling(&Node{Kind: ElementNode, Name: tag}) {
+			t.Errorf("isBlockContainerSibling(%q) = false, want true", tag)
+		}
+	}
+
+	falseTags := []string{"p", "span", "strong", "em", "a", "br", "ac:link", "ac:image", "div"}
+	for _, tag := range falseTags {
+		if isBlockContainerSibling(&Node{Kind: ElementNode, Name: tag}) {
+			t.Errorf("isBlockContainerSibling(%q) = true, want false", tag)
+		}
+	}
+
+	if isBlockContainerSibling(nil) {
+		t.Error("isBlockContainerSibling(nil) = true, want false")
+	}
+	if isBlockContainerSibling(&Node{Kind: TextNode, Text: "text"}) {
+		t.Error("isBlockContainerSibling(TextNode) = true, want false")
+	}
+
+	macroCases := []struct {
+		name string
+		want bool
+	}{
+		{name: "code", want: true},
+		{name: "CODE", want: true},
+		{name: "info", want: true},
+		{name: "expand", want: true},
+		{name: "toc", want: true},
+		{name: "", want: true},
+		{name: "status", want: false},
+		{name: "STATUS", want: false},
+		{name: "jira", want: false},
+		{name: " Jira ", want: false},
+		{name: "anchor", want: false},
+		{name: "Anchor", want: false},
+	}
+	for _, tc := range macroCases {
+		var attrs []Attr
+		if tc.name != "" {
+			attrs = []Attr{{Name: "ac:name", Value: tc.name}}
+		}
+		got := isBlockContainerSibling(&Node{Kind: ElementNode, Name: "ac:structured-macro", Attrs: attrs})
+		if got != tc.want {
+			t.Errorf("isBlockContainerSibling(macro %q) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
