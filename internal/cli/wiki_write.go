@@ -380,13 +380,13 @@ func newWikiPageCreateCmd(a *app) *cobra.Command {
 func newWikiPageUpdateCmd(a *app) *cobra.Command {
 	var baseVersion int
 	var bodyFlag, bodyFileFlag, formatFlag, titleFlag, messageFlag string
-	var minorFlag, allowDuplicateTitle bool
+	var minorFlag, allowDuplicateTitle, replaceBody bool
 
 	cmd := &cobra.Command{
 		Use:     "update TARGET",
 		Short:   "Update a Confluence page with optimistic version check and diff preview (preview unless --yes)",
-		Long:    "Update TARGET from --body-file or --body. Requires --base-version N matching the server's current version (exit 6 on mismatch). When --format md is used, verifies the current page round-trips losslessly through Markdown first (exit 6 otherwise; invisible editor metadata like ac:macro-id and empty paragraphs may be normalized on Markdown edits). Prints 'No changes.' (exit 0) when canonical content and title are unchanged.",
-		Example: "  atlctl wiki page update 123456 --base-version 12 --body-file page.xml --message 'Update section'\n  atlctl wiki page update 123456 --base-version 12 --body-file page.md --yes",
+		Long:    "Update TARGET from --body-file or --body. Requires --base-version N matching the server's current version (exit 6 on mismatch). When --format md is used, verifies the current page round-trips losslessly through Markdown first (exit 6 otherwise; invisible editor metadata like ac:macro-id and empty paragraphs may be normalized on Markdown edits). Pass --replace-body with --format md to skip round-trip verification and intentionally overwrite the entire page body (previews a canonical storage diff and lists removed macros/elements). Prints 'No changes.' (exit 0) when canonical content and title are unchanged.",
+		Example: "  atlctl wiki page update 123456 --base-version 12 --body-file page.xml --message 'Update section'\n  atlctl wiki page update 123456 --base-version 12 --body-file page.md --yes\n  atlctl wiki page update 123456 --base-version 12 --body-file page.md --replace-body",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if baseVersion <= 0 {
@@ -401,6 +401,11 @@ func newWikiPageUpdateCmd(a *app) *cobra.Command {
 			format, err := resolveWikiInputFormat(formatFlag, bodyFileFlag)
 			if err != nil {
 				return err
+			}
+			if replaceBody && format != "md" {
+				return output.NewError(output.ExitUsage, "invalid_flag_combination",
+					"--replace-body can only be used with --format md",
+					"remove --replace-body when updating storage XHTML directly")
 			}
 			if format == "storage" {
 				if err := validateStorageInput(rawBody); err != nil {
@@ -443,16 +448,23 @@ func newWikiPageUpdateCmd(a *app) *cobra.Command {
 
 			newStorage := rawBody
 			if format == "md" {
-				ed, err := convert.CheckMarkdownEditable(cur.StorageBody, convOpts, toStorageOpts)
-				if err != nil {
-					return withHint(err,
-						fmt.Sprintf("inspect or edit storage instead: atlctl wiki page get %s --format storage -o page.xml", cur.ID),
-						"storage_too_large", "storage_parse_error", "storage_too_deep")
-				}
-				if !ed.Editable {
-					return output.NewError(output.ExitConflict, "not_markdown_editable",
-						fmt.Sprintf("page %s cannot be edited via Markdown without data loss (%s)", cur.ID, strings.Join(ed.Reasons, ", ")),
-						fmt.Sprintf("edit storage instead: atlctl wiki page get %s --format storage -o page.xml", cur.ID))
+				if !replaceBody {
+					ed, err := convert.CheckMarkdownEditable(cur.StorageBody, convOpts, toStorageOpts)
+					if err != nil {
+						return withHint(err,
+							fmt.Sprintf("inspect or edit storage instead: atlctl wiki page get %s --format storage -o page.xml", cur.ID),
+							"storage_too_large", "storage_parse_error", "storage_too_deep")
+					}
+					if !ed.Editable {
+						details := map[string]any{"reasons": ed.Reasons}
+						if ed.FirstDiff != nil {
+							details["first_diff"] = ed.FirstDiff
+						}
+						return output.NewError(output.ExitConflict, "not_markdown_editable",
+							fmt.Sprintf("page %s cannot be edited via Markdown without data loss (%s)", cur.ID, formatEditabilitySummary(ed)),
+							fmt.Sprintf("edit storage instead: atlctl wiki page get %s --format storage -o page.xml, or pass --replace-body to overwrite from Markdown", cur.ID),
+						).WithDetails(details)
+					}
 				}
 				newStorage, err = convert.MarkdownToStorage(rawBody, toStorageOpts)
 				if err != nil {
@@ -493,7 +505,7 @@ func newWikiPageUpdateCmd(a *app) *cobra.Command {
 			var diffText string
 			var added, removed int
 			quotedDiff := false
-			if format == "md" {
+			if format == "md" && !replaceBody {
 				curMD, merr := convert.StorageToMarkdown(cur.StorageBody, convOpts)
 				if merr != nil {
 					return withHint(merr,
@@ -522,6 +534,17 @@ func newWikiPageUpdateCmd(a *app) *cobra.Command {
 				}
 			}
 
+			warnings := []string{}
+			if replaceBody {
+				warnings = append(warnings, "--replace-body skips Markdown round-trip verification and overwrites the entire page body")
+				lost, lerr := convert.DiffLostElements(cur.StorageBody, newStorage)
+				if lerr != nil {
+					warnings = append(warnings, "could not inspect current page storage for removed macros/elements")
+				} else {
+					warnings = append(warnings, lost...)
+				}
+			}
+
 			op := fmt.Sprintf("update page %s (%s) v%d -> v%d", cur.ID, cur.Title, cur.Version.Number, cur.Version.Number+1)
 			var previewBody strings.Builder
 			if newTitle != cur.Title {
@@ -541,31 +564,41 @@ func newWikiPageUpdateCmd(a *app) *cobra.Command {
 				previewBody.WriteString("(body differs only in whitespace or markup that this diff does not show)\n")
 			}
 
+			changes := map[string]any{
+				"title":         newTitle,
+				"next_version":  cur.Version.Number + 1,
+				"format":        format,
+				"added_lines":   added,
+				"removed_lines": removed,
+				"diff":          diffText,
+			}
+			if replaceBody {
+				changes["replace_body"] = true
+			}
+
 			return a.executeWrite(
 				res, "wiki page update", cur.ID,
 				output.PreviewData{
 					Operation: op,
 					Target:    map[string]any{"page_id": cur.ID, "title": cur.Title, "base_version": cur.Version.Number},
-					Changes: map[string]any{
-						"title":         newTitle,
-						"next_version":  cur.Version.Number + 1,
-						"format":        format,
-						"added_lines":   added,
-						"removed_lines": removed,
-						"diff":          diffText,
-					},
-					Warnings: []string{},
+					Changes:   changes,
+					Warnings:  warnings,
 				},
 				func() string {
-					return output.RenderPreviewText(res.ProfileName, config.DisplayHost(res.InstanceURL), op, previewBody.String(), nil)
+					return output.RenderPreviewText(res.ProfileName, config.DisplayHost(res.InstanceURL), op, previewBody.String(), warnings)
 				},
 				func() (any, map[string]any, func() string, error) {
+					details := map[string]any{"page_id": cur.ID, "version_before": cur.Version.Number, "minor": minorFlag}
+					if replaceBody {
+						details["replace_body"] = true
+					}
 					updated, err := cc.UpdatePage(cmd.Context(), cur.ID, cur.Space.Key, newTitle, cur.Version.Number+1, messageFlag, minorFlag, newStorage)
 					if err != nil {
-						return nil, nil, nil, err
+						return nil, details, nil, err
 					}
 					result := map[string]any{"id": updated.ID, "title": updated.Title, "version": updated.Version.Number, "url": updated.URL}
-					details := map[string]any{"page_id": updated.ID, "version_before": cur.Version.Number, "version_after": updated.Version.Number, "minor": minorFlag}
+					details["page_id"] = updated.ID
+					details["version_after"] = updated.Version.Number
 					render := func() string {
 						var b strings.Builder
 						b.WriteString(output.FormatHeader(res.ProfileName, config.DisplayHost(res.InstanceURL)))
@@ -587,6 +620,7 @@ func newWikiPageUpdateCmd(a *app) *cobra.Command {
 	cmd.Flags().StringVar(&messageFlag, "message", "", "Version comment")
 	cmd.Flags().BoolVar(&minorFlag, "minor", false, "Mark edit as minor")
 	cmd.Flags().BoolVar(&allowDuplicateTitle, "allow-duplicate-title", false, "Allow renaming to a title that already exists in the space")
+	cmd.Flags().BoolVar(&replaceBody, "replace-body", false, "Skip Markdown round-trip check and overwrite the entire page body from Markdown (shows storage diff and lost-element warnings)")
 	return cmd
 }
 

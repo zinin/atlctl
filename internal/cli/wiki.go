@@ -19,8 +19,8 @@ import (
 func newWikiCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "wiki",
-		Short: "Read and manage Confluence Data Center spaces, pages, searches, comments, and attachments",
-		Long:  "Interact with Confluence Data Center REST API: list and inspect spaces, read pages as Markdown or XHTML storage, list child pages and comments, run CQL searches, and list or download attachments. Target pages by numeric ID, SPACE:Title, or full Confluence URL (including /x/ short links), and spaces by key (~user for personal) or space URL.",
+		Short: "Read and manage Confluence Data Center content and convert Markdown/storage offline",
+		Long:  "Interact with Confluence Data Center REST API: list and inspect spaces, read and edit pages as Markdown or XHTML storage, list child pages and comments, run CQL searches, list or transfer attachments, and convert between Markdown and storage XHTML offline with 'wiki convert'. Target pages by numeric ID, SPACE:Title, or full Confluence URL (including /x/ short links), and spaces by key (~user for personal) or space URL.",
 	}
 	pageCmd := &cobra.Command{
 		Use:   "page",
@@ -78,6 +78,7 @@ func newWikiCmd(a *app) *cobra.Command {
 		commentCmd,
 		labelCmd,
 		attachCmd,
+		newWikiConvertCmd(a),
 	)
 	return cmd
 }
@@ -288,6 +289,9 @@ func newWikiPageGetCmd(a *app) *cobra.Command {
 				if len(editability.Reasons) > 0 {
 					data["markdown_editable_reasons"] = editability.Reasons
 				}
+				if editability.FirstDiff != nil {
+					data["markdown_editable_diff"] = editability.FirstDiff
+				}
 				return w.WriteJSON(res.ProfileName, res.InstanceURL, data)
 			}
 
@@ -331,7 +335,7 @@ func newWikiPageGetCmd(a *app) *cobra.Command {
 			if editability.Editable {
 				b.WriteString("Markdown editable: yes\n")
 			} else {
-				fmt.Fprintf(&b, "Markdown editable: no (%s)\n", strings.Join(editability.Reasons, ", "))
+				fmt.Fprintf(&b, "Markdown editable: no (%s)\n", formatEditabilitySummary(editability))
 			}
 
 			if a.flags.Output != "" {
@@ -354,6 +358,19 @@ func newWikiPageGetCmd(a *app) *cobra.Command {
 	cmd.Flags().StringVar(&formatFlag, "format", "md", "Output body format: md or storage")
 	cmd.Flags().IntVar(&versionFlag, "version", 0, "Fetch historical page version N")
 	return cmd
+}
+
+func formatEditabilitySummary(ed convert.Editability) string {
+	summary := strings.Join(ed.Reasons, ", ")
+	if ed.FirstDiff != nil {
+		diffPart := fmt.Sprintf("first diff at %s: before %s | after %s",
+			ed.FirstDiff.Location, ed.FirstDiff.Before, ed.FirstDiff.After)
+		if summary == "" {
+			return diffPart
+		}
+		return summary + "; " + diffPart
+	}
+	return summary
 }
 
 func formatWikiUser(u *confluence.User) string {

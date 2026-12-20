@@ -99,8 +99,8 @@ func TestStorageToMarkdownGoldenTable(t *testing.T) {
 				"[@Ivan Petrov](user:ipetrov)",
 				"[@user](user:key:unknown-key)",
 				"[API Guide](https://wiki.example.com/display/DEV/API+Guide)",
-				"[spec 1.pdf](https://wiki.example.com/download/attachments/123456/spec%201.pdf)",
-				"![Diagram](https://wiki.example.com/download/attachments/123456/arch.png)",
+				"[spec 1.pdf](attachment:spec%201.pdf)",
+				"![Diagram](attachment:arch.png)",
 				"![](https://cdn.example.com/logo.png)",
 				"✅",
 				":custom-emoji:",
@@ -240,6 +240,511 @@ func TestStorageToMarkdownExactGoldenCases(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStorageToMarkdownMultilineContainers(t *testing.T) {
+	opts := StorageToMarkdownOptions{
+		BaseURL:     "https://wiki.example.com",
+		JiraBaseURL: "https://jira.example.com",
+		SpaceKey:    "DEV",
+		PageID:      "123456",
+	}
+
+	t.Run("ordered_list_code_macro_and_heading", func(t *testing.T) {
+		xml := `<ol><li><p>Run script:</p><ac:structured-macro ac:name="code"><ac:parameter ac:name="language">py</ac:parameter><ac:plain-text-body><![CDATA[a = 1
+b = 2
+c = 3]]></ac:plain-text-body></ac:structured-macro><h3>Result</h3></li></ol>`
+		want := "1. Run script:\n\n   ```py\n   a = 1\n   b = 2\n   c = 3\n   ```\n\n   ### Result"
+		got, err := StorageToMarkdown(xml, opts)
+		if err != nil {
+			t.Fatalf("StorageToMarkdown: %v", err)
+		}
+		if got != want {
+			t.Fatalf("mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, want)
+		}
+	})
+
+	t.Run("ordered_list_noformat_and_pre", func(t *testing.T) {
+		xml := `<ol><li><p>Noformat:</p><ac:structured-macro ac:name="noformat"><ac:plain-text-body><![CDATA[x = 1
+y = 2]]></ac:plain-text-body></ac:structured-macro></li><li><p>Pre:</p><pre>p1
+p2</pre></li></ol>`
+		want := "1. Noformat:\n\n   ```\n   x = 1\n   y = 2\n   ```\n2. Pre:\n\n   ```\n   p1\n   p2\n   ```"
+		got, err := StorageToMarkdown(xml, opts)
+		if err != nil {
+			t.Fatalf("StorageToMarkdown: %v", err)
+		}
+		if got != want {
+			t.Fatalf("mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, want)
+		}
+	})
+
+	t.Run("blockquote_multiline_code_with_blank_lines", func(t *testing.T) {
+		xml := `<blockquote><p>Example:</p><ac:structured-macro ac:name="code"><ac:parameter ac:name="language">go</ac:parameter><ac:plain-text-body><![CDATA[a
+
+b]]></ac:plain-text-body></ac:structured-macro></blockquote>`
+		want := "> Example:\n>\n> ```go\n> a\n>\n> b\n> ```"
+		got, err := StorageToMarkdown(xml, opts)
+		if err != nil {
+			t.Fatalf("StorageToMarkdown: %v", err)
+		}
+		if got != want {
+			t.Fatalf("mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, want)
+		}
+	})
+
+	t.Run("blockquote_escaped_block_start_markers", func(t *testing.T) {
+		cases := []struct {
+			name string
+			xml  string
+			want string
+		}{
+			{"atx_header", `<blockquote><p># literal</p></blockquote>`, `> \# literal`},
+			{"unordered_list", `<blockquote><p>- item</p></blockquote>`, `> \- item`},
+			{"ordered_list", `<blockquote><p>1. num</p></blockquote>`, `> 1\. num`},
+			{"nested_quote", `<blockquote><p>&gt; q</p></blockquote>`, `> &gt; q`},
+			{"divider", `<blockquote><p>---</p></blockquote>`, `> \---`},
+			{"tilde_fence", `<blockquote><p>~~~</p></blockquote>`, `> \~~~`},
+			{"callout_literal", `<blockquote><p>[!note] Literal</p></blockquote>`, `> \[!note] Literal`},
+			{"br_hard_break", `<blockquote><p>Line 1<br/>Line 2</p></blockquote>`, "> Line 1  \n> Line 2"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := StorageToMarkdown(tc.xml, opts)
+				if err != nil {
+					t.Fatalf("StorageToMarkdown: %v", err)
+				}
+				if got != tc.want {
+					t.Fatalf("markdown mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, tc.want)
+				}
+				rt, err := MarkdownToStorage(got, MarkdownToStorageOptions{BaseURL: opts.BaseURL, PageID: opts.PageID})
+				if err != nil {
+					t.Fatalf("MarkdownToStorage: %v", err)
+				}
+				if rt != tc.xml {
+					t.Fatalf("round-trip mismatch:\n--- got ---\n%s\n--- want ---\n%s", rt, tc.xml)
+				}
+			})
+		}
+		// Unescaped [!note] emitted directly by an inline macro inside a blockquote must still be escaped.
+		t.Run("unescaped_callout_header_guard", func(t *testing.T) {
+			xml := `<blockquote><p><ac:structured-macro ac:name="status"><ac:parameter ac:name="title">!note</ac:parameter></ac:structured-macro> Literal</p></blockquote>`
+			got, err := StorageToMarkdown(xml, opts)
+			if err != nil {
+				t.Fatalf("StorageToMarkdown: %v", err)
+			}
+			want := `> \[!note] Literal`
+			if got != want {
+				t.Fatalf("mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, want)
+			}
+		})
+	})
+
+	t.Run("callout_first_child_hr_and_ol_start_2", func(t *testing.T) {
+		cases := []struct {
+			name string
+			xml  string
+			want string
+		}{
+			{
+				name: "hr",
+				xml:  `<ac:structured-macro ac:name="info"><ac:parameter ac:name="title">Title</ac:parameter><ac:rich-text-body><hr/></ac:rich-text-body></ac:structured-macro>`,
+				want: "> [!info] Title\n>\n> ---",
+			},
+			{
+				name: "ol_start_2",
+				xml:  `<ac:structured-macro ac:name="info"><ac:parameter ac:name="title">Title</ac:parameter><ac:rich-text-body><ol start="2"><li>Two</li></ol></ac:rich-text-body></ac:structured-macro>`,
+				want: "> [!info] Title\n>\n> 2. Two",
+			},
+			{
+				name: "setext_equals_paragraph",
+				xml:  `<ac:structured-macro ac:name="info"><ac:parameter ac:name="title">Title</ac:parameter><ac:rich-text-body><p>===</p></ac:rich-text-body></ac:structured-macro>`,
+				want: "> [!info] Title\n>\n> ===",
+			},
+			{
+				name: "escaped_block_start_in_callout",
+				xml:  `<ac:structured-macro ac:name="info"><ac:parameter ac:name="title">Title</ac:parameter><ac:rich-text-body><p># literal</p><p>- item</p></ac:rich-text-body></ac:structured-macro>`,
+				want: "> [!info] Title\n> \\# literal\n>\n> \\- item",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := StorageToMarkdown(tc.xml, opts)
+				if err != nil {
+					t.Fatalf("StorageToMarkdown: %v", err)
+				}
+				if got != tc.want {
+					t.Fatalf("markdown mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, tc.want)
+				}
+				rt, err := MarkdownToStorage(got, MarkdownToStorageOptions{BaseURL: opts.BaseURL, PageID: opts.PageID})
+				if err != nil {
+					t.Fatalf("MarkdownToStorage: %v", err)
+				}
+				if rt != tc.xml {
+					t.Fatalf("round-trip mismatch:\n--- got ---\n%s\n--- want ---\n%s", rt, tc.xml)
+				}
+			})
+		}
+	})
+
+	t.Run("callout_title_escapes_markdown_delimiters", func(t *testing.T) {
+		cases := []struct {
+			name string
+			xml  string
+			want string
+		}{
+			{
+				name: "backslash_and_paired_emphasis",
+				xml:  `<ac:structured-macro ac:name="info"><ac:parameter ac:name="title">Step 1: a\b *c*</ac:parameter><ac:rich-text-body><p>Body</p></ac:rich-text-body></ac:structured-macro>`,
+				want: "> [!info] Step 1: a\\\\b \\*c\\*\n> Body",
+			},
+			{
+				name: "backticks_and_strikethrough",
+				xml:  "<ac:structured-macro ac:name=\"tip\"><ac:parameter ac:name=\"title\">Run `cmd` and ~~old~~</ac:parameter><ac:rich-text-body><p>Body</p></ac:rich-text-body></ac:structured-macro>",
+				want: "> [!tip] Run \\`cmd\\` and \\~\\~old\\~\\~\n> Body",
+			},
+			{
+				name: "html_entity",
+				xml:  `<ac:structured-macro ac:name="note"><ac:parameter ac:name="title">A &amp;copy; B</ac:parameter><ac:rich-text-body><p>Body</p></ac:rich-text-body></ac:structured-macro>`,
+				want: "> [!note] A \\&copy; B\n> Body",
+			},
+			{
+				name: "angle_bracket_url",
+				xml:  `<ac:structured-macro ac:name="warning"><ac:parameter ac:name="title">See &lt;https://example.com&gt;</ac:parameter><ac:rich-text-body><p>Body</p></ac:rich-text-body></ac:structured-macro>`,
+				want: "> [!warning] See \\<https://example.com\\>\n> Body",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := StorageToMarkdown(tc.xml, opts)
+				if err != nil {
+					t.Fatalf("StorageToMarkdown: %v", err)
+				}
+				if got != tc.want {
+					t.Fatalf("markdown mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, tc.want)
+				}
+				rt, err := MarkdownToStorage(got, MarkdownToStorageOptions{BaseURL: opts.BaseURL, PageID: opts.PageID})
+				if err != nil {
+					t.Fatalf("MarkdownToStorage: %v", err)
+				}
+				if rt != tc.xml {
+					t.Fatalf("round-trip mismatch:\n--- got ---\n%s\n--- want ---\n%s", rt, tc.xml)
+				}
+			})
+		}
+	})
+
+	t.Run("deeply_nested_ol_callout_ul_code_preserves_blank_lines_and_nbsp", func(t *testing.T) {
+		xml := "<ol><li><p>Outer\u00a0text</p>" +
+			`<ac:structured-macro ac:name="info"><ac:parameter ac:name="title">Tip</ac:parameter><ac:rich-text-body>` +
+			"<ul><li><p>Inner\u00a0text</p>" +
+			"<ac:structured-macro ac:name=\"code\"><ac:parameter ac:name=\"language\">txt</ac:parameter><ac:plain-text-body><![CDATA[line1\n\n\nline2\u00a0end]]></ac:plain-text-body></ac:structured-macro>" +
+			`</li></ul></ac:rich-text-body></ac:structured-macro></li></ol>`
+		got, err := StorageToMarkdown(xml, opts)
+		if err != nil {
+			t.Fatalf("StorageToMarkdown: %v", err)
+		}
+		if !strings.Contains(got, "1. Outer text") {
+			t.Fatalf("expected NBSP replaced outside code (Outer), got:\n%q", got)
+		}
+		if !strings.Contains(got, "   > - Inner text") {
+			t.Fatalf("expected NBSP replaced outside code (Inner), got:\n%q", got)
+		}
+		if !strings.Contains(got, "   >   line2\u00a0end") {
+			t.Fatalf("expected NBSP preserved inside deeply nested code block, got:\n%q", got)
+		}
+		want := "1. Outer text\n\n   > [!info] Tip\n   > - Inner text\n   >\n   >   ```txt\n   >   line1\n   >   \n   >   \n   >   line2\u00a0end\n   >   ```"
+		if got != want {
+			t.Fatalf("mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, want)
+		}
+		rt, err := MarkdownToStorage(got, MarkdownToStorageOptions{BaseURL: opts.BaseURL, PageID: opts.PageID})
+		if err != nil {
+			t.Fatalf("MarkdownToStorage: %v", err)
+		}
+		if !strings.Contains(rt, "line1\n\n\nline2\u00a0end") {
+			t.Fatalf("expected round-tripped code to preserve double blank line and NBSP, got:\n%s", rt)
+		}
+	})
+
+	t.Run("task_body_br_multiparagraph_and_blocks", func(t *testing.T) {
+		cases := []struct {
+			name string
+			xml  string
+			want string
+		}{
+			{
+				name: "br_hard_break",
+				xml:  `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>Line 1<br/>Line 2</ac:task-body></ac:task></ac:task-list>`,
+				want: "- [ ] Line 1  \n  Line 2",
+			},
+			{
+				name: "multi_paragraph",
+				xml:  `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>` + "\n  " + `<p>A</p>` + "\n  " + `<p>B</p>` + "\n" + `</ac:task-body></ac:task></ac:task-list>`,
+				want: "- [ ] A\n\n  B",
+			},
+			{
+				name: "leading_text_plus_paragraph",
+				xml:  `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>Para 1<p>Para 2</p></ac:task-body></ac:task></ac:task-list>`,
+				want: "- [ ] Para 1\n\n  Para 2",
+			},
+			{
+				name: "empty_blockquote_between_paragraph_and_text",
+				xml:  `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><p>First</p><blockquote></blockquote>Second</ac:task-body></ac:task></ac:task-list>`,
+				want: "- [ ] First\n\n  Second",
+			},
+			{
+				name: "empty_paragraph_between_paragraph_and_text",
+				xml:  `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><p>First</p><p></p>Second</ac:task-body></ac:task></ac:task-list>`,
+				want: "- [ ] First\n\n  Second",
+			},
+			{
+				name: "nested_code_table_blockquote_heading",
+				xml: `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><p>Check:</p>` +
+					`<ac:structured-macro ac:name="code"><ac:parameter ac:name="language">sh</ac:parameter><ac:plain-text-body><![CDATA[cmd1` + "\n\n" + `cmd2]]></ac:plain-text-body></ac:structured-macro>` +
+					`<table><tbody><tr><th>K</th><th>V</th></tr><tr><td>a</td><td>1</td></tr></tbody></table>` +
+					`<blockquote><p># note</p></blockquote>` +
+					`<h3>Sub</h3>` +
+					`</ac:task-body></ac:task></ac:task-list>`,
+				want: "- [ ] Check:\n\n  ```sh\n  cmd1\n  \n  cmd2\n  ```\n\n  | K | V |\n  | --- | --- |\n  | a | 1 |\n\n  > \\# note\n\n  ### Sub",
+			},
+			{
+				name: "nested_ol_start_2",
+				xml:  `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><p>Parent</p><ol start="2"><li>Child</li></ol></ac:task-body></ac:task></ac:task-list>`,
+				want: "- [ ] Parent\n\n  2. Child",
+			},
+			{
+				name: "nested_ol_start_0",
+				xml:  `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><p>Parent</p><ol start="0"><li>Zero</li></ol></ac:task-body></ac:task></ac:task-list>`,
+				want: "- [ ] Parent\n\n  0. Zero",
+			},
+			{
+				name: "nested_ol_start_1_and_omitted_compact",
+				xml:  `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><p>Parent</p><ol start="1"><li>One</li></ol></ac:task-body></ac:task><ac:task><ac:task-id>2</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><p>Parent 2</p><ol><li>One</li></ol></ac:task-body></ac:task></ac:task-list>`,
+				want: "- [ ] Parent\n  1. One\n- [ ] Parent 2\n  1. One",
+			},
+			{
+				name: "nested_task_list_compact",
+				xml:  `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><p>Parent</p><ac:task-list><ac:task><ac:task-id>2</ac:task-id><ac:task-status>complete</ac:task-status><ac:task-body>Child</ac:task-body></ac:task></ac:task-list></ac:task-body></ac:task></ac:task-list>`,
+				want: "- [ ] Parent\n  - [x] Child",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := StorageToMarkdown(tc.xml, opts)
+				if err != nil {
+					t.Fatalf("StorageToMarkdown: %v", err)
+				}
+				if got != tc.want {
+					t.Fatalf("mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("table_cell_multiline_code_macro_single_row", func(t *testing.T) {
+		xml := `<table><tbody><tr><th>Code</th><th>Desc</th></tr><tr><td><ac:structured-macro ac:name="code"><ac:parameter ac:name="language">go</ac:parameter><ac:plain-text-body><![CDATA[line1
+line2]]></ac:plain-text-body></ac:structured-macro></td><td>ok</td></tr></tbody></table>`
+		got, err := StorageToMarkdown(xml, opts)
+		if err != nil {
+			t.Fatalf("StorageToMarkdown: %v", err)
+		}
+		lines := strings.Split(got, "\n")
+		if len(lines) != 3 {
+			t.Fatalf("expected 3 GFM table lines (header, sep, 1 row), got %d:\n%s", len(lines), got)
+		}
+		wantRow := "| ```go<br>line1<br>line2<br>``` | ok |"
+		if lines[2] != wantRow {
+			t.Fatalf("row mismatch:\n--- got ---\n%q\n--- want ---\n%q", lines[2], wantRow)
+		}
+	})
+
+	t.Run("empty_and_blank_edge_code_macros_in_li", func(t *testing.T) {
+		cases := []struct {
+			name string
+			xml  string
+			want string
+		}{
+			{
+				name: "empty_code_in_li",
+				xml:  `<ol><li><p>Empty:</p><ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[]]></ac:plain-text-body></ac:structured-macro></li></ol>`,
+				want: "1. Empty:\n\n   ```\n   ```",
+			},
+			{
+				name: "leading_blank_line_in_li",
+				xml:  "<ol><li><p>Lead:</p><ac:structured-macro ac:name=\"code\"><ac:plain-text-body><![CDATA[\nline1]]></ac:plain-text-body></ac:structured-macro></li></ol>",
+				want: "1. Lead:\n\n   ```\n   \n   line1\n   ```",
+			},
+			{
+				name: "trailing_blank_lines_in_li",
+				xml:  "<ol><li><p>Trail:</p><ac:structured-macro ac:name=\"code\"><ac:plain-text-body><![CDATA[line1\n\n]]></ac:plain-text-body></ac:structured-macro></li></ol>",
+				want: "1. Trail:\n\n   ```\n   line1\n   ```",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := StorageToMarkdown(tc.xml, opts)
+				if err != nil {
+					t.Fatalf("StorageToMarkdown: %v", err)
+				}
+				if got != tc.want {
+					t.Fatalf("mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("normalize_outside_fences_ignores_inner_markers", func(t *testing.T) {
+		in := "1. Item\n   \n   ```\n   - ```\n   a\u00a0b\n   ```\n   \n> ```\n> > ```\n> c\u00a0d\n> ```\n\nOut\u00a0side"
+		want := "1. Item\n\n   ```\n   - ```\n   a\u00a0b\n   ```\n\n> ```\n> > ```\n> c\u00a0d\n> ```\n\nOut side"
+		if got := normalizeOutsideFences(in); got != want {
+			t.Fatalf("normalizeOutsideFences mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, want)
+		}
+	})
+}
+
+func TestAttachmentSchemeStorageToMarkdown(t *testing.T) {
+	optSets := []struct {
+		name string
+		opts StorageToMarkdownOptions
+	}{
+		{
+			name: "empty_base_and_page_id",
+			opts: StorageToMarkdownOptions{},
+		},
+		{
+			name: "populated_base_and_page_id",
+			opts: StorageToMarkdownOptions{
+				BaseURL:  "https://wiki.example.com",
+				SpaceKey: "DEV",
+				PageID:   "123456",
+			},
+		},
+	}
+
+	cases := []struct {
+		name string
+		xml  string
+		want string
+	}{
+		{
+			name: "plain_attachment_link",
+			xml:  `<p><ac:link><ri:attachment ri:filename="report.pdf"/></ac:link></p>`,
+			want: `[report.pdf](attachment:report.pdf)`,
+		},
+		{
+			name: "cyrillic_unencoded_dest_and_label",
+			xml:  `<p><ac:link><ri:attachment ri:filename="файл.pdf"/><ac:plain-text-link-body><![CDATA[отчёт]]></ac:plain-text-link-body></ac:link></p>`,
+			want: `[отчёт](attachment:файл.pdf)`,
+		},
+		{
+			name: "space_in_filename",
+			xml:  `<p><ac:link><ri:attachment ri:filename="spec 1.pdf"/></ac:link></p>`,
+			want: `[spec 1.pdf](attachment:spec%201.pdf)`,
+		},
+		{
+			name: "plain_filename_punctuation_escaped",
+			xml:  `<p><ac:link><ri:attachment ri:filename="_draft_ (1).pdf"/></ac:link></p>`,
+			want: `[\_draft\_ (1).pdf](attachment:_draft_%20%281%29.pdf)`,
+		},
+		{
+			name: "plain_body_punctuation_escaped",
+			xml:  "<p><ac:link><ri:attachment ri:filename=\"doc.pdf\"/><ac:plain-text-link-body><![CDATA[a\\b [c] *d* _e_ `f` ~g~]]></ac:plain-text-link-body></ac:link></p>",
+			want: `[a\\b \[c\] \*d\* \_e\_ ` + "\\`f\\`" + ` \~g\~](attachment:doc.pdf)`,
+		},
+		{
+			name: "rich_link_body_not_double_escaped",
+			xml:  `<p><ac:link><ri:attachment ri:filename="_draft_ (1).pdf"/><ac:link-body><strong>_draft_ (1).pdf</strong></ac:link-body></ac:link></p>`,
+			want: `[**\_draft_ (1).pdf**](attachment:_draft_%20%281%29.pdf)`,
+		},
+		{
+			name: "rich_link_body_with_closing_bracket_escaped_by_commonmark",
+			xml:  `<p><ac:link><ri:attachment ri:filename="doc.pdf"/><ac:link-body><strong>a]b</strong></ac:link-body></ac:link></p>`,
+			want: `[**a\]b**](attachment:doc.pdf)`,
+		},
+		{
+			name: "empty_rich_link_body_falls_back_and_escapes_filename",
+			xml:  `<p><ac:link><ri:attachment ri:filename="_draft_ (1).pdf"/><ac:link-body></ac:link-body></ac:link></p>`,
+			want: `[\_draft\_ (1).pdf](attachment:_draft_%20%281%29.pdf)`,
+		},
+		{
+			name: "nbsp_filename_percent_encoded",
+			xml:  "<p><ac:link><ri:attachment ri:filename=\"a\u00a0b.pdf\"/></ac:link></p>",
+			want: `[a b.pdf](attachment:a%C2%A0b.pdf)`,
+		},
+		{
+			name: "attachment_image_basic",
+			xml:  `<p><ac:image ac:alt="Diagram"><ri:attachment ri:filename="arch.png"/></ac:image></p>`,
+			want: `![Diagram](attachment:arch.png)`,
+		},
+		{
+			name: "attachment_image_alt_escapes_bracket_and_backslash",
+			xml:  `<p><ac:image ac:alt="a]b\c"><ri:attachment ri:filename="arch.png"/></ac:image></p>`,
+			want: `![a\]b\\c](attachment:arch.png)`,
+		},
+		{
+			name: "attachment_image_with_spaces_and_parens",
+			xml:  `<p><ac:image ac:alt="a]b"><ri:attachment ri:filename="arch (1).png"/></ac:image></p>`,
+			want: `![a\]b](attachment:arch%20%281%29.png)`,
+		},
+		{
+			name: "filename_with_entity_ampersand",
+			xml:  `<p><ac:link><ri:attachment ri:filename="report&amp;copy;.pdf"/></ac:link></p>`,
+			want: `[report\&copy;.pdf](attachment:report%26copy;.pdf)`,
+		},
+		{
+			name: "plain_body_escapes_html_autolink_and_entity",
+			xml:  `<p><ac:link><ri:attachment ri:filename="doc.pdf"/><ac:plain-text-link-body><![CDATA[<b>&copy; <https://example.com></b>]]></ac:plain-text-link-body></ac:link></p>`,
+			want: `[\<b\>\&copy; \<https://example.com\>\</b\>](attachment:doc.pdf)`,
+		},
+		{
+			name: "attachment_image_alt_escapes_html_autolink_and_entity",
+			xml:  `<p><ac:image ac:alt="&lt;b&gt;&amp;copy; &lt;https://example.com&gt;&lt;/b&gt;"><ri:attachment ri:filename="arch.png"/></ac:image></p>`,
+			want: `![\<b\>\&copy; \<https://example.com\>\</b\>](attachment:arch.png)`,
+		},
+		{
+			name: "url_image_alt_escapes_html_autolink_and_entity",
+			xml:  `<p><ac:image ac:alt="&lt;b&gt;&amp;copy; &lt;https://example.com&gt;&lt;/b&gt;"><ri:url ri:value="https://cdn.example.com/logo.png"/></ac:image></p>`,
+			want: `![\<b\>\&copy; \<https://example.com\>\</b\>](https://cdn.example.com/logo.png)`,
+		},
+	}
+
+	for _, os := range optSets {
+		t.Run(os.name, func(t *testing.T) {
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					got, err := StorageToMarkdown(tc.xml, os.opts)
+					if err != nil {
+						t.Fatalf("StorageToMarkdown: %v", err)
+					}
+					if got != tc.want {
+						t.Fatalf("mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, tc.want)
+					}
+				})
+			}
+		})
+	}
+
+	t.Run("encodeAttachmentDest_characters", func(t *testing.T) {
+		destCases := []struct {
+			in   string
+			want string
+		}{
+			{"report.pdf", "attachment:report.pdf"},
+			{"файл.pdf", "attachment:файл.pdf"},
+			{"spec 1.pdf", "attachment:spec%201.pdf"},
+			{"_draft_ (1).pdf", "attachment:_draft_%20%281%29.pdf"},
+			{"a\u00a0b.pdf", "attachment:a%C2%A0b.pdf"},
+			{"a\u3000b.pdf", "attachment:a%E3%80%80b.pdf"},
+			{"100%done.pdf", "attachment:100%25done.pdf"},
+			{"a\x00\x1f\x7f\u0080\u009fb.pdf", "attachment:a%00%1F%7F%C2%80%C2%9Fb.pdf"},
+			{`a(b)c<d>e\f"g'h#i?j.pdf`, "attachment:a%28b%29c%3Cd%3Ee%5Cf%22g%27h%23i%3Fj.pdf"},
+			{"report&copy;.pdf", "attachment:report%26copy;.pdf"},
+		}
+		for _, tc := range destCases {
+			if got := encodeAttachmentDest(tc.in); got != tc.want {
+				t.Errorf("encodeAttachmentDest(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		}
+	})
 }
 
 func TestChooseFenceLinear(t *testing.T) {

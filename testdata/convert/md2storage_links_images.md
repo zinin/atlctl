@@ -7,3 +7,7 @@ Ping [@Ivan Petrov](user:ipetrov) or visit [Example](https://example.org/docs).
 ![Local](diagram.png)
 
 ![Remote](https://cdn.example.org/img.png)
+
+Download [report.pdf](attachment:report.pdf) or [Spec](attachment:spec%201.pdf).
+
+![Scheme](attachment:scheme.png)

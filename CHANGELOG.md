@@ -9,9 +9,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - **Jira issue history:** `jira issue history TARGET` reads the change history (the History tab) via `expand=changelog`: who changed which field and when, with old and new values. Filters `--field` (name or ID, category-aware, with a hint for renamed custom fields and warnings for typos, ambiguous and shared names), `--since`/`--until`, `--author`, `--reverse`; `--json` (`schema_version: 1`) and `-o FILE`.
 - `jira search --json` also returns requested fields under `custom_fields`, like `jira issue get --json`; `extra_fields` stays for compatibility.
+- **Offline Confluence converter:** `wiki convert --to storage|md [FILE]` converts between Markdown and Confluence storage XHTML locally without network access or tokens; supports stdin, `-o FILE`, `--json`, `--base-url`, `--space`, `--page-id`, `--jira-url`, and explicit `--profile` (reads base URLs from `config.yaml` without requiring auth).
+- **Full-body Markdown replacement:** `wiki page update --replace-body` (with `--format md`) skips Markdown round-trip verification to intentionally overwrite a page body from Markdown, previews a canonical storage XHTML diff with warnings for removed macros/elements, and keeps `--base-version`, `read_only`, duplicate-title, `--yes`, and `journal.jsonl` guards active.
+- **Round-trip mismatch diagnostics:** `wiki page get` and rejected `wiki page update --format md` (`exit 6`) pinpoint the first canonical mismatch (`first diff at <location>: before ... | after ...`) in text output and expose `markdown_editable_diff` (`wiki page get --json`) and optional `error.details` (`reasons`, `first_diff`) in `--json` error envelopes.
+- **`attachment:` links and images:** `MarkdownToStorage` and `StorageToMarkdown` support page-ID-free `[label](attachment:<filename>)` links and `![alt](attachment:<filename>)` images (with minimal percent-encoding so non-ASCII filenames remain readable), enabling attachment links on `wiki page create` and offline `wiki convert`.
 
 ### Changed
 - `jira issue get --all-fields` text output shortens each custom field value to one line of at most 120 characters, with a hint to use `--fields NAME|ID` or `--json` for full values; JSON output is unchanged.
+- `StorageToMarkdown` now emits unified `attachment:<filename>` destinations for Confluence attachment links and images (`MarkdownToStorage` keeps backward compatibility with `<base>/download/attachments/<pageId>/<file>` URLs and bare image filenames).
+
+### Fixed
+- **Confluence Markdown round-trip fidelity:** preserved multiline continuation indentation and quoting for code blocks, tables, blockquotes, callouts, and task items inside lists and containers; preserved block-start escapes in blockquotes, callouts, and task bodies; canonicalized block-separated `<p>` wrappers inside list items, table cells, and task bodies; and escaped remote image alt text so Markdown-authored pages survive Confluence server normalization and pass `Markdown editable` checks.
 
 ## [0.2.0] - 2026-12-07
 

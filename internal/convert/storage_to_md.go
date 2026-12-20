@@ -9,8 +9,11 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/marker"
 	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/base"
 	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/commonmark"
 	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/strikethrough"
@@ -25,6 +28,7 @@ type StorageToMarkdownOptions struct {
 	BaseURL     string
 	JiraBaseURL string
 	SpaceKey    string
+	// PageID is retained for compatibility; StorageToMarkdown always emits attachment:<filename>.
 	PageID      string
 	ResolveUser UserResolver
 }
@@ -103,22 +107,64 @@ func renderHTMLDoc(doc *html.Node, opts StorageToMarkdownOptions) (string, error
 	return strings.TrimSpace(s), nil
 }
 
-func stripQuotePrefix(line string) (depth int, rest string) {
-	rest = line
-	for {
-		trimmed := rest
-		spaces := 0
-		for spaces < 3 && spaces < len(trimmed) && trimmed[spaces] == ' ' {
-			spaces++
+func stripContainerPrefix(line string) (quoteDepth int, rest string) {
+	i := 0
+	n := len(line)
+	for i < n {
+		for i < n && (line[i] == ' ' || line[i] == '\t') {
+			i++
 		}
-		trimmed = trimmed[spaces:]
-		if !strings.HasPrefix(trimmed, ">") {
+		if i >= n {
 			break
 		}
-		depth++
-		rest = strings.TrimPrefix(trimmed[1:], " ")
+		if line[i] == '>' {
+			quoteDepth++
+			i++
+			if i < n && (line[i] == ' ' || line[i] == '\t') {
+				i++
+			}
+			continue
+		}
+		if (line[i] == '-' || line[i] == '*' || line[i] == '+') &&
+			i+1 < n && (line[i+1] == ' ' || line[i+1] == '\t') {
+			i += 2
+			continue
+		}
+		if line[i] >= '0' && line[i] <= '9' {
+			j := i
+			for j < n && j-i < 9 && line[j] >= '0' && line[j] <= '9' {
+				j++
+			}
+			if j+1 < n && (line[j] == '.' || line[j] == ')') && (line[j+1] == ' ' || line[j+1] == '\t') {
+				i = j + 2
+				continue
+			}
+		}
+		break
 	}
-	return depth, rest
+	return quoteDepth, line[i:]
+}
+
+func stripFenceContinuation(line string, maxQuotes int) (quoteDepth int, rest string) {
+	i := 0
+	n := len(line)
+	for quoteDepth < maxQuotes && i < n {
+		for i < n && (line[i] == ' ' || line[i] == '\t') {
+			i++
+		}
+		if i >= n || line[i] != '>' {
+			break
+		}
+		quoteDepth++
+		i++
+		if i < n && (line[i] == ' ' || line[i] == '\t') {
+			i++
+		}
+	}
+	for i < n && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	return quoteDepth, line[i:]
 }
 
 func parseFenceOpen(line string) (char byte, length int, ok bool) {
@@ -170,7 +216,7 @@ func normalizeOutsideFences(s string) string {
 
 	for _, ln := range lines {
 		if inFence {
-			depth, rest := stripQuotePrefix(ln)
+			depth, rest := stripFenceContinuation(ln, fenceQuoteDepth)
 			if fenceQuoteDepth > 0 && depth < fenceQuoteDepth {
 				inFence = false
 			} else {
@@ -184,7 +230,8 @@ func normalizeOutsideFences(s string) string {
 		}
 
 		ln = strings.ReplaceAll(ln, "\u00a0", " ")
-		if ln == "" {
+		if strings.Trim(ln, " \t") == "" {
+			ln = ""
 			blankRun++
 			if blankRun > 1 {
 				continue
@@ -193,7 +240,7 @@ func normalizeOutsideFences(s string) string {
 			continue
 		}
 		blankRun = 0
-		depth, rest := stripQuotePrefix(ln)
+		depth, rest := stripContainerPrefix(ln)
 		if fc, fl, ok := parseFenceOpen(rest); ok {
 			inFence = true
 			fenceChar = fc
@@ -210,18 +257,11 @@ type confluencePlugin struct {
 	plainTextBodies map[*html.Node]string
 }
 
-const codeNewlineMarker = "\x1e"
-
 func (p *confluencePlugin) Name() string { return "confluence" }
 
 func (p *confluencePlugin) Init(conv *converter.Converter) error {
 	prio := converter.PriorityEarly - 10
 	p.plainTextBodies = map[*html.Node]string{}
-
-	// Restore protected code-block newlines after base.postRenderTrimContent runs.
-	conv.Register.PostRenderer(func(_ converter.Context, content []byte) []byte {
-		return bytes.ReplaceAll(content, []byte(codeNewlineMarker), []byte("\n"))
-	}, converter.PriorityLate)
 
 	// Resolve relative hrefs on <a> elements, snapshot raw <ac:plain-text-body> text
 	// before base.preRenderCollapse strips newlines, and guard empty inline Confluence nodes.
@@ -300,6 +340,9 @@ func (p *confluencePlugin) Init(conv *converter.Converter) error {
 	// Task lists (§12.2).
 	conv.Register.RendererFor("ac:task-list", converter.TagTypeBlock, p.renderTaskList, prio)
 
+	// Blockquotes: preserve code-block newline markers and block-start escapes.
+	conv.Register.RendererFor("blockquote", converter.TagTypeBlock, p.renderBlockquote, prio)
+
 	// Confluence macros (§12.2).
 	conv.Register.RendererFor("ac:structured-macro", converter.TagTypeBlock, p.renderMacro, prio)
 	conv.Register.RendererFor("atlctl-inline-macro", converter.TagTypeInline, p.renderMacro, prio)
@@ -353,6 +396,44 @@ func (p *confluencePlugin) renderTaskList(ctx converter.Context, w converter.Wri
 	return converter.RenderSuccess
 }
 
+func isTaskListChild(n *html.Node) bool {
+	return n.Type == html.ElementNode && (n.Data == "ul" || n.Data == "ol" || n.Data == "ac:task-list")
+}
+
+func isTaskNonListBlockChild(n *html.Node) bool {
+	if n.Type != html.ElementNode {
+		return false
+	}
+	switch n.Data {
+	case "table", "blockquote", "pre", "hr", "h1", "h2", "h3", "h4", "h5", "h6":
+		return true
+	case "ac:structured-macro":
+		name := strings.ToLower(strings.TrimSpace(htmlAttr(n, "ac:name")))
+		return name != "status" && name != "jira" && name != "anchor"
+	}
+	return false
+}
+
+func appendIndentedTaskLines(subLines []string, raw string) []string {
+	codeMarker := string(marker.MarkerCodeBlockNewline)
+	indentedMarker := codeMarker + "  "
+	prevBlank := len(subLines) > 0 && subLines[len(subLines)-1] == ""
+	for _, ln := range strings.Split(raw, "\n") {
+		if !strings.Contains(ln, codeMarker) && strings.Trim(ln, " \t") == "" {
+			if prevBlank {
+				continue
+			}
+			prevBlank = true
+			subLines = append(subLines, "")
+			continue
+		}
+		prevBlank = false
+		ln = strings.ReplaceAll(ln, codeMarker, indentedMarker)
+		subLines = append(subLines, "  "+ln)
+	}
+	return subLines
+}
+
 func (p *confluencePlugin) renderTaskBody(ctx converter.Context, bodyNode *html.Node) (string, []string) {
 	if bodyNode == nil {
 		return "", nil
@@ -360,35 +441,76 @@ func (p *confluencePlugin) renderTaskBody(ctx converter.Context, bodyNode *html.
 	var headParts []string
 	var headNodes []*html.Node
 	var subLines []string
+
+	renderTrimmed := func(nodes ...*html.Node) string {
+		var buf bytes.Buffer
+		ctx.RenderNodes(ctx, &buf, nodes...)
+		s := string(ctx.UnEscapeContent(buf.Bytes()))
+		s = strings.ReplaceAll(s, "\r\n", "\n")
+		return strings.Trim(s, " \t\n")
+	}
+
 	flushHead := func() {
 		if len(headNodes) == 0 {
 			return
 		}
-		var buf bytes.Buffer
-		ctx.RenderNodes(ctx, &buf, headNodes...)
-		s := strings.TrimSpace(buf.String())
-		if s != "" {
-			s = strings.ReplaceAll(s, "\r\n", "\n")
-			s = strings.ReplaceAll(s, "\n", " ")
-			headParts = append(headParts, s)
-		}
+		s := renderTrimmed(headNodes...)
 		headNodes = headNodes[:0]
+		if s == "" {
+			return
+		}
+		if len(headParts) > 0 || len(subLines) > 0 {
+			if len(subLines) == 0 || subLines[len(subLines)-1] != "" {
+				subLines = append(subLines, "")
+			}
+			subLines = appendIndentedTaskLines(subLines, s)
+			return
+		}
+		lines := strings.Split(s, "\n")
+		codeMarker := string(marker.MarkerCodeBlockNewline)
+		headParts = append(headParts, strings.ReplaceAll(lines[0], codeMarker, codeMarker+"  "))
+		if len(lines) > 1 {
+			subLines = appendIndentedTaskLines(subLines, strings.Join(lines[1:], "\n"))
+		}
+	}
+
+	appendBlock := func(ch *html.Node, blankBefore bool) {
+		s := renderTrimmed(ch)
+		if s == "" {
+			return
+		}
+		hasContent := len(headParts) > 0 || len(subLines) > 0
+		if blankBefore && hasContent {
+			if len(subLines) == 0 || subLines[len(subLines)-1] != "" {
+				subLines = append(subLines, "")
+			}
+		}
+		subLines = appendIndentedTaskLines(subLines, s)
 	}
 
 	for ch := bodyNode.FirstChild; ch != nil; ch = ch.NextSibling {
-		if ch.Type == html.ElementNode && (ch.Data == "ul" || ch.Data == "ol" || ch.Data == "ac:task-list") {
+		if isTaskListChild(ch) {
 			flushHead()
-			var buf bytes.Buffer
-			ctx.RenderNodes(ctx, &buf, ch)
-			nested := strings.TrimSpace(buf.String())
-			if nested != "" {
-				nested = strings.ReplaceAll(nested, "\r\n", "\n")
-				for _, ln := range strings.Split(nested, "\n") {
-					if strings.TrimSpace(ln) == "" {
-						continue
-					}
-					subLines = append(subLines, "  "+ln)
+			blankBefore := false
+			if ch.Data == "ol" {
+				if start, err := strconv.Atoi(strings.TrimSpace(htmlAttr(ch, "start"))); err == nil && start != 1 {
+					blankBefore = true
 				}
+			}
+			appendBlock(ch, blankBefore)
+			continue
+		}
+		if isTaskNonListBlockChild(ch) {
+			flushHead()
+			appendBlock(ch, true)
+			continue
+		}
+		if ch.Type == html.ElementNode && ch.Data == "p" {
+			flushHead()
+			if len(headParts) > 0 || len(subLines) > 0 {
+				appendBlock(ch, true)
+			} else {
+				headNodes = append(headNodes, ch)
 			}
 			continue
 		}
@@ -396,6 +518,120 @@ func (p *confluencePlugin) renderTaskBody(ctx converter.Context, bodyNode *html.
 	}
 	flushHead()
 	return strings.Join(headParts, " "), subLines
+}
+
+func prefixQuoteLines(body string) string {
+	body = strings.ReplaceAll(body, "\r\n", "\n")
+	body = strings.Trim(body, " \t\n")
+	if body == "" {
+		return ""
+	}
+	body = strings.ReplaceAll(body, "  \n\n", "\n\n")
+	body = strings.ReplaceAll(body, "  \n  \n", "\n\n")
+	body = strings.ReplaceAll(body, "  \n \n", "\n\n")
+
+	codeMarker := string(marker.MarkerCodeBlockNewline)
+	var b strings.Builder
+	prevBlank := false
+	first := true
+
+	for _, ln := range strings.Split(body, "\n") {
+		if !strings.Contains(ln, codeMarker) {
+			if strings.Trim(ln, " \t") == "" {
+				if prevBlank {
+					continue
+				}
+				prevBlank = true
+				if !first {
+					b.WriteByte('\n')
+				}
+				first = false
+				b.WriteByte('>')
+				continue
+			}
+			prevBlank = false
+			if !first {
+				b.WriteByte('\n')
+			}
+			first = false
+			b.WriteString("> ")
+			b.WriteString(ln)
+			continue
+		}
+
+		prevBlank = false
+		if !first {
+			b.WriteByte('\n')
+		}
+		first = false
+		parts := strings.Split(ln, codeMarker)
+		for i, part := range parts {
+			if i > 0 {
+				b.WriteString(codeMarker)
+			}
+			if part == "" {
+				b.WriteByte('>')
+			} else {
+				b.WriteString("> ")
+				b.WriteString(part)
+			}
+		}
+	}
+	return b.String()
+}
+
+func calloutNeedsBlankSeparator(body string) bool {
+	firstLine, _, _ := strings.Cut(body, "\n")
+	firstLine, _, _ = strings.Cut(firstLine, string(marker.MarkerCodeBlockNewline))
+
+	spaces := 0
+	for spaces < 3 && spaces < len(firstLine) && firstLine[spaces] == ' ' {
+		spaces++
+	}
+	s := firstLine[spaces:]
+
+	trimmed := strings.TrimRight(s, " \t")
+	if trimmed != "" && (trimmed[0] == '-' || trimmed[0] == '=') {
+		ch := trimmed[0]
+		allSame := true
+		for i := 1; i < len(trimmed); i++ {
+			if trimmed[i] != ch {
+				allSame = false
+				break
+			}
+		}
+		if allSame {
+			return true
+		}
+	}
+
+	j := 0
+	for j < len(s) && j < 9 && s[j] >= '0' && s[j] <= '9' {
+		j++
+	}
+	if j > 0 && j < len(s) && (s[j] == '.' || s[j] == ')') && (j+1 == len(s) || s[j+1] == ' ' || s[j+1] == '\t') {
+		if n, err := strconv.Atoi(s[:j]); err == nil && n != 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *confluencePlugin) renderBlockquote(ctx converter.Context, w converter.Writer, n *html.Node) converter.RenderStatus {
+	raw := renderChildrenToString(ctx, n)
+	inner := string(ctx.UnEscapeContent([]byte(raw)))
+	inner = strings.ReplaceAll(inner, "\r\n", "\n")
+	inner = strings.Trim(inner, " \t\n")
+	if inner == "" {
+		return converter.RenderSuccess
+	}
+	firstLine, _, _ := strings.Cut(inner, "\n")
+	firstLine, _, _ = strings.Cut(firstLine, string(marker.MarkerCodeBlockNewline))
+	if idx := strings.IndexByte(firstLine, '['); idx >= 0 && reCalloutHeader.MatchString(strings.TrimSpace(firstLine)) {
+		inner = inner[:idx] + `\` + inner[idx:]
+	}
+	_, _ = w.WriteString("\n\n" + prefixQuoteLines(inner) + "\n\n")
+	return converter.RenderSuccess
 }
 
 func (p *confluencePlugin) renderMacro(ctx converter.Context, w converter.Writer, n *html.Node) converter.RenderStatus {
@@ -421,13 +657,16 @@ func (p *confluencePlugin) renderMacro(ctx converter.Context, w converter.Writer
 		codeText = strings.ReplaceAll(codeText, "\r\n", "\n")
 		codeText = strings.TrimRight(codeText, "\n")
 		fence := chooseFence(codeText)
+		codeMarker := string(marker.MarkerCodeBlockNewline)
 		var b strings.Builder
 		b.WriteString("\n\n")
 		if title != "" {
 			b.WriteString("**" + title + "**\n\n")
 		}
-		b.WriteString(fence + lang + "\n")
-		b.WriteString(strings.ReplaceAll(codeText, "\n", codeNewlineMarker) + "\n")
+		b.WriteString(fence + lang + codeMarker)
+		if codeText != "" {
+			b.WriteString(strings.ReplaceAll(codeText, "\n", codeMarker) + codeMarker)
+		}
 		b.WriteString(fence + "\n\n")
 		_, _ = w.WriteString(b.String())
 		return converter.RenderSuccess
@@ -436,57 +675,27 @@ func (p *confluencePlugin) renderMacro(ctx converter.Context, w converter.Writer
 		title := strings.TrimSpace(params["title"])
 		header := "> [!" + name + "]"
 		if title != "" {
-			header += " " + title
+			header += " " + escapePlainLinkText(title)
 		}
 		var body string
 		if richBody != nil {
-			body = strings.TrimSpace(renderChildrenToString(ctx, richBody))
+			raw := renderChildrenToString(ctx, richBody)
+			body = string(ctx.UnEscapeContent([]byte(raw)))
 		} else if plainBody != nil {
-			body = strings.TrimSpace(p.plainText(plainBody))
+			body = p.plainText(plainBody)
 		}
+		body = strings.ReplaceAll(body, "\r\n", "\n")
+		body = strings.Trim(body, " \t\n")
 		var out strings.Builder
 		out.WriteString("\n\n")
 		out.WriteString(header)
 		if body != "" {
-			body = strings.ReplaceAll(body, codeNewlineMarker, "\n")
-			body = strings.ReplaceAll(body, "\r\n", "\n")
-			inFence := false
-			var fenceChar byte
-			fenceLen := 0
-			prevEmpty := false
-			for _, ln := range strings.Split(body, "\n") {
-				if !inFence {
-					if fc, fl, ok := parseFenceOpen(ln); ok {
-						inFence = true
-						fenceChar = fc
-						fenceLen = fl
-						prevEmpty = false
-						out.WriteString("\n> " + ln)
-						continue
-					}
-					if strings.TrimSpace(ln) == "" {
-						if prevEmpty {
-							continue
-						}
-						prevEmpty = true
-						out.WriteString("\n>")
-						continue
-					}
-					prevEmpty = false
-					out.WriteString("\n> " + ln)
-				} else {
-					sep := codeNewlineMarker
-					if isFenceClose(ln, fenceChar, fenceLen) {
-						inFence = false
-					}
-					prevEmpty = false
-					if ln == "" {
-						out.WriteString(sep + ">")
-					} else {
-						out.WriteString(sep + "> " + ln)
-					}
-				}
+			if calloutNeedsBlankSeparator(body) {
+				out.WriteString("\n>\n")
+			} else {
+				out.WriteByte('\n')
 			}
+			out.WriteString(prefixQuoteLines(body))
 		}
 		out.WriteString("\n\n")
 		_, _ = w.WriteString(out.String())
@@ -585,10 +794,13 @@ func (p *confluencePlugin) renderMacro(ctx converter.Context, w converter.Writer
 
 func (p *confluencePlugin) renderAcLink(ctx converter.Context, w converter.Writer, n *html.Node) converter.RenderStatus {
 	linkText := ""
+	isRich := false
 	if body := findHTMLChild(n, "ac:plain-text-link-body"); body != nil {
 		linkText = strings.TrimSpace(htmlNodeRawText(body))
 	} else if body := findHTMLChild(n, "ac:link-body"); body != nil {
-		linkText = strings.TrimSpace(renderChildrenToString(ctx, body))
+		linkCtx := ctx.WithValue("is_inside_link", true)
+		linkText = strings.TrimSpace(renderChildrenToString(linkCtx, body))
+		isRich = linkText != ""
 	}
 
 	if u := findHTMLChild(n, "ri:user"); u != nil {
@@ -644,11 +856,13 @@ func (p *confluencePlugin) renderAcLink(ctx converter.Context, w converter.Write
 		label := linkText
 		if label == "" {
 			label = filename
+			isRich = false
 		}
-		if filename != "" && p.opts.BaseURL != "" && p.opts.PageID != "" {
-			href := fmt.Sprintf("%s/download/attachments/%s/%s",
-				strings.TrimRight(p.opts.BaseURL, "/"), p.opts.PageID, url.PathEscape(filename))
-			_, _ = fmt.Fprintf(w, "[%s](%s)", label, href)
+		if filename != "" {
+			if !isRich {
+				label = escapePlainLinkText(label)
+			}
+			_, _ = fmt.Fprintf(w, "[%s](%s)", label, encodeAttachmentDest(filename))
 			return converter.RenderSuccess
 		}
 		_, _ = w.WriteString(label)
@@ -688,23 +902,77 @@ func (p *confluencePlugin) renderAcImage(_ converter.Context, w converter.Writer
 	if att := findHTMLChild(n, "ri:attachment"); att != nil {
 		filename := strings.TrimSpace(htmlAttr(att, "ri:filename"))
 		if filename != "" {
-			src := filename
-			if p.opts.BaseURL != "" && p.opts.PageID != "" {
-				src = fmt.Sprintf("%s/download/attachments/%s/%s",
-					strings.TrimRight(p.opts.BaseURL, "/"), p.opts.PageID, url.PathEscape(filename))
-			}
-			_, _ = fmt.Fprintf(w, "![%s](%s)", alt, src)
+			_, _ = fmt.Fprintf(w, "![%s](%s)", escapePlainLinkText(alt), encodeAttachmentDest(filename))
 		}
 		return converter.RenderSuccess
 	}
 	if u := findHTMLChild(n, "ri:url"); u != nil {
 		src := strings.TrimSpace(htmlAttr(u, "ri:value"))
 		if src != "" {
-			_, _ = fmt.Fprintf(w, "![%s](%s)", alt, src)
+			_, _ = fmt.Fprintf(w, "![%s](%s)", escapePlainLinkText(alt), src)
 		}
 		return converter.RenderSuccess
 	}
 	return converter.RenderSuccess
+}
+
+const attachmentUpperHex = "0123456789ABCDEF"
+
+func encodeAttachmentDest(filename string) string {
+	var b strings.Builder
+	b.Grow(len("attachment:") + len(filename))
+	b.WriteString("attachment:")
+	for i := 0; i < len(filename); {
+		r, size := utf8.DecodeRuneInString(filename[i:])
+		if r == utf8.RuneError && size == 1 {
+			c := filename[i]
+			b.WriteByte('%')
+			b.WriteByte(attachmentUpperHex[c>>4])
+			b.WriteByte(attachmentUpperHex[c&0x0F])
+			i++
+			continue
+		}
+		if shouldEncodeAttachmentRune(r) {
+			for j := i; j < i+size; j++ {
+				c := filename[j]
+				b.WriteByte('%')
+				b.WriteByte(attachmentUpperHex[c>>4])
+				b.WriteByte(attachmentUpperHex[c&0x0F])
+			}
+		} else {
+			b.WriteString(filename[i : i+size])
+		}
+		i += size
+	}
+	return b.String()
+}
+
+func shouldEncodeAttachmentRune(r rune) bool {
+	if r <= 0x20 || r == 0x7F || (r >= 0x80 && r <= 0x9F) || unicode.IsSpace(r) {
+		return true
+	}
+	switch r {
+	case '%', '(', ')', '<', '>', '\\', '"', '\'', '#', '?', '&':
+		return true
+	}
+	return false
+}
+
+var plainLinkTextEscaper = strings.NewReplacer(
+	`\`, `\\`,
+	`[`, `\[`,
+	`]`, `\]`,
+	`*`, `\*`,
+	`_`, `\_`,
+	"`", "\\`",
+	`~`, `\~`,
+	`<`, `\<`,
+	`>`, `\>`,
+	`&`, `\&`,
+)
+
+func escapePlainLinkText(s string) string {
+	return plainLinkTextEscaper.Replace(s)
 }
 
 func (p *confluencePlugin) renderEmoticon(_ converter.Context, w converter.Writer, n *html.Node) converter.RenderStatus {
@@ -864,6 +1132,7 @@ func (p *confluencePlugin) renderTableCell(ctx converter.Context, cell *html.Nod
 			s := strings.TrimSpace(string(ctx.UnEscapeContent(buf.Bytes())))
 			if s != "" {
 				s = strings.ReplaceAll(s, "\r\n", "\n")
+				s = strings.ReplaceAll(s, string(marker.MarkerCodeBlockNewline), "\n")
 				s = strings.ReplaceAll(s, "\n", "<br>")
 				parts = append(parts, s)
 			}

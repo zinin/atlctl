@@ -192,6 +192,7 @@ var outputFlagSupportedCommands = map[string]bool{
 	"atlctl jira issue get":     true,
 	"atlctl jira issue history": true,
 	"atlctl jira search":        true,
+	"atlctl wiki convert":       true,
 	"atlctl wiki search":        true,
 	"atlctl wiki page get":      true,
 	"atlctl wiki space list":    true,

@@ -75,6 +75,44 @@ func (a *app) resolveJiraPair(ctx context.Context, rawFrom, rawTo string) (profi
 	return res, jira.New(hc), fromTarget, toTarget, nil
 }
 
+func readBoundedInput(filePath string, in io.Reader, label string) (string, error) {
+	if filePath == "-" {
+		if in == nil {
+			in = os.Stdin
+		}
+		b, err := io.ReadAll(io.LimitReader(in, maxTextInputBytes+1))
+		if err != nil {
+			return "", output.WrapError(output.ExitError, "stdin_read_error", fmt.Sprintf("read stdin: %v", err), "", err)
+		}
+		if len(b) > maxTextInputBytes {
+			name := label
+			if name == "" {
+				name = "stdin"
+			}
+			return "", output.NewError(output.ExitUsage, "input_too_large",
+				fmt.Sprintf("%s exceeds %d byte limit", name, maxTextInputBytes), "")
+		}
+		return strings.ReplaceAll(string(b), "\r\n", "\n"), nil
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", output.WrapError(output.ExitUsage, "file_not_found", fmt.Sprintf("file not found: %s", filePath), "", err)
+		}
+		return "", output.WrapError(output.ExitError, "file_read_error", fmt.Sprintf("read %s: %v", filePath, err), "", err)
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, maxTextInputBytes+1))
+	if err != nil {
+		return "", output.WrapError(output.ExitError, "file_read_error", fmt.Sprintf("read %s: %v", filePath, err), "", err)
+	}
+	if len(b) > maxTextInputBytes {
+		return "", output.NewError(output.ExitUsage, "input_too_large",
+			fmt.Sprintf("%s exceeds %d byte limit", filePath, maxTextInputBytes), "")
+	}
+	return strings.ReplaceAll(string(b), "\r\n", "\n"), nil
+}
+
 func readTextInput(inline string, inlineSet bool, filePath string, required bool, label string, in io.Reader) (string, bool, error) {
 	hasFile := strings.TrimSpace(filePath) != ""
 	if inlineSet && hasFile {
@@ -91,37 +129,11 @@ func readTextInput(inline string, inlineSet bool, filePath string, required bool
 	if inlineSet {
 		return strings.ReplaceAll(inline, "\r\n", "\n"), true, nil
 	}
-	if filePath == "-" {
-		if in == nil {
-			in = os.Stdin
-		}
-		b, err := io.ReadAll(io.LimitReader(in, maxTextInputBytes+1))
-		if err != nil {
-			return "", false, output.WrapError(output.ExitError, "stdin_read_error", fmt.Sprintf("read stdin: %v", err), "", err)
-		}
-		if len(b) > maxTextInputBytes {
-			return "", false, output.NewError(output.ExitUsage, "input_too_large",
-				fmt.Sprintf("--%s-file input exceeds %d byte limit", label, maxTextInputBytes), "")
-		}
-		return strings.ReplaceAll(string(b), "\r\n", "\n"), true, nil
-	}
-	f, err := os.Open(filePath)
+	s, err := readBoundedInput(filePath, in, fmt.Sprintf("--%s-file input", label))
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", false, output.WrapError(output.ExitUsage, "file_not_found", fmt.Sprintf("file not found: %s", filePath), "", err)
-		}
-		return "", false, output.WrapError(output.ExitError, "file_read_error", fmt.Sprintf("read %s: %v", filePath, err), "", err)
+		return "", false, err
 	}
-	defer func() { _ = f.Close() }()
-	b, err := io.ReadAll(io.LimitReader(f, maxTextInputBytes+1))
-	if err != nil {
-		return "", false, output.WrapError(output.ExitError, "file_read_error", fmt.Sprintf("read %s: %v", filePath, err), "", err)
-	}
-	if len(b) > maxTextInputBytes {
-		return "", false, output.NewError(output.ExitUsage, "input_too_large",
-			fmt.Sprintf("%s exceeds %d byte limit", filePath, maxTextInputBytes), "")
-	}
-	return strings.ReplaceAll(string(b), "\r\n", "\n"), true, nil
+	return s, true, nil
 }
 
 func isEmptyFieldValue(v any) bool {

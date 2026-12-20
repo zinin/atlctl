@@ -45,6 +45,7 @@ type errorPayload struct {
 	ExitCode int    `json:"exit_code"`
 	Message  string `json:"message"`
 	Hint     string `json:"hint,omitempty"`
+	Details  any    `json:"details,omitempty"`
 }
 
 // Writer formats command results and errors to stdout and stderr.
@@ -181,6 +182,7 @@ func (w *Writer) WriteError(err error) {
 			ExitCode: ce.ExitCode,
 			Message:  ce.Message,
 			Hint:     ce.Hint,
+			Details:  ce.Details,
 		}
 	} else {
 		payload = errorPayload{

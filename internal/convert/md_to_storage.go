@@ -376,19 +376,31 @@ func (r *storageRenderer) parseCallout(bq *ast.Blockquote) (macroName, title str
 		return "", "", nil, nil, false
 	}
 
-	// Collect inline nodes belonging to the first line of the paragraph.
+	// Collect inline nodes belonging to the first line of the paragraph, and track
+	// leading consecutive plain-text nodes before the first non-Text inline child.
+	var leadingPlainBuf strings.Builder
 	var lineBuf strings.Builder
 	var afterBreak ast.Node
+	inLeadingPlain := true
 	for c := first.FirstChild(); c != nil; c = c.NextSibling() {
 		if tn, isText := c.(*ast.Text); isText {
-			lineBuf.Write(tn.Segment.Value(r.src))
+			seg := tn.Segment.Value(r.src)
+			if inLeadingPlain {
+				leadingPlainBuf.Write(seg)
+			}
+			lineBuf.Write(seg)
 			if tn.SoftLineBreak() || tn.HardLineBreak() {
 				afterBreak = c.NextSibling()
 				break
 			}
 		} else {
+			inLeadingPlain = false
 			lineBuf.WriteString(collectRawInlineText(c, r.src))
 		}
+	}
+
+	if !reCalloutHeader.MatchString(strings.TrimSpace(leadingPlainBuf.String())) {
+		return "", "", nil, nil, false
 	}
 
 	headerLine := strings.TrimSpace(lineBuf.String())
@@ -479,7 +491,20 @@ func (r *storageRenderer) renderTaskItem(li *ast.ListItem, checked bool) {
 
 	first := li.FirstChild()
 	if first != nil {
-		// Render inline nodes after the TaskCheckBox without an extra <p> wrapper.
+		wrapFirstPara := false
+		if _, isPara := first.(*ast.Paragraph); isPara {
+			for sib := first.NextSibling(); sib != nil; sib = sib.NextSibling() {
+				if _, ok := sib.(*ast.Paragraph); ok {
+					wrapFirstPara = true
+					break
+				}
+			}
+		}
+		if wrapFirstPara {
+			r.b.WriteString("<p>")
+		}
+		// Render inline nodes after the TaskCheckBox without an extra <p> wrapper
+		// unless this task item contains multiple paragraphs.
 		trimLead := true
 		for c := first.FirstChild(); c != nil; c = c.NextSibling() {
 			if _, isCB := c.(*extast.TaskCheckBox); isCB {
@@ -505,6 +530,9 @@ func (r *storageRenderer) renderTaskItem(li *ast.ListItem, checked bool) {
 				}
 			}
 			r.renderNode(c)
+		}
+		if wrapFirstPara {
+			r.b.WriteString("</p>")
 		}
 		for blk := first.NextSibling(); blk != nil; blk = blk.NextSibling() {
 			r.renderNode(blk)
@@ -587,22 +615,14 @@ func (r *storageRenderer) renderLink(link *ast.Link) {
 		return
 	}
 
-	// 3. Confluence attachment link on the same page: [text](<base>/download/attachments/<pageId>/<file>).
+	// 3. Confluence attachment link: [text](attachment:<file>) or legacy [text](<base>/download/attachments/<pageId>/<file>).
+	if filename, ok := parseAttachmentScheme(dest); ok {
+		r.renderAttachmentLink(link, filename)
+		return
+	}
 	if !strings.Contains(dest, "#") {
 		if filename, ok := r.parsePageAttachmentURL(dest); ok {
-			r.b.WriteString(`<ac:link><ri:attachment ri:filename="`)
-			r.b.WriteString(xmlEscapeAttr(filename))
-			r.b.WriteString(`"/>`)
-			if hasRichInlineChildren(link) {
-				r.b.WriteString(`<ac:link-body>`)
-				r.renderChildren(link)
-				r.b.WriteString(`</ac:link-body>`)
-			} else if plain := strings.TrimSpace(collectInlineText(link, r.src)); plain != "" && plain != filename {
-				r.b.WriteString(`<ac:plain-text-link-body><![CDATA[`)
-				r.b.WriteString(escapeCDATA(plain))
-				r.b.WriteString(`]]></ac:plain-text-link-body>`)
-			}
-			r.b.WriteString(`</ac:link>`)
+			r.renderAttachmentLink(link, filename)
 			return
 		}
 	}
@@ -634,7 +654,11 @@ func (r *storageRenderer) renderImage(img *ast.Image) {
 	}
 	r.b.WriteByte('>')
 
-	if filename, ok := r.parsePageAttachmentURL(dest); ok {
+	if filename, ok := parseAttachmentScheme(dest); ok {
+		r.b.WriteString(`<ri:attachment ri:filename="`)
+		r.b.WriteString(xmlEscapeAttr(filename))
+		r.b.WriteString(`"/>`)
+	} else if filename, ok := r.parsePageAttachmentURL(dest); ok {
 		r.b.WriteString(`<ri:attachment ri:filename="`)
 		r.b.WriteString(xmlEscapeAttr(filename))
 		r.b.WriteString(`"/>`)
@@ -648,6 +672,49 @@ func (r *storageRenderer) renderImage(img *ast.Image) {
 		r.b.WriteString(`"/>`)
 	}
 	r.b.WriteString(`</ac:image>`)
+}
+
+func (r *storageRenderer) renderAttachmentLink(link *ast.Link, filename string) {
+	r.b.WriteString(`<ac:link><ri:attachment ri:filename="`)
+	r.b.WriteString(xmlEscapeAttr(filename))
+	r.b.WriteString(`"/>`)
+	if hasRichInlineChildren(link) {
+		r.b.WriteString(`<ac:link-body>`)
+		r.renderChildren(link)
+		r.b.WriteString(`</ac:link-body>`)
+	} else if plain := strings.TrimSpace(collectInlineText(link, r.src)); plain != "" &&
+		plain != filename &&
+		strings.TrimSpace(collapseWhitespace(plain)) != strings.TrimSpace(collapseWhitespace(filename)) {
+		r.b.WriteString(`<ac:plain-text-link-body><![CDATA[`)
+		r.b.WriteString(escapeCDATA(plain))
+		r.b.WriteString(`]]></ac:plain-text-link-body>`)
+	}
+	r.b.WriteString(`</ac:link>`)
+}
+
+func parseAttachmentScheme(dest string) (string, bool) {
+	const prefix = "attachment:"
+	if len(dest) <= len(prefix) || !strings.EqualFold(dest[:len(prefix)], prefix) {
+		return "", false
+	}
+	raw := dest[len(prefix):]
+	if strings.Contains(raw, "#") {
+		return "", false
+	}
+	name, err := url.PathUnescape(raw)
+	if err != nil {
+		name = raw
+	}
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || trimmed != name || trimmed == "." || trimmed == ".." || strings.ContainsAny(name, `/\`) {
+		return "", false
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7F || (r >= 0x80 && r <= 0x9F) {
+			return "", false
+		}
+	}
+	return name, true
 }
 
 func (r *storageRenderer) parseDisplayPageURL(dest string) (space, title string, ok bool) {
@@ -701,7 +768,7 @@ func isBareFilename(dest string) bool {
 		return false
 	}
 	lower := strings.ToLower(dest)
-	if strings.HasPrefix(lower, "data:") || strings.HasPrefix(lower, "mailto:") || strings.HasPrefix(lower, "user:") {
+	if strings.HasPrefix(lower, "data:") || strings.HasPrefix(lower, "mailto:") || strings.HasPrefix(lower, "user:") || strings.HasPrefix(lower, "attachment:") {
 		return false
 	}
 	return true

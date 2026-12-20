@@ -15,8 +15,9 @@ const maxEditabilityReasons = 5
 // Editability reports whether a Confluence page can be round-tripped through
 // Markdown without losing visible content or formatting (§12.4).
 type Editability struct {
-	Editable bool     `json:"editable"`
-	Reasons  []string `json:"reasons,omitempty"`
+	Editable  bool           `json:"editable"`
+	Reasons   []string       `json:"reasons,omitempty"`
+	FirstDiff *RoundTripDiff `json:"first_diff,omitempty"`
 }
 
 // invisibleEditorAttrs are Confluence 10.2 editor metadata attributes that carry no visible content (§12.4, §20.9).
@@ -196,9 +197,10 @@ func canonNode(n *Node, resolveUser UserResolver, defaultSpace string, preserveW
 		children = canonicalizeTableChildren(children)
 	}
 
-	// Unwrap single attribute-less <p> inside <li>, <td>, <th>, <ac:task-body>.
+	// Unwrap attribute-less <p> separated by block boundaries inside <li>, <td>, <th>, <ac:task-body>.
 	if tag == "li" || tag == "td" || tag == "th" || tag == "ac:task-body" {
-		children = unwrapSingleLeadingParagraph(children)
+		children = trimBlockAdjacentWhitespace(children)
+		children = unwrapBlockSeparatedParagraphs(children)
 		children = mergeAdjacentText(children, false)
 		children = trimEdgeText(children)
 	}
@@ -309,23 +311,108 @@ func canonicalizeTableChildren(children []*Node) []*Node {
 	return out
 }
 
-func unwrapSingleLeadingParagraph(children []*Node) []*Node {
+var blockContainerSiblingTags = map[string]bool{
+	"ul":                true,
+	"ol":                true,
+	"ac:task-list":      true,
+	"table":             true,
+	"blockquote":        true,
+	"pre":               true,
+	"hr":                true,
+	"h1":                true,
+	"h2":                true,
+	"h3":                true,
+	"h4":                true,
+	"h5":                true,
+	"h6":                true,
+	"ac:layout":         true,
+	"ac:layout-section": true,
+	"ac:layout-cell":    true,
+}
+
+var inlineMacroNames = map[string]bool{
+	"status": true,
+	"jira":   true,
+	"anchor": true,
+}
+
+func isBlockContainerSibling(n *Node) bool {
+	if n == nil || n.Kind != ElementNode {
+		return false
+	}
+	tag := strings.ToLower(strings.TrimSpace(n.Name))
+	if blockContainerSiblingTags[tag] {
+		return true
+	}
+	if tag == "ac:structured-macro" {
+		macroName := strings.ToLower(strings.TrimSpace(findAttrValue(n.Attrs, "ac:name")))
+		return !inlineMacroNames[macroName]
+	}
+	return false
+}
+
+func isBlockLevelChild(n *Node) bool {
+	return n != nil && n.Kind == ElementNode && (strings.EqualFold(strings.TrimSpace(n.Name), "p") || isBlockContainerSibling(n))
+}
+
+func trimBlockAdjacentWhitespace(children []*Node) []*Node {
 	if len(children) == 0 {
 		return children
 	}
-	first := children[0]
-	if first.Kind != ElementNode || first.Name != "p" || len(first.Attrs) != 0 {
-		return children
-	}
-	// Only unwrap if remaining siblings are nested lists (so multi-paragraph cells stay distinct).
-	for _, rest := range children[1:] {
-		if rest.Kind != ElementNode || (rest.Name != "ul" && rest.Name != "ol" && rest.Name != "ac:task-list") {
-			return children
+	var out []*Node
+	for i, ch := range children {
+		if ch != nil && ch.Kind == TextNode {
+			text := ch.Text
+			if i > 0 && isBlockLevelChild(children[i-1]) {
+				text = strings.TrimLeft(text, " ")
+			}
+			if i+1 < len(children) && isBlockLevelChild(children[i+1]) {
+				text = strings.TrimRight(text, " ")
+			}
+			if text != ch.Text {
+				if out == nil {
+					out = make([]*Node, 0, len(children))
+					out = append(out, children[:i]...)
+				}
+				if text != "" {
+					out = append(out, &Node{Kind: TextNode, Text: text})
+				}
+				continue
+			}
+		}
+		if out != nil {
+			out = append(out, ch)
 		}
 	}
-	out := make([]*Node, 0, len(first.Children)+len(children)-1)
-	out = append(out, first.Children...)
-	out = append(out, children[1:]...)
+	if out == nil {
+		return children
+	}
+	return out
+}
+
+func unwrapBlockSeparatedParagraphs(children []*Node) []*Node {
+	if len(children) == 0 {
+		return children
+	}
+	var out []*Node
+	for i, ch := range children {
+		if ch != nil && ch.Kind == ElementNode && strings.EqualFold(strings.TrimSpace(ch.Name), "p") && len(ch.Attrs) == 0 &&
+			(i == 0 || isBlockContainerSibling(children[i-1])) &&
+			(i == len(children)-1 || isBlockContainerSibling(children[i+1])) {
+			if out == nil {
+				out = make([]*Node, 0, len(children)+len(ch.Children))
+				out = append(out, children[:i]...)
+			}
+			out = append(out, ch.Children...)
+			continue
+		}
+		if out != nil {
+			out = append(out, ch)
+		}
+	}
+	if out == nil {
+		return children
+	}
 	return out
 }
 
@@ -342,6 +429,7 @@ func canonicalizeAcLinkChildren(children []*Node) []*Node {
 			targetTitle = strings.TrimSpace(findAttrValue(ch.Attrs, "ri:filename"))
 		}
 	}
+	normTarget := strings.TrimSpace(collapseWhitespace(targetTitle))
 	out := make([]*Node, 0, len(children))
 	for _, ch := range children {
 		if ch.Kind == ElementNode && (ch.Name == "ac:plain-text-link-body" || ch.Name == "ac:link-body") {
@@ -354,7 +442,7 @@ func canonicalizeAcLinkChildren(children []*Node) []*Node {
 			}
 			if plainOnly {
 				txt := strings.TrimSpace(ch.TextContent())
-				if txt == "" || (targetTitle != "" && txt == targetTitle) {
+				if txt == "" || (normTarget != "" && txt == normTarget) {
 					continue
 				}
 				// Unify plain-only link-body and plain-text-link-body.
@@ -583,7 +671,11 @@ func CheckMarkdownEditable(storage string, toMDOpts StorageToMarkdownOptions, to
 	if len(reasons) == 0 {
 		reasons = []string{"formatting differs after Markdown round-trip"}
 	}
-	return Editability{Editable: false, Reasons: reasons}, nil
+	return Editability{
+		Editable:  false,
+		Reasons:   reasons,
+		FirstDiff: findFirstDiff(canonOrig, canonRT),
+	}, nil
 }
 
 func collectLossyReasons(root *Node) []string {
@@ -666,6 +758,20 @@ func collectLossyReasons(root *Node) []string {
 				}
 				add("image attributes")
 				break
+			}
+		case "ri:attachment":
+			for _, ch := range n.Children {
+				if ch != nil && ch.Kind == ElementNode {
+					ct := strings.ToLower(strings.TrimSpace(ch.Name))
+					if ct == "ri:page" || ct == "ri:blog-post" {
+						add("cross-page attachment reference")
+						break
+					}
+				}
+			}
+		case "ac:link":
+			if strings.TrimSpace(n.Attr("ac:anchor")) != "" {
+				add("page section anchor")
 			}
 		case "time":
 			add("date (time)")
