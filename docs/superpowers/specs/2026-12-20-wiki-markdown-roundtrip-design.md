@@ -74,23 +74,31 @@ Per [AGENTS.md](file:///opt/github/zinin/atlctl/AGENTS.md):
 
 2. **Marker-aware quoting helper for `blockquote` and callouts:**
    - Register a `confluencePlugin` renderer for `"blockquote"` (`converter.TagTypeBlock`, priority `prio`, overriding `commonmark.renderBlockquote`).
+   - Call `ctx.UnEscapeContent` on the rendered inner bytes inside BOTH the `blockquote` renderer and the `calloutMacros` renderer **before** calling `prefixQuoteLines` (mirroring `commonmark.renderListContainer` at `render_list.go:93`). Otherwise, `html-to-markdown/v2`'s block-start unescapers (`IsAtxHeader`, `IsUnorderedList`, `IsOrderedList`, `IsBlockQuote`, `IsFencedCode`, `IsDivider`) see `'>'` before `marker.MarkerEscaping` (`\a`) and strip escapes on `> \#`, `> \-`, `> 1\.`, `> \>`, `> \---`, `> \~~~`.
    - Write a shared helper `prefixQuoteLines(body string) string` that walks `body` treating `\n` and `marker.MarkerCodeBlockNewline` distinctly:
-     - First trim leading/trailing ASCII spaces, tabs, and `\n` (never trimming `marker.MarkerCodeBlockNewline` if somehow adjacent — though fenced blocks start with backticks).
+     - First trim leading/trailing ASCII spaces, tabs, and `\n` (never trimming `marker.MarkerCodeBlockNewline`), and strip unnecessary hard line breaks before blank lines (`"  \n\n"` / `"  \n  \n"` / `"  \n \n"` → `"\n\n"`, matching `commonmark.renderBlockquote`).
      - Split/walk segments preserving each separator (`\n` vs `codeMarker`):
        - Before any segment: write `"> "` (or `">"` if the segment is empty/whitespace-only outside code, or empty inside code).
-       - For `\n` separators: collapse runs of empty non-code lines so at most one bare `">"` appears between paragraphs/blocks; trim trailing spaces on blank lines (`""` → `">"`).
+       - For `\n` separators: collapse runs of empty/whitespace-only non-code lines so at most one bare `">"` appears between paragraphs/blocks; trim trailing spaces **only** on blank lines (never stripping the two trailing spaces of a `<br/>` hard line break on a non-blank line).
        - For `codeMarker` separators: NEVER collapse consecutive blank lines; emit `codeMarker + ">"` for an empty code line and `codeMarker + "> " + line` for a non-empty code line.
-   - `blockquote` renderer: renders children via `renderChildrenToString`, trims edge `\n`/spaces, skips if empty, emits `"\n\n" + prefixQuoteLines(inner) + "\n\n"`.
-   - `calloutMacros` renderer: emits `header` (`> [!<name>]` + optional ` <title>`) followed by `"\n" + prefixQuoteLines(body)` when `body != ""`, wrapped in `"\n\n...\n\n"`. Because inner `code`/`noformat`/`pre` blocks already use `marker.MarkerCodeBlockNewline`, nested `callout > ul > code` and `li > callout > code` work automatically without re-parsing fences inside `callout`.
+   - `blockquote` renderer: renders children via `renderChildrenToString`, runs `ctx.UnEscapeContent`, trims edge `\n`/spaces, skips if empty. If the first line (trimmed) matches `reCalloutHeader` (`[!info]`, `[!note]`, etc.), backslash-escape the leading `[` (`\[!note]...`) so plain blockquotes never re-parse as callout macros on round-trip. Emits `"\n\n" + prefixQuoteLines(inner) + "\n\n"`.
+   - `calloutMacros` renderer: renders children (or `plainText`), runs `ctx.UnEscapeContent` (for rich body), then emits `header` (`> [!<name>]` + optional ` <title>`). When `body != ""`, inspect the first line of `body` (trimmed of up to 3 leading spaces): if it looks like a Setext underline / thematic break (`-` or `=` runs, e.g., `---` from `<hr/>`) OR an ordered list marker with start number `!= 1` (e.g., `2. ...`, which cannot interrupt a paragraph in CommonMark), join with `"\n>\n"` (`header + "\n>\n" + prefixQuoteLines(body)`); otherwise join with `"\n"` (`header + "\n" + prefixQuoteLines(body)`), preserving existing golden fixtures like `testdata/convert/page_sample.md`. Wrap in `"\n\n...\n\n"`. Because inner `code`/`noformat`/`pre` blocks already use `marker.MarkerCodeBlockNewline`, nested `callout > ul > code` and `li > callout > code` work automatically without re-parsing fences inside `callout`.
 
-3. **Multiline block children in `ac:task-body` (`renderTaskBody`):**
-   - Currently only `ul`/`ol`/`ac:task-list` become `subLines`, and other children are flattened into `headParts` by replacing `\n` with `" "`.
-   - Update `renderTaskBody` so block elements (`ul`, `ol`, `ac:task-list`, `table`, `blockquote`, `pre`, `hr`, non-inline `ac:structured-macro`, and subsequent `<p>` elements once any head content or block has been emitted) render into `subLines`:
+3. **Multiline block children and `<br/>` in `ac:task-body` (`renderTaskBody` + `renderTaskItem`):**
+   - Currently only `ul`/`ol`/`ac:task-list` become `subLines`, and `flushHead` flattens `\n` into `" "` (destroying `<br/>` hard line breaks).
+   - Update `renderTaskBody`:
+     - Run `ctx.UnEscapeContent` on rendered head and block segments **before** prefixing `"  "` (same block-start unescaper reason as `renderListContainer` / `blockquote`).
+     - In `flushHead`: preserve hard line breaks instead of replacing `\n` with `" "`. Split flushed text on `\n` (after trimming leading/trailing newlines): append line 0 to `headParts` (staying on `- [ ] <line0>`) and append any continuation lines (from `<br/>`) into `subLines` indented with `"  "`.
+     - Treat block elements (`ul`, `ol`, `ac:task-list`, `table`, `blockquote`, `pre`, `hr`, `h1`–`h6`, non-inline `ac:structured-macro`, and subsequent `<p>` elements) as `subLines`. Before classifying a `<p>` as first vs subsequent, flush `headNodes` so leading text (`Para 1<p>Para 2</p>`) is detected while indentation whitespace before the first `<p>` is ignored (`hasContent := len(headParts) > 0 || len(subLines) > 0`).
      - Nested list elements (`ul`, `ol`, `ac:task-list`): keep compact (no blank line before them, preserving existing golden test `task_with_nested_list`).
-     - Non-list block elements (`table`, `blockquote`, `pre`, `hr`, block `ac:structured-macro`, 2nd+ `<p>`): insert a `""` blank-line separator before them in `subLines` when preceded by head text or another block.
+     - Non-list block elements (`table`, `blockquote`, `pre`, `hr`, `h1`–`h6`, block `ac:structured-macro`, 2nd+ `<p>`): insert a `""` blank-line separator before them in `subLines` when preceded by head text or another block.
      - Indent every `\n`-delimited line AND every `marker.MarkerCodeBlockNewline`-delimited continuation with `"  "` (leaving empty non-code lines as `""` so no trailing spaces are introduced).
+   - Update `renderTaskItem` in [md_to_storage.go](file:///opt/github/zinin/atlctl/internal/convert/md_to_storage.go): when `first` is `*ast.Paragraph` AND has another `*ast.Paragraph` sibling (multi-paragraph task item, e.g., `- [ ] A\n\n  B`), wrap `first`'s inline content (after stripping `TaskCheckBox` and leading space) in `<p>...</p>` so it produces symmetric `<ac:task-body><p>A</p><p>B</p></ac:task-body>`. Keep single-paragraph and nested-list-only task items unwrapped so existing golden fixtures remain untouched.
 
-4. **Container-aware `normalizeOutsideFences`:**
+4. **Table cells with multiline code blocks (`renderTableCell`):**
+   - Inside `renderTableCell`, replace `string(marker.MarkerCodeBlockNewline)` with `"\n"` right before `strings.ReplaceAll(s, "\n", "<br>")`, so multiline `code`/`noformat`/`pre` blocks inside `<td>`/`<th>` do not expand `\uF002` into raw `\n` and split the GFM table row.
+
+5. **Container-aware `normalizeOutsideFences`:**
    - Replace the current `stripQuotePrefix`-only fence detection with `stripContainerPrefix(line string) (quoteDepth int, rest string)`:
      - Repeatedly strips leading spaces/tabs, `>` (incrementing `quoteDepth`), and list markers (`- `, `* `, `+ `, `1..9` ASCII digits followed by `. ` or `) `) when scanning for a fence opener/closer.
      - Tracks `inFence`, `fenceChar`, `fenceLen`, and `fenceQuoteDepth`.
@@ -104,7 +112,7 @@ Per [AGENTS.md](file:///opt/github/zinin/atlctl/AGENTS.md):
 
 **Decision (user-confirmed):**
 - In `Canonicalize` (`canonNode`), for tags `li`, `td`, `th`, and `ac:task-body`, replace `unwrapSingleLeadingParagraph` with `unwrapBlockSeparatedParagraphs`:
-  - Define `isBlockContainerSibling(n *Node) bool`: returns `true` for `ElementNode` with lowercase `Name` in `{"ul", "ol", "ac:task-list", "table", "blockquote", "pre", "hr", "ac:layout", "ac:layout-section", "ac:layout-cell"}`, OR `"ac:structured-macro"` whose lowercase `ac:name` is NOT an inline macro (`"status"`, `"jira"`, `"anchor"`).
+  - Define `isBlockContainerSibling(n *Node) bool`: returns `true` for `ElementNode` with lowercase `Name` in `{"ul", "ol", "ac:task-list", "table", "blockquote", "pre", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "ac:layout", "ac:layout-section", "ac:layout-cell"}`, OR `"ac:structured-macro"` whose lowercase `ac:name` is NOT an inline macro (`"status"`, `"jira"`, `"anchor"`).
   - Unwrap an attribute-less `<p>` child at index `i` if and only if:
     - `(i == 0 || isBlockContainerSibling(children[i-1]))` AND
     - `(i == len(children)-1 || isBlockContainerSibling(children[i+1]))`.
@@ -137,19 +145,23 @@ Per [AGENTS.md](file:///opt/github/zinin/atlctl/AGENTS.md):
    - Whenever `CheckMarkdownEditable` finds `!nodesEqual(canonOrig, canonRT)`, it computes `FirstDiff = findFirstDiff(canonOrig, canonRT)` (both when `collectLossyReasons` returns known lossy reasons and when it falls back to `"formatting differs after Markdown round-trip"`).
    - `findFirstDiff(orig, rt *Node) *RoundTripDiff`:
      - Walks `orig.Children` and `rt.Children` at top level, tracking the most recent preceding heading (`h1`..`h6`):
-       - When a heading node matches on both sides, sets `currentSection = output.OneLine(h.TextContent(), 60)` and resets per-section top-level block counters.
+       - When a heading node matches on both sides, sets `currentSection, _ = output.OneLine(h.TextContent(), 60)` (note `output.OneLine` returns `(string, bool)`) and resets per-section top-level block counters.
        - If a heading itself mismatches, location includes the prior section (if any) and `heading N`.
-     - Within any container, counts 1-based ordinals per friendly block kind:
-       - `p` → `paragraph`, `h1`..`h6` → `heading`, `ol` → `ordered list`, `ul` → `bullet list`, `li` → `item`, `table` → `table`, `tr` → `row`, `td`/`th` → `cell`, `blockquote` → `blockquote`, `ac:task-list` → `task list`, `ac:task` → `task`, `pre` → `preformatted block`, `hr` → `divider`, `ac:link` → `link`, `ac:image` → `image`, `ac:structured-macro` → `code block` when `ac:name == "code"`, else `macro "<name>"` (or `macro` if unnamed); other tags use their tag name.
+     - Within any container, counts 1-based ordinals per friendly block kind (sanitizing any untrusted `ac:name` or unknown XML tag name via `output.OneLine`):
+       - `p` → `paragraph`, `h1`..`h6` → `heading`, `ol` → `ordered list`, `ul` → `bullet list`, `li` → `item`, `table` → `table`, `tr` → `row`, `td`/`th` → `cell`, `blockquote` → `blockquote`, `ac:task-list` → `task list`, `ac:task` → `task`, `pre` → `preformatted block`, `hr` → `divider`, `ac:link` → `link`, `ac:image` → `image`, `ac:structured-macro` → `code block` when `ac:name == "code"`, else `macro "<sanitized-name>"` (or `macro` if unnamed); other tags use their sanitized tag name.
        - Transparent structural wrappers (`tbody`, `thead`, `tfoot`, `ac:task-body`, `ac:rich-text-body`, `ac:plain-text-body`) are descended through without adding noise segments to `Location` (their children are counted directly under the enclosing `table` / `task` / `macro`).
      - Recursive descent:
        - Iterate `i` up to `min(len(a.Children), len(b.Children))`:
          - If `nodesEqual(a.Children[i], b.Children[i])`: continue (still updating heading/counters).
-         - If both are `ElementNode` with equal `Name` and equal `Attrs`: recurse into `(a.Children[i], b.Children[i])` with the segment appended to path.
-         - Otherwise: stop and return `RoundTripDiff{Location, Before: formatDiffSnippet(a.Children[i], 120), After: formatDiffSnippet(b.Children[i], 120)}`.
-       - If all prefix children match but `len(a.Children) != len(b.Children)`: report the first extra child at index `minLen` (`Before: snippet, After: "(missing)"` when `orig` is longer; `Before: "(missing)", After: snippet` when `rt` is longer).
-     - `Location` joins non-empty segments with `" > "`, starting with `section "<heading>"` when inside a section (e.g., `section "8. Next steps" > ordered list 1 > item 2`). If the mismatch is on a text child directly inside a container (e.g., inline text inside `p` or `li`), stop at the container's path and show the mismatched text/node snippets (or container snippets if clearer — builder's call as long as `Before != After` and both snippets fit within 120 runes via `output.OneLine`).
-     - `formatDiffSnippet(n *Node, maxRunes int) string` serializes `n` compactly as single-line XML/text and runs `output.OneLine(..., maxRunes)` so control characters/newlines never corrupt single-line output.
+         - Compute the child's friendly segment (from `a.Children[i]`). If both are `ElementNode` with equal `Name` and equal `Attrs`: recurse into `(a.Children[i], b.Children[i])` with the segment appended to path (unless transparent).
+         - Otherwise: append the child's friendly segment to path (falling back to `"document"` only if path is somehow empty — e.g., bare top-level text mismatch), sanitize the joined `Location` via `output.OneLine`, and return `RoundTripDiff{Location, Before, After}` using `formatDiffPair(a.Children[i], b.Children[i], 120)`.
+       - If all prefix children match but `len(a.Children) != len(b.Children)`: append the friendly segment of the first extra child (`a.Children[minLen]` if `orig` is longer, else `b.Children[minLen]`), falling back to `"document"` if empty, and return `Before: snippet, After: "(missing)"` (or vice versa).
+     - `Location` joins non-empty segments with `" > "`, starting with `section "<heading>"` when inside a section (e.g., `section "8. Next steps" > ordered list 1 > item 2`), and is never empty.
+     - `formatDiffPair(a, b *Node, maxRunes int) (before, after string)`:
+       - Serializes each node compactly as single-line XML/text and runs `output.OneLine(..., maxRunes)` (mapping `nil` to `"(missing)"`).
+       - Guarantees `before != after` when `a` and `b` differ:
+         - If both are `ElementNode` with the same `Name` and differing `Attrs`, serialize only the opening tag (`<tag attr="val" ...>`) — or if still colliding after 120 runes, window around the first differing rune — instead of truncating inside an identical long prefix.
+         - If full single-line snippets collide after `maxRunes` truncation (e.g., text nodes sharing a >120-rune prefix), window both normalized strings around the first differing rune (prefixing `"…"` when offset > 0) so the diverging characters always appear in `Before` and `After`.
 
 2. **Structured JSON error details (`internal/output`):**
    - Add `Details any` field to `output.CLIError` and `WithDetails(details any) *CLIError` method.
@@ -178,20 +190,21 @@ Per [AGENTS.md](file:///opt/github/zinin/atlctl/AGENTS.md):
    - Keep all existing safety checks unchanged: `--base-version`, `read_only`, `requirePageContent`, duplicate title check, `CanonicalEqual` no-op detection (`No changes.`, exit 0), `--yes` preview gate (`exit 10`), and `journal.jsonl` logging.
    - **Preview diff:** ALWAYS compute canonical storage diff (`FormatCanonical` with `FormatCanonicalQuoted` fallback, identical to `--format storage`), NOT Markdown diff.
    - **Lost-elements warnings (`convert.DiffLostElements(curStorage, newStorage string) ([]string, error)`):**
-     - Counts occurrences of each feature in both trees (ignoring `invisibleEditorAttrs`):
+     - Counts occurrences of each feature in both trees (ignoring `invisibleEditorAttrs`) using deterministic per-node rules:
        - Every `ac:structured-macro` by lowercase `ac:name` (empty name → `"unknown"`).
-       - Extra macro parameters: `code` macro with `title`, `collapse`, other non-`language` params, or unsupported `language`; callout macro with non-`title` params.
-       - Non-macro lossy features: `table column widths (colgroup)`, `merged table cells` (`colspan > 1` or `rowspan > 1`), `nested table`, `page layout` (`ac:layout` / bare `ac:layout-section`), `inline comments` (`ac:inline-comment-marker`), `template placeholder` (`ac:placeholder`), `date (time)`, `emoticon` (`ac:emoticon`), `preformatted block (pre)`, `underline/subscript/superscript` (`u`/`sub`/`sup`), `text color/styling` (`font` or non-strikethrough/non-placeholder styled `span`), `image attributes` (`ac:image` with visible attrs other than `ac:alt`).
+       - Extra macro parameters (at most 1 per macro per parameter category): `code` macro with `title`, `collapse`, unsupported `language`, or other non-`language` params; callout macro with non-`title` params.
+       - Non-macro lossy features: `table column widths (colgroup)` (1 per `<colgroup>` element plus 1 per bare `<col>` not inside a `<colgroup>`), `merged table cells` (1 per `td`/`th` where `colspan > 1 || rowspan > 1`, not double-counted when both > 1), `nested table` (1 per `table` nested inside another `table`), `page layout` (`ac:layout`, or bare `ac:layout-section` outside `ac:layout`), `inline comments` (`ac:inline-comment-marker`), `template placeholder` (`ac:placeholder`), `date (time)`, `emoticon` (`ac:emoticon`), `preformatted block (pre)`, `underline/subscript/superscript` (`u`/`sub`/`sup`), `text color/styling` (`font` or non-strikethrough/non-placeholder styled `span`), `image attributes` (`ac:image` with visible attrs other than `ac:alt`).
      - For every feature where `curCount > newCount`, produce a deterministically sorted warning:
        - If `newCount == 0`: `will remove <label> (<curCount>)` (e.g., `will remove macro "toc" (1)`, `will remove table column widths (colgroup) (1)`).
        - If `newCount > 0`: `will remove <curCount-newCount> of <curCount> <label>`.
-     - If `curStorage` fails to parse in `DiffLostElements`, append `"could not inspect current page storage for removed macros/elements"` instead of failing the preview.
+     - **Parse-error contract:** `DiffLostElements` returns `(nil, err)` if parsing `curStorage` or `newStorage` fails. In `newWikiPageUpdateCmd`, if `err != nil`, append `"could not inspect current page storage for removed macros/elements"` to `warnings` instead of failing preview.
    - **Preview `Warnings` list:**
      - Always begins with `"--replace-body skips Markdown round-trip verification and overwrites the entire page body"`, followed by any warnings from `DiffLostElements`.
      - Wired into BOTH `output.PreviewData.Warnings` (JSON) and `output.RenderPreviewText(..., warnings)` (text).
-   - **Metadata & Audit:**
+   - **Metadata, Audit & Help:**
      - `PreviewData.Changes["replace_body"] = true`.
      - `journal.jsonl` `details["replace_body"] = true` on `--yes`.
+     - Update `newWikiPageUpdateCmd`'s Cobra `Long` help and `Example` to document `--replace-body`.
 
 ### 5.5 Offline Converter `atlctl wiki convert` (`internal/cli/wiki_convert.go`, `internal/cli/wiki.go`, `internal/cli/root.go`)
 
@@ -200,8 +213,9 @@ Per [AGENTS.md](file:///opt/github/zinin/atlctl/AGENTS.md):
   - Added to `outputFlagSupportedCommands` (`"atlctl wiki convert": true`) in [root.go](file:///opt/github/zinin/atlctl/internal/cli/root.go).
 - **Arguments & input:**
   - `cobra.MaximumNArgs(1)`.
-  - If no arg or `args[0] == "-"`, read from `a.rt.In` (bounded to `convert.MaxStorageBytes + 1` bytes so unbounded stdin returns a typed `input_too_large` error instead of exhausting memory).
-  - If a file path is provided: reject empty string (`ExitUsage`), read file (bounded/checked against `convert.MaxStorageBytes`, returning `ExitUsage` `read_failed` if unreadable).
+  - Share a bounded file/stdin helper consistent with `readTextInput` ([jira_write.go](file:///opt/github/zinin/atlctl/internal/cli/jira_write.go)):
+    - If no arg or `args[0] == "-"`, read from `a.rt.In` (falling back to `os.Stdin` when `a.rt.In == nil`), bounded to `convert.MaxStorageBytes + 1` bytes (`ExitError`/`stdin_read_error` on I/O failure, `ExitUsage`/`input_too_large` over limit).
+    - If a file path is provided: reject empty/whitespace string (`ExitUsage`), read bounded to `convert.MaxStorageBytes + 1` bytes (`ExitUsage`/`file_not_found` for `os.ErrNotExist`, `ExitError`/`file_read_error` for other I/O errors, `ExitUsage`/`input_too_large` over limit).
 - **Flags:**
   - `--to` (required): `"storage"` or `"md"` (case-insensitive trimmed; missing or invalid → `ExitUsage`, code `"invalid_to_format"`).
   - `--base-url`: optional Confluence base URL (trimmed trailing `/`).
@@ -209,11 +223,12 @@ Per [AGENTS.md](file:///opt/github/zinin/atlctl/AGENTS.md):
   - `--page-id`: optional Confluence page ID (used by `--to storage` to recognize legacy `/download/attachments/<pageId>/<file>` URLs).
   - `--jira-url`: optional Jira base URL (used by `--to md` to render `jira` key macros as links).
 - **Offline `--profile` support (explicit flag only):**
-  - If `a.flags.Profile != ""` (only explicit `--profile` CLI flag, NEVER `ATLCTL_PROFILE` env var, so ambient env vars cannot break offline conversion):
-    - Load local config via `a.loadConfig()`; look up `cfg.Profiles[a.flags.Profile]` (if not found → `ExitConfig`, code `"profile_not_found"`).
+  - Check `cmd.Flags().Changed("profile")` (only explicit `--profile` CLI flag, NEVER `ATLCTL_PROFILE`, and NEVER `ATLCTL_URL`/`ATLCTL_TOKEN`/`ATLCTL_PRODUCT` env vars, so ambient env vars cannot break offline conversion):
+    - Trim `a.flags.Profile`; if empty, return `ExitUsage` (`invalid_profile`).
+    - Load `config.yaml` directly via `a.loadConfigFile()` (respecting `--config` / `ATLCTL_CONFIG` without consulting `config.LoadFromEnv`); look up `cfg.Profiles[profName]` (if not found → `ExitConfig`, code `"profile_not_found"`).
     - Fill `baseURL` from `prof.Confluence` if `--base-url` was not set; fill `jiraURL` from `prof.Jira` if `--jira-url` was not set.
     - NEVER call `profile.RequireToken`, NEVER construct `httpx.Client`, NEVER make network requests, NEVER leak tokens in stdout/stderr/`--debug`.
-  - If `a.flags.Profile == ""`: MUST NOT load `config.yaml` at all (works on a machine with no `atlctl` config).
+  - If `--profile` is not passed: MUST NOT load `config.yaml` at all (works on a machine with no `atlctl` config).
 - **Conversion:**
   - `--to storage`: `validateMarkdownInput` → `convert.MarkdownToStorage(raw, MarkdownToStorageOptions{BaseURL: baseURL, PageID: pageID})` → `validateStorageInput`.
   - `--to md`: `convert.StorageToMarkdown(raw, StorageToMarkdownOptions{BaseURL: baseURL, JiraBaseURL: jiraURL, SpaceKey: spaceKey, PageID: pageID})` (offline `ResolveUser` is `nil`, so `ri:userkey`-only mentions render as `[@user](user:key:<userkey>)`, which round-trips losslessly).
@@ -227,16 +242,16 @@ Per [AGENTS.md](file:///opt/github/zinin/atlctl/AGENTS.md):
 **Decision (user-confirmed):** Unified `attachment:` scheme in `StorageToMarkdown` for both links and images (matching `user:username`), with full backward compatibility on input in `MarkdownToStorage`.
 
 1. **Encoding (`encodeAttachmentDest(filename string) string`):**
-   - Emits `"attachment:"` followed by `filename` with minimal percent-encoding: percent-encode (`%XX`, uppercase hex) only `%`, ASCII bytes `<= 0x20`, `0x7F`, `(`, `)`, `<`, `>`, `\`, `"`, `'`, `#`, `?`.
-   - Valid UTF-8 non-ASCII characters (e.g., Cyrillic `файл.pdf`) stay unencoded and human-readable (`attachment:файл.pdf`, `attachment:spec%201.pdf`, `attachment:report%20%28v2%29.pdf`).
+   - Emits `"attachment:"` followed by `filename` with minimal percent-encoding: percent-encode (`%XX`, uppercase hex on UTF-8 bytes) `%`, ASCII bytes `<= 0x20`, `0x7F`, C1 control runes (`0x80..0x9F`), any Unicode whitespace (`unicode.IsSpace`, including `\u00a0` so `normalizeOutsideFences` never turns it into an unencoded space), and Markdown-unsafe punctuation `(`, `)`, `<`, `>`, `\`, `"`, `'`, `#`, `?`.
+   - Other valid UTF-8 non-ASCII characters (e.g., Cyrillic `файл.pdf`) stay unencoded and human-readable (`attachment:файл.pdf`, `attachment:spec%201.pdf`, `attachment:report%20%28v2%29.pdf`).
 2. **Decoding (`parseAttachmentScheme(dest string) (string, bool)`):**
    - Matches case-insensitive `"attachment:"` prefix.
    - Rejects empty remainder or unencoded `#` fragment (consistent with `parsePageAttachmentURL`; literal `#` in filenames is percent-encoded as `%23`).
    - Percent-unescapes via `url.PathUnescape`; if `PathUnescape` fails (e.g., hand-authored `attachment:100%done.pdf`), falls back to the raw remainder.
    - Rejects empty name, `"."`, `".."`, or any `/` or `\` path separator.
 3. **`StorageToMarkdown`:**
-   - `renderAcLink` on `<ri:attachment ri:filename="...">`: whenever `filename != ""`, ALWAYS emits `[<label>](<encodeAttachmentDest(filename)>)` (regardless of `BaseURL`/`PageID`).
-   - `renderAcImage` on `<ri:attachment ri:filename="...">`: whenever `filename != ""`, ALWAYS emits `![<alt>](<encodeAttachmentDest(filename)>)` (regardless of `BaseURL`/`PageID`).
+   - `renderAcLink` on `<ri:attachment ri:filename="...">`: whenever `filename != ""`, ALWAYS emits `[<label>](<encodeAttachmentDest(filename)>)` (regardless of `BaseURL`/`PageID`). When `<label>` comes from plain text (`filename` or `ac:plain-text-link-body`, NOT rich `<ac:link-body>` which is already rendered Markdown), backslash-escape Markdown-active punctuation (`\`, `[`, `]`, `*`, `_`, `` ` ``, `~`) so filenames like `_draft_.pdf` or `a*b*.pdf` do not re-parse as emphasis or broken links (`decodeMarkdownInline` restores the exact string on round-trip).
+   - `renderAcImage` on `<ri:attachment ri:filename="...">`: whenever `filename != ""`, ALWAYS emits `![<alt>](<encodeAttachmentDest(filename)>)` (regardless of `BaseURL`/`PageID`), backslash-escaping `\` and `]` in `alt`.
 4. **`MarkdownToStorage`:**
    - `renderLink`: checks `parseAttachmentScheme(dest)` first, then `parsePageAttachmentURL(dest)` (backward compatibility for `<base>/download/attachments/<pageId>/<file>`). Both emit `<ac:link><ri:attachment ri:filename="..."/>...</ac:link>` (omitting body when plain label equals `filename`, using `<ac:link-body>` for rich inline children, and `<ac:plain-text-link-body><![CDATA[...]]></ac:plain-text-link-body>` for distinct plain labels).
    - `renderImage`: checks `parseAttachmentScheme(dest)` first, then `parsePageAttachmentURL(dest)`, then `isBareFilename(dest)` (explicitly excluding `attachment:` prefix in `isBareFilename`).
@@ -249,17 +264,18 @@ Add a dedicated synthetic round-trip corpus test suite executing:
 
 `simulateConfluenceNormalization` applies realistic Confluence DC server rewrites to generated storage XML:
 - Injects `ac:macro-id`, `ac:schema-version`, `ac:local-id`, `data-uuid`, `contenteditable="false"`, `data-snooker-col-series="1"`, `data-snooker-locked-cols="0"`, `data-mce-resize="false"`.
-- Converts empty `<th></th>`/`<td></td>` to self-closing `<th/>`/`<td/>`, wraps first table row in `<thead>`, inserts empty `<p></p>`, aliases `<strong>`/`<em>`/`<del>` to `<b>`/`<i>`/`<s>`, and injects `<span class="placeholder-inline-tasks">` inside `<ac:task-body>`.
+- Converts empty `<th></th>`/`<td></td>` to self-closing `<th/>`/`<td/>`, wraps first table row in `<thead>`, inserts empty `<p></p>`, aliases `<strong>`/`<em>`/`<del>` to `<b>`/`<i>`/`<s>`, and injects `<span class="placeholder-inline-tasks">` as a direct child of `<ac:task-body>` wrapping inline head text (matching Confluence DC and `canonical.go`'s `parentTag == "ac:task-body"` rule, never inside `<p>` or wrapping block children).
 
 Synthetic corpus cases MUST cover:
-- Ordered & unordered lists with nested: tables, code blocks (with and without language), blockquotes, callouts (`info`, `warning`, `expand`), nested lists (2–3 levels, mixed `ul`/`ol`), multiple paragraphs, hard line breaks (`<br/>`).
-- Direct storage test for `noformat` inside `<li>` (verifying indentation in `StorageToMarkdown`, while noting `noformat` remains lossy vs `code` on round-trip) and `pre` inside `<li>`.
-- Task lists with nested lists and nested multiline blocks (code, table, blockquote, second paragraph).
-- Loose and tight lists (including tight list + code block, loose list + table, loose list + multiple paragraphs).
+- Ordered & unordered lists with nested: tables, code blocks (with and without language), blockquotes (including escaped block-start markers `> \#`, `> \-`, `> 1\.`, `> \[!note]`), callouts (`info`, `warning`, `expand`, including callout starting with `<hr/>` and `<ol start="2">`), headings (`h1`–`h6`), nested lists (2–3 levels, mixed `ul`/`ol`), multiple paragraphs, hard line breaks (`<br/>`).
+- Direct storage test for `noformat` inside `<li>` (verifying indentation in `StorageToMarkdown`, while noting `noformat` remains lossy vs `code` on round-trip), `pre` inside `<li>`, and multiline `code` inside `<td>`/`<th>`.
+- Task lists with nested lists, `<br/>` hard line breaks, multi-paragraph task items, and nested multiline blocks (code, table, blockquote, headings).
+- Loose and tight lists (including tight list + code block, tight list + heading, loose list + table, loose list + multiple paragraphs).
 - Tables with empty headers (`|  |  |`), links, inline code, `<br>`, and escaped pipes `\|`.
 - Code blocks with empty body, single & multiple blank lines, NBSP (`\u00a0`), lines starting with `#`, `|`, `>`, `-`, `1.`, and triple backticks inside (4-backtick fence) — at top level, inside lists, inside blockquotes, and inside callouts.
-- Links & images: external URLs, Jira issue URLs, Confluence page links (`<base>/display/SPACE/Title` with spaces, Cyrillic, parentheses, custom label, rich bold label), attachment links (`attachment:report.pdf`, `attachment:файл.pdf`, `attachment:spec%201.pdf`, custom label, rich bold label), attachment images (`attachment:arch.png`, bare `diagram.png`), remote images, user mentions (`[@Name](user:uname)`).
+- Links & images: external URLs, Jira issue URLs, Confluence page links (`<base>/display/SPACE/Title` with spaces, Cyrillic, parentheses, custom label, rich bold label), attachment links (`attachment:report.pdf`, `attachment:файл.pdf`, `attachment:spec%201.pdf`, `attachment:_draft_.pdf`, NBSP filename, custom label, rich bold label), attachment images (`attachment:arch.png`, alt with `]`, bare `diagram.png`), remote images, user mentions (`[@Name](user:uname)`).
 - Synthetic reproductions of both exact Section 1 failures (ordered list item with `<p>` + multi-line `code` macro followed by `<h3>`; ordered list item with `<p>` + `<table>`).
+- Token & body canary tests in `internal/cli/canary_test.go`: add `wiki convert --profile ... --debug [--json]` and `wiki page update --replace-body --yes --debug --json` to lock in no-token-leak and no-body-in-journal guarantees.
 
 ### 5.8 Documentation & Host Permissions
 
@@ -275,14 +291,15 @@ Synthetic corpus cases MUST cover:
   - Update Confluence integrity guards with `--replace-body`.
   - Add `atlctl wiki convert` to all 4 host permission allow-lists (Claude Code, Antigravity, Codex CLI, OpenCode v2) and update the `-o FILE` caveat notes for Antigravity and Codex.
 - [skills/cli/references/output.md](file:///opt/github/zinin/atlctl/skills/cli/references/output.md):
-  - Add `wiki convert` to the `-o FILE` list; note optional `error.details` in `--json` error envelopes and `markdown_editable_diff` in `wiki page get --json`.
+  - Give `wiki convert -o FILE` its own bullet under `-o FILE` (raw converted body written to `FILE` in both text and `--json` modes; stdout receives `written: ...` or JSON `{"written", "bytes"}`), and note `wiki convert` as an exception to the `[<profile> · <host>]` banner rule in text stdout.
+  - Note optional `error.details` in `--json` error envelopes and `markdown_editable_diff` in `wiki page get --json`.
 - [README.md](file:///opt/github/zinin/atlctl/README.md) and [CHANGELOG.md](file:///opt/github/zinin/atlctl/CHANGELOG.md) (under `## [Unreleased]`, no version bump).
 
 ## 6. Design Calls & Items Left to the Builder
 
 ### Design calls made in this spec (for user confirmation during review)
 - Diagnostic path labels and diff messages are in English to match the rest of `atlctl`.
-- `wiki convert` uses local `config.yaml` ONLY when `--profile` is explicitly passed as a CLI flag (ignoring ambient `ATLCTL_PROFILE` so offline usage never fails unexpectedly), and prints raw converted output to stdout without the `[profile · host]` banner so pipes/redirects work cleanly.
+- `wiki convert` uses local `config.yaml` ONLY when `--profile` is explicitly passed as a CLI flag (via `loadConfigFile`, ignoring ambient `ATLCTL_PROFILE`, `ATLCTL_URL`, `ATLCTL_TOKEN`, `ATLCTL_PRODUCT` so offline usage never fails unexpectedly), and prints raw converted output to stdout without the `[profile · host]` banner so pipes/redirects work cleanly.
 - `--replace-body` is rejected with `exit 2` when combined with `--format storage`.
 - `attachment:` uses minimal percent-encoding so Cyrillic filenames stay readable (`attachment:файл.pdf`) while spaces/parentheses/`%` are safely encoded.
 - `FirstDiff` is included in `wiki page get` / `wiki page update` even when known lossy reasons are present, so users immediately see where the first non-round-trippable element sits.
