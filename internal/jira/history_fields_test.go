@@ -386,3 +386,94 @@ func TestFieldFilterPseudoClashes(t *testing.T) {
 		}
 	}
 }
+
+func TestFieldFilterBuiltinSystemIDsWithoutFieldMetadata(t *testing.T) {
+	// Ensure historySystemIDByFold stays in sync with historySystemNameToID values.
+	wantIDs := map[string]bool{}
+	for _, id := range historySystemNameToID {
+		wantIDs[id] = true
+		if got, ok := historySystemIDByFold[foldKey(id)]; !ok || got != id {
+			t.Fatalf("historySystemIDByFold missing %q (got %q, ok=%v)", id, got, ok)
+		}
+	}
+	if len(historySystemIDByFold) != len(wantIDs) {
+		t.Fatalf("historySystemIDByFold has %d entries, want %d", len(historySystemIDByFold), len(wantIDs))
+	}
+
+	// Empty field metadata: /rest/api/2/field omits components, versions, fixVersions, issuelinks, issuekey, worklog.
+	emptyIdx := newFieldIndex(nil)
+	items := []HistoryItem{
+		{FieldType: "jira", Field: "Component", FieldID: "components"},
+		{FieldType: "jira", Field: "Version", FieldID: "versions"},
+		{FieldType: "jira", Field: "Fix Version", FieldID: "fixVersions"},
+		{FieldType: "jira", Field: "Link", FieldID: "issuelinks"},
+		{FieldType: "jira", Field: "Key", FieldID: "issuekey"},
+		{FieldType: "jira", Field: "WorklogId", FieldID: "worklog"},
+		{FieldType: "jira", Field: "WorklogTimeSpent", FieldID: "worklog"},
+		{FieldType: "custom", Field: "Component", FieldID: ""},
+	}
+	cases := []struct {
+		spec string
+		want []string
+	}{
+		{"components", []string{"Component"}},
+		{"COMPONENTS", []string{"Component"}},
+		{"versions", []string{"Version"}},
+		{"fixVersions", []string{"Fix Version"}},
+		{"fixversions", []string{"Fix Version"}},
+		{"issuelinks", []string{"Link"}},
+		{"issuekey", []string{"Key"}},
+		{"worklog", []string{"WorklogId", "WorklogTimeSpent"}},
+	}
+	for _, tc := range cases {
+		f := newFieldFilter(emptyIdx, []string{tc.spec})
+		got := []string{}
+		for _, it := range items {
+			if f.matches(it) {
+				got = append(got, it.Field)
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Fatalf("spec %q matched %q, want %q", tc.spec, got, tc.want)
+		}
+		if f.unresolved() != nil {
+			t.Fatalf("spec %q must not be unresolved: %q", tc.spec, f.unresolved())
+		}
+		if f.wantsRenameHint() {
+			t.Fatalf("system built-in ID %q must not want rename hint", tc.spec)
+		}
+	}
+
+	// Custom field named "Worklog" when system worklog is absent from /field:
+	// exact ID "worklog" stays strict; mixed-case "Worklog" matches both and flags ambiguity.
+	customWorklogIdx := newFieldIndex([]Field{
+		{ID: "customfield_10990", Name: "Worklog", Custom: true},
+	})
+	sysWorklog := HistoryItem{FieldType: "jira", Field: "WorklogId", FieldID: "worklog"}
+	customWorklog := HistoryItem{FieldType: "custom", Field: "Worklog", FieldID: "customfield_10990"}
+
+	strict := newFieldFilter(customWorklogIdx, []string{"worklog"})
+	if !strict.matches(sysWorklog) || strict.matches(customWorklog) {
+		t.Fatal("exact built-in ID worklog must match only system worklog items")
+	}
+	if strict.ambiguous() != nil {
+		t.Fatalf("exact built-in ID worklog must not be ambiguous: %+v", strict.ambiguous())
+	}
+
+	broad := newFieldFilter(customWorklogIdx, []string{"Worklog"})
+	if !broad.matches(sysWorklog) || !broad.matches(customWorklog) {
+		t.Fatal("mixed-case Worklog must match both system worklog and custom Worklog")
+	}
+	wantAmb := []AmbiguousSpec{{Spec: "Worklog", FieldIDs: []string{"customfield_10990", "worklog"}}}
+	if got := broad.ambiguous(); !reflect.DeepEqual(got, wantAmb) {
+		t.Fatalf("Worklog ambiguous() = %+v, want %+v", got, wantAmb)
+	}
+	if got := splitFieldSpecs([]string{"worklog", "Worklog"}, customWorklogIdx, nil); !slices.Equal(got, []string{"worklog", "Worklog"}) {
+		t.Fatalf("splitFieldSpecs(worklog, Worklog) = %q, want both preserved", got)
+	}
+
+	// Strict field index lookup (used by resolveFieldSpecs for issue get / search) stays unchanged.
+	if _, ok := emptyIdx.lookupByID("components"); ok {
+		t.Fatal("fieldIndex.lookupByID must not fabricate fields absent from /rest/api/2/field")
+	}
+}

@@ -17,6 +17,15 @@ var historySystemNameToID = map[string]string{
 	"worklogtimespent": "worklog",
 }
 
+var historySystemIDByFold = map[string]string{
+	"fixversions": "fixVersions",
+	"versions":    "versions",
+	"components":  "components",
+	"issuelinks":  "issuelinks",
+	"issuekey":    "issuekey",
+	"worklog":     "worklog",
+}
+
 var historyPseudoFields = map[string]bool{
 	"workflow":        true,
 	"remoteissuelink": true,
@@ -233,8 +242,39 @@ func (x *fieldIndex) sharedCustomIDs(name string) []string {
 	return ids
 }
 
-func fieldSpecDedupKey(trimmed string, x *fieldIndex) string {
+func historyFilterCandidates(x *fieldIndex, spec string) ([]Field, bool) {
+	trimmed := strings.TrimSpace(spec)
+	if trimmed == "" {
+		return nil, false
+	}
+	if x != nil {
+		if f, ok := x.byExactID[trimmed]; ok {
+			return []Field{f}, true
+		}
+	}
+	k := foldKey(trimmed)
+	if builtinID, ok := historySystemIDByFold[k]; ok && trimmed == builtinID {
+		return []Field{{ID: builtinID}}, true
+	}
 	cands := x.candidates(trimmed)
+	if builtinID, ok := historySystemIDByFold[k]; ok {
+		hasBuiltin := false
+		for _, c := range cands {
+			if c.ID == builtinID {
+				hasBuiltin = true
+				break
+			}
+		}
+		if !hasBuiltin {
+			cands = append(cands, Field{ID: builtinID})
+			slices.SortFunc(cands, func(a, b Field) int { return cmp.Compare(a.ID, b.ID) })
+		}
+	}
+	return cands, false
+}
+
+func fieldSpecDedupKey(trimmed string, x *fieldIndex) string {
+	cands, _ := historyFilterCandidates(x, trimmed)
 	if len(cands) == 0 {
 		return foldKey(trimmed)
 	}
@@ -268,7 +308,7 @@ func splitFieldSpecs(raw []string, x *fieldIndex, historyNames map[string]bool) 
 		if trimmed == "" {
 			continue
 		}
-		if len(x.candidates(trimmed)) > 0 || isHistoryKnownName(trimmed) || historyNames[foldKey(trimmed)] {
+		if cands, _ := historyFilterCandidates(x, trimmed); len(cands) > 0 || isHistoryKnownName(trimmed) || historyNames[foldKey(trimmed)] {
 			add(trimmed)
 			continue
 		}
@@ -301,12 +341,8 @@ func newFieldFilter(x *fieldIndex, specs []string) *fieldFilter {
 		if spec == "" {
 			continue
 		}
-		cands := x.candidates(spec)
+		cands, exactID := historyFilterCandidates(x, spec)
 		known := isHistoryKnownName(spec)
-		exactID := false
-		if x != nil {
-			_, exactID = x.byExactID[spec]
-		}
 		f.rules = append(f.rules, fieldRule{
 			spec:       spec,
 			foldedSpec: foldKey(spec),

@@ -421,4 +421,24 @@ func TestGetIssueHistoryEdgeResponses(t *testing.T) {
 			}
 		}
 	})
+	t.Run("built-in system field IDs work when omitted from /field", func(t *testing.T) {
+		// history_fields.json omits components, versions, and issuekey.
+		items := `{"field":"Component","fieldtype":"jira","fromString":"","toString":"Backend"},` +
+			`{"field":"Old Custom","fieldtype":"custom","fromString":"a","toString":"b"}`
+		body := issue("PROJ-123", `,"changelog":{"total":1,"histories":[`+rec("1", "2026-12-01T10:00:00.000+0300", items)+`]}`)
+		c, _ := newHistoryTestClient(t, body)
+		h, err := c.GetIssueHistory(ctx, "PROJ-123", HistoryOptions{Fields: []string{"components"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := historyPairs(h); !slices.Equal(got, []string{"1:Component"}) {
+			t.Fatalf("pairs = %q, want [1:Component]", got)
+		}
+		if h.Histories[0].Items[0].FieldID != "components" {
+			t.Fatalf("field_id = %q, want components", h.Histories[0].Items[0].FieldID)
+		}
+		if h.Diagnostics.UnmatchedFields != nil || h.Diagnostics.UnknownCustomNames != nil {
+			t.Fatalf("unexpected diagnostics for built-in system ID: %+v", h.Diagnostics)
+		}
+	})
 }
