@@ -693,7 +693,8 @@ func parseAttachmentScheme(dest string) (string, bool) {
 	if err != nil {
 		name = raw
 	}
-	if strings.TrimSpace(name) == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || trimmed == "." || trimmed == ".." || strings.ContainsAny(name, `/\`) {
 		return "", false
 	}
 	return name, true

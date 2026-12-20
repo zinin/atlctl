@@ -317,9 +317,15 @@ func TestWikiConvertOfflineMarkdownAndStorage(t *testing.T) {
 			t.Fatalf("save config: %v", err)
 		}
 
-		// Ambient ATLCTL_* env vars must be ignored even when --profile is passed.
-		env := map[string]string{
+		// Ambient ATLCTL_* env vars must be ignored both without and with --profile.
+		envNoProfile := map[string]string{
 			"ATLCTL_PROFILE": "work",
+			"ATLCTL_URL":     "https://env-override.invalid",
+			"ATLCTL_TOKEN":   "env-token-ignored",
+			"ATLCTL_PRODUCT": "invalid-product",
+		}
+		envExplicitProfile := map[string]string{
+			"ATLCTL_PROFILE": "nonexistent",
 			"ATLCTL_URL":     "https://env-override.invalid",
 			"ATLCTL_TOKEN":   "env-token-ignored",
 			"ATLCTL_PRODUCT": "invalid-product",
@@ -328,7 +334,7 @@ func TestWikiConvertOfflineMarkdownAndStorage(t *testing.T) {
 			`<ac:structured-macro ac:name="jira"><ac:parameter ac:name="key">WORK-9</ac:parameter></ac:structured-macro></p>`
 
 		// Without explicit --profile flag, neither default_profile nor ATLCTL_PROFILE is loaded.
-		code, out, errOut := runCLI(t, cfgPath, tmp, storage, env,
+		code, out, errOut := runCLI(t, cfgPath, tmp, storage, envNoProfile,
 			"wiki", "convert", "--to", "md", "--space", "DEV",
 		)
 		if code != 0 {
@@ -338,7 +344,8 @@ func TestWikiConvertOfflineMarkdownAndStorage(t *testing.T) {
 			t.Fatalf("expected config.yaml to be ignored without explicit --profile, got:\n%s", out)
 		}
 
-		code, out, errOut = runCLI(t, cfgPath, tmp, storage, env,
+		// With explicit --profile work, conflicting ATLCTL_PROFILE="nonexistent" is ignored.
+		code, out, errOut = runCLI(t, cfgPath, tmp, storage, envExplicitProfile,
 			"wiki", "convert", "--to", "md", "--profile", "work", "--space", "DEV",
 		)
 		if code != 0 {
@@ -350,7 +357,7 @@ func TestWikiConvertOfflineMarkdownAndStorage(t *testing.T) {
 		}
 
 		// JSON envelope reflects profile and resolved base URL.
-		code, out, errOut = runCLI(t, cfgPath, tmp, storage, env,
+		code, out, errOut = runCLI(t, cfgPath, tmp, storage, envExplicitProfile,
 			"wiki", "convert", "--to", "md", "--profile", "work", "--space", "DEV", "--json",
 		)
 		if code != 0 {
@@ -372,7 +379,7 @@ func TestWikiConvertOfflineMarkdownAndStorage(t *testing.T) {
 		}
 
 		// Explicit CLI --base-url and --jira-url override profile values.
-		code, out, errOut = runCLI(t, cfgPath, tmp, storage, env,
+		code, out, errOut = runCLI(t, cfgPath, tmp, storage, envExplicitProfile,
 			"--profile", "work", "wiki", "convert", "--to", "md",
 			"--space", "DEV",
 			"--base-url", "https://override-wiki.example.com/",

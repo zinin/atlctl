@@ -445,6 +445,16 @@ func TestAttachmentSchemeMarkdownToStorage(t *testing.T) {
 			want: `<p><a href="attachment:%2e%2e">label</a></p>`,
 		},
 		{
+			name: "reject_padded_dotdot_link",
+			md:   `[x](attachment:%20..%20)`,
+			want: `<p><a href="attachment:%20..%20">x</a></p>`,
+		},
+		{
+			name: "reject_padded_dot_link",
+			md:   `[x](attachment:%20.%20)`,
+			want: `<p><a href="attachment:%20.%20">x</a></p>`,
+		},
+		{
 			name: "reject_slash_link",
 			md:   `[label](attachment:a/b.pdf)`,
 			want: `<p><a href="attachment:a/b.pdf">label</a></p>`,
@@ -458,6 +468,11 @@ func TestAttachmentSchemeMarkdownToStorage(t *testing.T) {
 			name: "reject_backslash_link",
 			md:   `[label](attachment:a\b.pdf)`,
 			want: `<p><a href="attachment:a\b.pdf">label</a></p>`,
+		},
+		{
+			name: "reject_encoded_backslash_link",
+			md:   `[label](attachment:a%5Cb.pdf)`,
+			want: `<p><a href="attachment:a%5Cb.pdf">label</a></p>`,
 		},
 		{
 			name: "reject_fragment_link",
@@ -475,6 +490,16 @@ func TestAttachmentSchemeMarkdownToStorage(t *testing.T) {
 			want: `<p><ac:image ac:alt="alt"><ri:url ri:value="attachment:.."/></ac:image></p>`,
 		},
 		{
+			name: "reject_uppercase_dotdot_image",
+			md:   `![alt](ATTACHMENT:..)`,
+			want: `<p><ac:image ac:alt="alt"><ri:url ri:value="ATTACHMENT:.."/></ac:image></p>`,
+		},
+		{
+			name: "reject_padded_dotdot_image",
+			md:   `![x](attachment:%20..%20)`,
+			want: `<p><ac:image ac:alt="x"><ri:url ri:value="attachment:%20..%20"/></ac:image></p>`,
+		},
+		{
 			name: "reject_slash_image",
 			md:   `![alt](attachment:a/b.pdf)`,
 			want: `<p><ac:image ac:alt="alt"><ri:url ri:value="attachment:a/b.pdf"/></ac:image></p>`,
@@ -483,6 +508,11 @@ func TestAttachmentSchemeMarkdownToStorage(t *testing.T) {
 			name: "reject_backslash_image",
 			md:   `![alt](attachment:a\b.pdf)`,
 			want: `<p><ac:image ac:alt="alt"><ri:url ri:value="attachment:a\b.pdf"/></ac:image></p>`,
+		},
+		{
+			name: "reject_encoded_backslash_image",
+			md:   `![alt](attachment:a%5Cb.pdf)`,
+			want: `<p><ac:image ac:alt="alt"><ri:url ri:value="attachment:a%5Cb.pdf"/></ac:image></p>`,
 		},
 		{
 			name: "reject_fragment_image_not_bare_filename",

@@ -404,6 +404,72 @@ line2]]></ac:plain-text-body></ac:structured-macro>`)
 			t.Fatalf("expected Before != After, both %q", d.Before)
 		}
 	})
+
+	t.Run("two differing root text nodes return non-nil diff", func(t *testing.T) {
+		orig := &Node{Kind: TextNode, Text: "before text"}
+		rt := &Node{Kind: TextNode, Text: "after text"}
+		d := findFirstDiff(orig, rt)
+		if d == nil {
+			t.Fatal("expected non-nil diff for differing TextNodes")
+		}
+		if d.Location != "document" {
+			t.Errorf("Location = %q, want document", d.Location)
+		}
+		if d.Before != "before text" || d.After != "after text" {
+			t.Errorf("Before=%q After=%q, want before text / after text", d.Before, d.After)
+		}
+	})
+
+	t.Run("formatDiffPair bounds large element vs text node", func(t *testing.T) {
+		children := make([]*Node, 0, 20000)
+		for i := 0; i < 20000; i++ {
+			children = append(children, &Node{
+				Kind:     ElementNode,
+				Name:     "span",
+				Children: []*Node{{Kind: TextNode, Text: "x"}},
+			})
+		}
+		largeElem := &Node{Kind: ElementNode, Name: "div", Children: children}
+		textNode := &Node{Kind: TextNode, Text: "plain text"}
+
+		before, after := formatDiffPair(largeElem, textNode, maxDiffSnippetRunes)
+		if before == after {
+			t.Fatalf("expected distinct snippets, both %q", before)
+		}
+		if n := utf8.RuneCountInString(before); n > maxDiffSnippetRunes {
+			t.Errorf("before length = %d runes, want <= %d", n, maxDiffSnippetRunes)
+		}
+		if n := utf8.RuneCountInString(after); n > maxDiffSnippetRunes {
+			t.Errorf("after length = %d runes, want <= %d", n, maxDiffSnippetRunes)
+		}
+		if !strings.HasPrefix(before, "<div") || after != "plain text" {
+			t.Errorf("unexpected snippets: before=%q after=%q", before, after)
+		}
+
+		// Also verify compactNodeByteLimit caps serialization in both node orders.
+		rawBefore, _ := formatDiffPair(largeElem, textNode, 0)
+		if len(rawBefore) > compactNodeByteLimit+64 {
+			t.Errorf("expected ElementNode serialization bounded by compactNodeByteLimit (%d), got %d bytes", compactNodeByteLimit, len(rawBefore))
+		}
+		_, rawAfter := formatDiffPair(textNode, largeElem, 0)
+		if len(rawAfter) > compactNodeByteLimit+64 {
+			t.Errorf("expected reversed ElementNode serialization bounded by compactNodeByteLimit (%d), got %d bytes", compactNodeByteLimit, len(rawAfter))
+		}
+	})
+
+	t.Run("formatDiffPair disambiguates literal (missing) text node from nil", func(t *testing.T) {
+		literalMissing := &Node{Kind: TextNode, Text: "(missing)"}
+
+		before, after := formatDiffPair(nil, literalMissing, maxDiffSnippetRunes)
+		if before != "(missing)" || after != `"(missing)"` {
+			t.Errorf("nil vs literal (missing): got before=%q after=%q, want (missing) / \"(missing)\"", before, after)
+		}
+
+		beforeRev, afterRev := formatDiffPair(literalMissing, nil, maxDiffSnippetRunes)
+		if beforeRev != `"(missing)"` || afterRev != "(missing)" {
+			t.Errorf("literal (missing) vs nil: got before=%q after=%q, want \"(missing)\" / (missing)", beforeRev, afterRev)
+		}
+	})
 }
 
 func TestDiffLostElements(t *testing.T) {
@@ -537,6 +603,41 @@ func TestDiffLostElements(t *testing.T) {
 		}
 		if !slices.Equal(got, want) {
 			t.Fatalf("got %#v, want %#v", got, want)
+		}
+	})
+
+	t.Run("untrusted macro name sanitized with OneLine", func(t *testing.T) {
+		// End-to-end DiffLostElements with XML-valid newline + C1 control char.
+		cur := `<ac:structured-macro ac:name="bad&#10;&#x85;macro"/>`
+		got, err := DiffLostElements(cur, `<p>ok</p>`)
+		if err != nil {
+			t.Fatalf("DiffLostElements: %v", err)
+		}
+		if len(got) != 1 {
+			t.Fatalf("expected 1 warning, got %#v", got)
+		}
+		assertSingleLineSanitized(t, "warning", got[0])
+		want := "will remove macro \"bad \uFFFDmacro\" (1)"
+		if got[0] != want {
+			t.Fatalf("got %q, want %q", got[0], want)
+		}
+
+		// Direct countLossyElements with C0 control char (bad\n\x07macro) matching AST sanitization.
+		counts := countLossyElements(&Node{
+			Kind: ElementNode,
+			Name: syntheticRootTag,
+			Children: []*Node{{
+				Kind:  ElementNode,
+				Name:  "ac:structured-macro",
+				Attrs: []Attr{{Name: "ac:name", Value: "bad\n\x07macro"}},
+			}},
+		})
+		wantKey := "macro \"bad \uFFFDmacro\""
+		if counts[wantKey] != 1 || len(counts) != 1 {
+			t.Fatalf("countLossyElements = %#v, want single key %q: 1", counts, wantKey)
+		}
+		for k := range counts {
+			assertSingleLineSanitized(t, "count key", k)
 		}
 	})
 

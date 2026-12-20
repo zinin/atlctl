@@ -1344,6 +1344,9 @@ func TestWikiPageUpdateDiagnosticsAndReplaceBody(t *testing.T) {
 	if code != output.ExitUsage || reqAfterInferred != reqBefore {
 		t.Fatalf("--replace-body inferred storage: code=%d requests=%d->%d err=%s", code, reqBefore, reqAfterInferred, errOut)
 	}
+	if !strings.Contains(errOut, "--replace-body can only be used with --format md") {
+		t.Fatalf("--replace-body inferred storage stderr = %q, want substring %q", errOut, "--replace-body can only be used with --format md")
+	}
 
 	// 3. --replace-body with --format md on page with toc macro + colgroup (preview without --yes).
 	const lossyPage = `<p><ac:structured-macro ac:name="toc"/></p><table><colgroup><col/></colgroup><tbody><tr><th><p>A</p></th></tr><tr><td><p>1</p></td></tr></tbody></table>`

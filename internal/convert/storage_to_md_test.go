@@ -440,6 +440,16 @@ b]]></ac:plain-text-body></ac:structured-macro></blockquote>`
 				want: "- [ ] Para 1\n\n  Para 2",
 			},
 			{
+				name: "empty_blockquote_between_paragraph_and_text",
+				xml:  `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><p>First</p><blockquote></blockquote>Second</ac:task-body></ac:task></ac:task-list>`,
+				want: "- [ ] First\n\n  Second",
+			},
+			{
+				name: "empty_paragraph_between_paragraph_and_text",
+				xml:  `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><p>First</p><p></p>Second</ac:task-body></ac:task></ac:task-list>`,
+				want: "- [ ] First\n\n  Second",
+			},
+			{
 				name: "nested_code_table_blockquote_heading",
 				xml: `<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body><p>Check:</p>` +
 					`<ac:structured-macro ac:name="code"><ac:parameter ac:name="language">sh</ac:parameter><ac:plain-text-body><![CDATA[cmd1` + "\n\n" + `cmd2]]></ac:plain-text-body></ac:structured-macro>` +

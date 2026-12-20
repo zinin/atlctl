@@ -366,6 +366,11 @@ func TestCanonicalizeBlockSeparatedParagraphs(t *testing.T) {
 			a:    `<table><tbody><tr><th><p>Head</p><ul><li>H1</li></ul></th></tr><tr><td><p>Cell</p><ul><li>C1</li></ul></td></tr></tbody></table>`,
 			b:    `<table><tbody><tr><th>Head<ul><li>H1</li></ul></th></tr><tr><td>Cell<ul><li>C1</li></ul></td></tr></tbody></table>`,
 		},
+		{
+			name: "td and th p with code macro and trailing p after nested table",
+			a:    `<table><tbody><tr><th><p>Head</p><ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[x]]></ac:plain-text-body></ac:structured-macro></th></tr><tr><td><table><tbody><tr><td>Inner</td></tr></tbody></table><p>Outro</p></td></tr></tbody></table>`,
+			b:    `<table><tbody><tr><th>Head<ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[x]]></ac:plain-text-body></ac:structured-macro></th></tr><tr><td><table><tbody><tr><td>Inner</td></tr></tbody></table>Outro</td></tr></tbody></table>`,
+		},
 	}
 
 	for _, tc := range equalCases {
@@ -620,6 +625,31 @@ func TestAttachmentSchemeRoundTrip(t *testing.T) {
 			wantMD:  `![a\]b\\c](attachment:arch.png)`,
 		},
 		{
+			name:    "attachment_image_alt_underscores",
+			storage: `<p><ac:image ac:alt="A _B_ C"><ri:attachment ri:filename="arch.png"/></ac:image></p>`,
+			wantMD:  `![A \_B\_ C](attachment:arch.png)`,
+		},
+		{
+			name:    "attachment_image_alt_asterisks",
+			storage: `<p><ac:image ac:alt="A *B* C"><ri:attachment ri:filename="arch.png"/></ac:image></p>`,
+			wantMD:  `![A \*B\* C](attachment:arch.png)`,
+		},
+		{
+			name:    "attachment_image_alt_backticks_and_tildes",
+			storage: "<p><ac:image ac:alt=\"use `cmd` and ~~old~~\"><ri:attachment ri:filename=\"arch.png\"/></ac:image></p>",
+			wantMD:  "![use \\`cmd\\` and \\~\\~old\\~\\~](attachment:arch.png)",
+		},
+		{
+			name:    "attachment_image_alt_brackets",
+			storage: `<p><ac:image ac:alt="[tag]"><ri:attachment ri:filename="arch.png"/></ac:image></p>`,
+			wantMD:  `![\[tag\]](attachment:arch.png)`,
+		},
+		{
+			name:    "url_image_alt_markdown_delimiters",
+			storage: "<p><ac:image ac:alt=\"A _B_ *C* `d` ~~e~~\"><ri:url ri:value=\"https://cdn.example.com/logo.png\"/></ac:image></p>",
+			wantMD:  "![A \\_B\\_ \\*C\\* \\`d\\` \\~\\~e\\~\\~](https://cdn.example.com/logo.png)",
+		},
+		{
 			name:    "attachment_image_nbsp_filename",
 			storage: "<p><ac:image ac:alt=\"Diagram\"><ri:attachment ri:filename=\"a\u00a0b.png\"/></ac:image></p>",
 			wantMD:  `![Diagram](attachment:a%C2%A0b.png)`,
@@ -644,6 +674,9 @@ func TestAttachmentSchemeRoundTrip(t *testing.T) {
 					if !ed.Editable {
 						rt, _ := MarkdownToStorage(md, op.toStorage)
 						t.Fatalf("expected Editable=true, got false (reasons=%v)\nmd: %q\nrt: %s", ed.Reasons, md, rt)
+					}
+					if ed.FirstDiff != nil {
+						t.Fatalf("expected FirstDiff=nil, got %+v", ed.FirstDiff)
 					}
 				})
 			}

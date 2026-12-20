@@ -117,7 +117,7 @@ func findFirstDiff(orig, rt *Node) *RoundTripDiff {
 	if nodesEqual(orig, rt) {
 		return nil
 	}
-	if orig == nil || rt == nil || orig.Kind != rt.Kind || orig.Name != rt.Name || !attrsEqual(orig.Attrs, rt.Attrs) {
+	if orig == nil || rt == nil || orig.Kind != rt.Kind || orig.Kind != ElementNode || orig.Name != rt.Name || !attrsEqual(orig.Attrs, rt.Attrs) {
 		var path []string
 		if orig != nil && orig.Kind == ElementNode && orig.Name != syntheticRootTag {
 			path = appendSegment(path, orig, map[string]int{})
@@ -270,7 +270,7 @@ func formatDiffPair(a, b *Node, maxRunes int) (string, string) {
 		rawB = serializeOpeningTag(b)
 	} else {
 		limit := 0
-		if a.Kind == ElementNode && b.Kind == ElementNode && a.Name != b.Name {
+		if a.Kind != b.Kind || (a.Kind == ElementNode && b.Kind == ElementNode && a.Name != b.Name) {
 			limit = compactNodeByteLimit
 		}
 		rawA = serializeCompactNode(a, limit)

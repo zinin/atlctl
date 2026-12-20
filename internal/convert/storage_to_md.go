@@ -458,8 +458,8 @@ func (p *confluencePlugin) renderTaskBody(ctx converter.Context, bodyNode *html.
 		if s == "" {
 			return
 		}
-		if len(subLines) > 0 {
-			if subLines[len(subLines)-1] != "" {
+		if len(headParts) > 0 || len(subLines) > 0 {
+			if len(subLines) == 0 || subLines[len(subLines)-1] != "" {
 				subLines = append(subLines, "")
 			}
 			subLines = appendIndentedTaskLines(subLines, s)
@@ -951,20 +951,14 @@ func shouldEncodeAttachmentRune(r rune) bool {
 	return false
 }
 
-var (
-	attachmentLabelEscaper = strings.NewReplacer(
-		`\`, `\\`,
-		`[`, `\[`,
-		`]`, `\]`,
-		`*`, `\*`,
-		`_`, `\_`,
-		"`", "\\`",
-		`~`, `\~`,
-	)
-	imageAltEscaper = strings.NewReplacer(
-		`\`, `\\`,
-		`]`, `\]`,
-	)
+var attachmentLabelEscaper = strings.NewReplacer(
+	`\`, `\\`,
+	`[`, `\[`,
+	`]`, `\]`,
+	`*`, `\*`,
+	`_`, `\_`,
+	"`", "\\`",
+	`~`, `\~`,
 )
 
 func escapeAttachmentLabel(s string) string {
@@ -972,7 +966,7 @@ func escapeAttachmentLabel(s string) string {
 }
 
 func escapeImageAlt(s string) string {
-	return imageAltEscaper.Replace(s)
+	return attachmentLabelEscaper.Replace(s)
 }
 
 func (p *confluencePlugin) renderEmoticon(_ converter.Context, w converter.Writer, n *html.Node) converter.RenderStatus {

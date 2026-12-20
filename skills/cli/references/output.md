@@ -34,7 +34,7 @@ All `--json` responses use a versioned envelope:
 - Error objects may include an optional `details` field with structured diagnostics (for example, `wiki page update --format md` returning `not_markdown_editable` sets `error.details` to `{"reasons": [...], "first_diff": {"location", "before", "after"}}`).
 - On write preview (without `--yes`), exit code is `10` and `data` contains `{"preview": true, "operation": "...", "target": {...}, "changes": {...}, "warnings": [...]}`.
 - `wiki page get --json`: includes `markdown_editable`, optional `markdown_editable_reasons`, and (when round-trip verification fails) `markdown_editable_diff: {"location", "before", "after"}`.
-- `wiki convert --json` (without `-o`): returns `data: {"format": "storage"|"md", "value": "...", "bytes": <n>}` (omitting `profile` and `instance` when neither `--profile` nor `--base-url` is provided).
+- `wiki convert --json` (without `-o`): returns `data: {"format": "storage"|"md", "value": "...", "bytes": <n>}` (omitting `profile` when `--profile` is not passed, and omitting `instance` when no Confluence base URL is provided via `--base-url` or `--profile`).
 - Requested fields (`--fields`) are under `custom_fields` in both `jira issue get --json` and `jira search --json` (`jira search` also keeps `extra_fields` for compatibility).
 - `jira issue history --json`: `{"key", "summary", "total", "shown", "truncated"?, "histories": [{"id", "created", "author": {...} | null, "items": [{"field", "field_id", "field_type", "from", "from_string", "to", "to_string"}]}]}`; `total` counts the issue's history records, `shown` those after filters, and `truncated: true` appears only when Jira returned fewer records than it reported.
 
