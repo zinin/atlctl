@@ -199,6 +199,26 @@ func TestGetTimeTrackingConfig(t *testing.T) {
 			t.Fatalf("cfg = %+v, want disabled zero config", cfg)
 		}
 	})
+
+	t.Run("missing_time_tracking_enabled_returns_invalid_response", func(t *testing.T) {
+		for _, body := range []string{
+			``,
+			`{}`,
+			`{"timeTrackingEnabled": null}`,
+			`{"timeTrackingConfiguration": {"workingHoursPerDay": 8, "workingDaysPerWeek": 5}}`,
+		} {
+			c := newWorklogTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+			})
+			cfg, err := c.GetTimeTrackingConfig(ctx)
+			if cfg != nil {
+				t.Fatalf("body=%q: expected nil cfg, got %+v", body, cfg)
+			}
+			ce := assertCLIError(t, err, output.ExitError, "invalid_response")
+			assertNoCLIFlags(t, ce)
+		}
+	})
 }
 
 func TestGetWorklogs(t *testing.T) {
@@ -825,6 +845,17 @@ func TestAddWorklog(t *testing.T) {
 			{Mode: "bogus"},
 			{Mode: "new"},
 			{Mode: "manual"},
+			{Mode: "", NewEstimate: "2h"},
+			{Mode: "auto", NewEstimate: "2h"},
+			{Mode: "auto", ReduceBy: "30m"},
+			{Mode: "auto", IncreaseBy: "30m"},
+			{Mode: "leave", NewEstimate: "2h"},
+			{Mode: "leave", ReduceBy: "30m"},
+			{Mode: "leave", IncreaseBy: "30m"},
+			{Mode: "new", NewEstimate: "2h", ReduceBy: "30m"},
+			{Mode: "new", NewEstimate: "2h", IncreaseBy: "30m"},
+			{Mode: "manual", ReduceBy: "30m", NewEstimate: "2h"},
+			{Mode: "manual", ReduceBy: "30m", IncreaseBy: "30m"},
 		}
 		for _, adj := range badAdjusts {
 			_, err := c.AddWorklog(ctx, "PROJ-123", AddWorklogInput{
@@ -873,6 +904,26 @@ func TestEditWorklog(t *testing.T) {
 			assertNoCLIFlags(t, ce)
 		}
 
+		// mismatched estimate fields rejected before HTTP
+		for _, badAdj := range []AdjustEstimate{
+			{Mode: "", NewEstimate: "2h"},
+			{Mode: "auto", NewEstimate: "2h"},
+			{Mode: "auto", ReduceBy: "30m"},
+			{Mode: "auto", IncreaseBy: "30m"},
+			{Mode: "leave", NewEstimate: "2h"},
+			{Mode: "leave", ReduceBy: "30m"},
+			{Mode: "leave", IncreaseBy: "30m"},
+			{Mode: "new", NewEstimate: "2h", ReduceBy: "30m"},
+			{Mode: "new", NewEstimate: "2h", IncreaseBy: "30m"},
+		} {
+			_, err := c.EditWorklog(ctx, "PROJ-123", "10421", EditWorklogInput{
+				TimeSpent: strPtr("1h"),
+				Adjust:    badAdj,
+			})
+			ce := assertCLIError(t, err, output.ExitUsage, "invalid_adjust_estimate")
+			assertNoCLIFlags(t, ce)
+		}
+
 		// invalid worklog ID rejected before HTTP
 		for _, badID := range []string{"..", ".", "", "12/34", "abc"} {
 			_, err := c.EditWorklog(ctx, "PROJ-123", badID, EditWorklogInput{
@@ -908,6 +959,23 @@ func TestEditWorklog(t *testing.T) {
 			wantComment *string
 			wantStarted string
 		}{
+			{
+				name: "default_auto_adjust_estimate",
+				in: EditWorklogInput{
+					TimeSpent: strPtr("45m"),
+				},
+				wantQuery: url.Values{"adjustEstimate": {"auto"}},
+				wantKeys:  []string{"timeSpent"},
+			},
+			{
+				name: "explicit_auto_adjust_estimate",
+				in: EditWorklogInput{
+					TimeSpent: strPtr("45m"),
+					Adjust:    AdjustEstimate{Mode: "auto"},
+				},
+				wantQuery: url.Values{"adjustEstimate": {"auto"}},
+				wantKeys:  []string{"timeSpent"},
+			},
 			{
 				name: "omit_comment_keep_visibility_and_leave",
 				in: EditWorklogInput{
@@ -1026,7 +1094,22 @@ func TestDeleteWorklog(t *testing.T) {
 			ce := assertCLIError(t, err, output.ExitUsage, "invalid_worklog_id")
 			assertNoCLIFlags(t, ce)
 		}
-		for _, badAdj := range []AdjustEstimate{{Mode: "bogus"}, {Mode: "new"}, {Mode: "manual"}} {
+		for _, badAdj := range []AdjustEstimate{
+			{Mode: "bogus"},
+			{Mode: "new"},
+			{Mode: "manual"},
+			{Mode: "", NewEstimate: "2h"},
+			{Mode: "auto", NewEstimate: "2h"},
+			{Mode: "auto", ReduceBy: "30m"},
+			{Mode: "auto", IncreaseBy: "30m"},
+			{Mode: "leave", NewEstimate: "2h"},
+			{Mode: "leave", ReduceBy: "30m"},
+			{Mode: "leave", IncreaseBy: "30m"},
+			{Mode: "new", NewEstimate: "2h", ReduceBy: "30m"},
+			{Mode: "new", NewEstimate: "2h", IncreaseBy: "30m"},
+			{Mode: "manual", IncreaseBy: "30m", NewEstimate: "2h"},
+			{Mode: "manual", IncreaseBy: "30m", ReduceBy: "30m"},
+		} {
 			err := c.DeleteWorklog(ctx, "PROJ-123", "10421", DeleteWorklogInput{Adjust: badAdj})
 			ce := assertCLIError(t, err, output.ExitUsage, "invalid_adjust_estimate")
 			assertNoCLIFlags(t, ce)

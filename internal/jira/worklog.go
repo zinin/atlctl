@@ -74,7 +74,7 @@ type rawIssueTimeTracking struct {
 }
 
 type rawJiraConfig struct {
-	TimeTrackingEnabled       bool `json:"timeTrackingEnabled"`
+	TimeTrackingEnabled       *bool `json:"timeTrackingEnabled"`
 	TimeTrackingConfiguration *struct {
 		WorkingHoursPerDay float64 `json:"workingHoursPerDay"`
 		WorkingDaysPerWeek float64 `json:"workingDaysPerWeek"`
@@ -154,8 +154,12 @@ func (c *Client) GetTimeTrackingConfig(ctx context.Context) (*TimeTrackingConfig
 	if _, err := c.http.GetJSON(ctx, "/rest/api/2/configuration", &raw); err != nil {
 		return nil, err
 	}
+	if raw.TimeTrackingEnabled == nil {
+		return nil, output.NewError(output.ExitError, "invalid_response",
+			"Jira configuration response is missing timeTrackingEnabled", "")
+	}
 	cfg := &TimeTrackingConfig{
-		Enabled: raw.TimeTrackingEnabled,
+		Enabled: *raw.TimeTrackingEnabled,
 	}
 	if raw.TimeTrackingConfiguration != nil {
 		cfg.WorkingHoursPerDay = raw.TimeTrackingConfiguration.WorkingHoursPerDay
@@ -396,41 +400,37 @@ func buildAdjustQuery(op WorklogOp, adjust AdjustEstimate) (url.Values, error) {
 	if mode == "" {
 		mode = "auto"
 	}
+	newEst := strings.TrimSpace(adjust.NewEstimate)
+	red := strings.TrimSpace(adjust.ReduceBy)
+	inc := strings.TrimSpace(adjust.IncreaseBy)
 
 	q := url.Values{}
 	switch mode {
 	case "auto", "leave":
 		q.Set("adjustEstimate", mode)
-		return q, nil
 	case "new":
-		est := strings.TrimSpace(adjust.NewEstimate)
-		if est == "" {
+		if newEst == "" {
 			return nil, output.NewError(output.ExitUsage, "invalid_adjust_estimate",
 				`new estimate duration is required when adjust estimate mode is "new"`, "")
 		}
 		q.Set("adjustEstimate", "new")
-		q.Set("newEstimate", est)
-		return q, nil
+		q.Set("newEstimate", newEst)
 	case "manual":
 		switch op {
 		case WorklogOpAdd:
-			red := strings.TrimSpace(adjust.ReduceBy)
 			if red == "" {
 				return nil, output.NewError(output.ExitUsage, "invalid_adjust_estimate",
 					`reduce-by duration is required when adjust estimate mode is "manual"`, "")
 			}
 			q.Set("adjustEstimate", "manual")
 			q.Set("reduceBy", red)
-			return q, nil
 		case WorklogOpDelete:
-			inc := strings.TrimSpace(adjust.IncreaseBy)
 			if inc == "" {
 				return nil, output.NewError(output.ExitUsage, "invalid_adjust_estimate",
 					`increase-by duration is required when adjust estimate mode is "manual"`, "")
 			}
 			q.Set("adjustEstimate", "manual")
 			q.Set("increaseBy", inc)
-			return q, nil
 		case WorklogOpEdit:
 			return nil, output.NewError(output.ExitUsage, "invalid_adjust_estimate",
 				`adjust estimate mode "manual" is not supported when editing a worklog`,
@@ -448,6 +448,20 @@ func buildAdjustQuery(op WorklogOp, adjust AdjustEstimate) (url.Values, error) {
 			fmt.Sprintf("invalid adjust estimate mode %q", adjust.Mode),
 			fmt.Sprintf("use %s", allowed))
 	}
+
+	if newEst != "" && mode != "new" {
+		return nil, output.NewError(output.ExitUsage, "invalid_adjust_estimate",
+			`new estimate duration is only allowed when adjust estimate mode is "new"`, "")
+	}
+	if red != "" && (mode != "manual" || op != WorklogOpAdd) {
+		return nil, output.NewError(output.ExitUsage, "invalid_adjust_estimate",
+			`reduce-by duration is only allowed when adding a worklog with adjust estimate mode "manual"`, "")
+	}
+	if inc != "" && (mode != "manual" || op != WorklogOpDelete) {
+		return nil, output.NewError(output.ExitUsage, "invalid_adjust_estimate",
+			`increase-by duration is only allowed when deleting a worklog with adjust estimate mode "manual"`, "")
+	}
+	return q, nil
 }
 
 func cloneInt64Ptr(p *int64) *int64 {
