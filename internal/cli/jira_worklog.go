@@ -358,7 +358,7 @@ func newJiraWorklogAddCmd(a *app) *cobra.Command {
 			var dupWarnings []string
 			wlPage, wlErr := jc.GetIssueWorklogs(cmd.Context(), target.Key)
 			if wlErr != nil {
-				if !isDegradableNonAuthError(cmd.Context(), wlErr) {
+				if !isDegradableDuplicateCheckError(cmd.Context(), wlErr) {
 					return withAuthHint(wlErr, res.InstanceURL)
 				}
 				reason, _ := output.OneLine(wlErr.Error(), 200)
@@ -367,7 +367,7 @@ func newJiraWorklogAddCmd(a *app) *cobra.Command {
 				me, meErr := jc.Myself(cmd.Context())
 				if meErr != nil {
 					meErr = withAuthHint(meErr, res.InstanceURL)
-					if !isDegradableNonAuthError(cmd.Context(), meErr) {
+					if !isDegradableDuplicateCheckError(cmd.Context(), meErr) {
 						return meErr
 					}
 					reason, _ := output.OneLine(meErr.Error(), 200)
@@ -574,7 +574,7 @@ func newJiraWorklogAddCmd(a *app) *cobra.Command {
 func loadWorklogConfig(ctx context.Context, jc *jira.Client) (*jira.TimeTrackingConfig, error) {
 	cfg, err := jc.GetTimeTrackingConfig(ctx)
 	if err != nil {
-		if isDegradableNonAuthError(ctx, err) {
+		if isDegradableConfigError(ctx, err) {
 			return nil, nil
 		}
 		return nil, err
@@ -586,20 +586,25 @@ func loadWorklogConfig(ctx context.Context, jc *jira.Client) (*jira.TimeTracking
 	return cfg, nil
 }
 
-func isDegradableNonAuthError(ctx context.Context, err error) bool {
+// isDegradableConfigError reports whether a worklog write may continue without /configuration:
+// only non-auth HTTP 403/404/5xx or an unusable response body qualify.
+func isDegradableConfigError(ctx context.Context, err error) bool {
+	return hasLiveErrorCode(ctx, err, "forbidden", "not_found", "server_error", "invalid_json", "invalid_response")
+}
+
+// isDegradableDuplicateCheckError reports whether add may skip the duplicate check:
+// any HTTP error that is neither an auth nor a network problem qualifies (HTTP 429 counts as network).
+func isDegradableDuplicateCheckError(ctx context.Context, err error) bool {
+	return isDegradableConfigError(ctx, err) || hasLiveErrorCode(ctx, err, "bad_request", "http_error")
+}
+
+// hasLiveErrorCode reports whether err is a CLIError with one of codes while ctx is still active.
+func hasLiveErrorCode(ctx context.Context, err error, codes ...string) bool {
 	if err == nil || ctx.Err() != nil {
 		return false
 	}
 	var ce *output.CLIError
-	if !errors.As(err, &ce) {
-		return false
-	}
-	switch ce.Code {
-	case "forbidden", "not_found", "server_error", "rate_limited", "http_error", "bad_request", "invalid_json", "invalid_response":
-		return true
-	default:
-		return false
-	}
+	return errors.As(err, &ce) && slices.Contains(codes, ce.Code)
 }
 
 func validateAdjustFlags(op jira.WorklogOp, in adjustFlagInput, cfg *jira.TimeTrackingConfig) (jira.AdjustEstimate, error) {

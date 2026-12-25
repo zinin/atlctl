@@ -846,6 +846,9 @@ func newWorklogWriteTestServer(t *testing.T) *worklogWriteTestServer {
 			_, _ = w.Write([]byte(`[{"key":"PROJ"}]`))
 
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/configuration":
+			if cfgStatus == http.StatusTooManyRequests {
+				w.Header().Set("Retry-After", "0")
+			}
 			if cfgLoc != "" {
 				w.Header().Set("Location", cfgLoc)
 			}
@@ -865,6 +868,9 @@ func newWorklogWriteTestServer(t *testing.T) *worklogWriteTestServer {
 				<-r.Context().Done()
 				return
 			}
+			if wlGetStatus == http.StatusTooManyRequests {
+				w.Header().Set("Retry-After", "0")
+			}
 			if wlGetLoc != "" {
 				w.Header().Set("Location", wlGetLoc)
 			}
@@ -875,6 +881,9 @@ func newWorklogWriteTestServer(t *testing.T) *worklogWriteTestServer {
 			_, _ = w.Write([]byte(wlGetBody))
 
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/myself":
+			if meStatus == http.StatusTooManyRequests {
+				w.Header().Set("Retry-After", "0")
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(meStatus)
 			_, _ = w.Write([]byte(meBody))
@@ -1876,42 +1885,203 @@ func TestJiraWorklogAddConfigAndDuplicateDegradation(t *testing.T) {
 			t.Fatalf("worklog timeout must not send POST, got %+v", muts)
 		}
 	})
+
+	// 11. /configuration 429 and 400 stop the command without issuing requests to other paths.
+	t.Run("config_429_propagates", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		ws.configStatus = http.StatusTooManyRequests
+		ws.configBody = `{"errorMessages":["rate limited"]}`
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "add", "PROJ-123", "--time", "30m", "--profile", "personal", "--json",
+		)
+		if code != output.ExitNetwork || out != "" {
+			t.Fatalf("config 429: code=%d (want %d) out=%q err=%q", code, output.ExitNetwork, out, errOut)
+		}
+		var errEnv struct {
+			Error struct {
+				Code     string `json:"code"`
+				ExitCode int    `json:"exit_code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(errOut), &errEnv); err != nil {
+			t.Fatalf("invalid error json: %v\n%s", err, errOut)
+		}
+		if errEnv.Error.Code != "rate_limited" || errEnv.Error.ExitCode != output.ExitNetwork {
+			t.Fatalf("config 429 error = %+v, want code=rate_limited exit=%d", errEnv.Error, output.ExitNetwork)
+		}
+		reqs, muts := ws.snapshot()
+		if len(muts) != 0 {
+			t.Fatalf("config 429 sent mutations: %+v", muts)
+		}
+		if len(reqs) == 0 {
+			t.Fatal("config 429 recorded 0 requests")
+		}
+		for _, r := range reqs {
+			if r.Path != "/rest/api/2/configuration" {
+				t.Fatalf("config 429 made unexpected request to %s: %+v", r.Path, reqs)
+			}
+		}
+	})
+
+	t.Run("config_400_propagates", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		ws.configStatus = http.StatusBadRequest
+		ws.configBody = `{"errorMessages":["bad request"]}`
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "add", "PROJ-123", "--time", "30m", "--profile", "personal", "--json",
+		)
+		if code != output.ExitError || out != "" {
+			t.Fatalf("config 400: code=%d (want %d) out=%q err=%q", code, output.ExitError, out, errOut)
+		}
+		var errEnv struct {
+			Error struct {
+				Code     string `json:"code"`
+				ExitCode int    `json:"exit_code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(errOut), &errEnv); err != nil {
+			t.Fatalf("invalid error json: %v\n%s", err, errOut)
+		}
+		if errEnv.Error.Code != "bad_request" || errEnv.Error.ExitCode != output.ExitError {
+			t.Fatalf("config 400 error = %+v, want code=bad_request exit=%d", errEnv.Error, output.ExitError)
+		}
+		reqs, muts := ws.snapshot()
+		if len(muts) != 0 {
+			t.Fatalf("config 400 sent mutations: %+v", muts)
+		}
+		if len(reqs) != 1 || reqs[0].Path != "/rest/api/2/configuration" {
+			t.Fatalf("config 400 made unexpected calls: %+v", reqs)
+		}
+	})
+
+	// 12. Duplicate check: 429 on GET .../worklog or /myself stops add --yes without POST; 400 degrades.
+	t.Run("worklog_429_propagates", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		ws.worklogsGetStatus = http.StatusTooManyRequests
+		ws.worklogsGetBody = `{"errorMessages":["rate limited"]}`
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "add", "PROJ-123", "--time", "30m", "--profile", "personal", "--yes", "--json",
+		)
+		if code != output.ExitNetwork || out != "" {
+			t.Fatalf("worklog 429: code=%d (want %d) out=%q err=%q", code, output.ExitNetwork, out, errOut)
+		}
+		var errEnv struct {
+			Error struct {
+				Code     string `json:"code"`
+				ExitCode int    `json:"exit_code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(errOut), &errEnv); err != nil {
+			t.Fatalf("invalid error json: %v\n%s", err, errOut)
+		}
+		if errEnv.Error.Code != "rate_limited" || errEnv.Error.ExitCode != output.ExitNetwork {
+			t.Fatalf("worklog 429 error = %+v, want code=rate_limited exit=%d", errEnv.Error, output.ExitNetwork)
+		}
+		_, muts := ws.snapshot()
+		if len(muts) != 0 {
+			t.Fatalf("worklog 429 must not send POST, got %+v", muts)
+		}
+	})
+
+	t.Run("myself_429_propagates", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		ws.myselfStatus = http.StatusTooManyRequests
+		ws.myselfBody = `{"errorMessages":["rate limited"]}`
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "add", "PROJ-123", "--time", "30m", "--profile", "personal", "--yes", "--json",
+		)
+		if code != output.ExitNetwork || out != "" {
+			t.Fatalf("myself 429: code=%d (want %d) out=%q err=%q", code, output.ExitNetwork, out, errOut)
+		}
+		var errEnv struct {
+			Error struct {
+				Code     string `json:"code"`
+				ExitCode int    `json:"exit_code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(errOut), &errEnv); err != nil {
+			t.Fatalf("invalid error json: %v\n%s", err, errOut)
+		}
+		if errEnv.Error.Code != "rate_limited" || errEnv.Error.ExitCode != output.ExitNetwork {
+			t.Fatalf("myself 429 error = %+v, want code=rate_limited exit=%d", errEnv.Error, output.ExitNetwork)
+		}
+		_, muts := ws.snapshot()
+		if len(muts) != 0 {
+			t.Fatalf("myself 429 must not send POST, got %+v", muts)
+		}
+	})
+
+	t.Run("duplicate_check_worklog_400_fallback", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		ws.worklogsGetStatus = http.StatusBadRequest
+		ws.worklogsGetBody = `{"errorMessages":["bad request"]}`
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "add", "PROJ-123", "--time", "30m", "--profile", "personal",
+		)
+		if code != output.ExitPreview || errOut != "" || !strings.Contains(out, "duplicate check skipped:") {
+			t.Fatalf("worklog 400 fallback preview: code=%d err=%q\n%s", code, errOut, out)
+		}
+		_, muts := ws.snapshot()
+		if len(muts) != 0 {
+			t.Fatalf("worklog 400 fallback preview sent mutations: %+v", muts)
+		}
+	})
 }
 
-func TestIsDegradableNonAuthError(t *testing.T) {
+func TestIsDegradableConfigAndDuplicateCheckError(t *testing.T) {
 	activeCtx := context.Background()
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 
 	cases := []struct {
-		name string
-		ctx  context.Context
-		err  error
-		want bool
+		name       string
+		ctx        context.Context
+		err        error
+		wantConfig bool
+		wantDup    bool
 	}{
-		{"timeout", activeCtx, output.NewError(output.ExitNetwork, "timeout", "timed out", ""), false},
-		{"network_error", activeCtx, output.NewError(output.ExitNetwork, "network_error", "dial failed", ""), false},
-		{"unauthorized", activeCtx, output.NewError(output.ExitPermission, "unauthorized", "401", ""), false},
-		{"auth_login_redirect", activeCtx, output.NewError(output.ExitPermission, "auth_login_redirect", "login redirect", ""), false},
-		{"plain_error", activeCtx, errors.New("plain error"), false},
+		{"timeout", activeCtx, output.NewError(output.ExitNetwork, "timeout", "timed out", ""), false, false},
+		{"network_error", activeCtx, output.NewError(output.ExitNetwork, "network_error", "dial failed", ""), false, false},
+		{"unauthorized", activeCtx, output.NewError(output.ExitPermission, "unauthorized", "401", ""), false, false},
+		{"auth_login_redirect", activeCtx, output.NewError(output.ExitPermission, "auth_login_redirect", "login redirect", ""), false, false},
+		{"plain_error", activeCtx, errors.New("plain error"), false, false},
+		{"rate_limited", activeCtx, output.NewError(output.ExitNetwork, "rate_limited", "429", ""), false, false},
 
-		{"forbidden", activeCtx, output.NewError(output.ExitPermission, "forbidden", "403", ""), true},
-		{"not_found", activeCtx, output.NewError(output.ExitNotFound, "not_found", "404", ""), true},
-		{"server_error", activeCtx, output.NewError(output.ExitNetwork, "server_error", "500", ""), true},
-		{"invalid_json", activeCtx, output.NewError(output.ExitError, "invalid_json", "bad json", ""), true},
-		{"invalid_response", activeCtx, output.NewError(output.ExitError, "invalid_response", "bad body", ""), true},
+		{"forbidden", activeCtx, output.NewError(output.ExitPermission, "forbidden", "403", ""), true, true},
+		{"not_found", activeCtx, output.NewError(output.ExitNotFound, "not_found", "404", ""), true, true},
+		{"server_error", activeCtx, output.NewError(output.ExitNetwork, "server_error", "500", ""), true, true},
+		{"invalid_json", activeCtx, output.NewError(output.ExitError, "invalid_json", "bad json", ""), true, true},
+		{"invalid_response", activeCtx, output.NewError(output.ExitError, "invalid_response", "bad body", ""), true, true},
 
-		{"forbidden_canceled", canceledCtx, output.NewError(output.ExitPermission, "forbidden", "403", ""), false},
-		{"not_found_canceled", canceledCtx, output.NewError(output.ExitNotFound, "not_found", "404", ""), false},
-		{"server_error_canceled", canceledCtx, output.NewError(output.ExitNetwork, "server_error", "500", ""), false},
-		{"invalid_json_canceled", canceledCtx, output.NewError(output.ExitError, "invalid_json", "bad json", ""), false},
-		{"invalid_response_canceled", canceledCtx, output.NewError(output.ExitError, "invalid_response", "bad body", ""), false},
+		{"bad_request", activeCtx, output.NewError(output.ExitError, "bad_request", "400", ""), false, true},
+		{"http_error", activeCtx, output.NewError(output.ExitError, "http_error", "418", ""), false, true},
+
+		{"forbidden_canceled", canceledCtx, output.NewError(output.ExitPermission, "forbidden", "403", ""), false, false},
+		{"not_found_canceled", canceledCtx, output.NewError(output.ExitNotFound, "not_found", "404", ""), false, false},
+		{"server_error_canceled", canceledCtx, output.NewError(output.ExitNetwork, "server_error", "500", ""), false, false},
+		{"invalid_json_canceled", canceledCtx, output.NewError(output.ExitError, "invalid_json", "bad json", ""), false, false},
+		{"invalid_response_canceled", canceledCtx, output.NewError(output.ExitError, "invalid_response", "bad body", ""), false, false},
+		{"bad_request_canceled", canceledCtx, output.NewError(output.ExitError, "bad_request", "400", ""), false, false},
+		{"http_error_canceled", canceledCtx, output.NewError(output.ExitError, "http_error", "418", ""), false, false},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := isDegradableNonAuthError(tc.ctx, tc.err); got != tc.want {
-				t.Fatalf("isDegradableNonAuthError(%s) = %v, want %v", tc.name, got, tc.want)
+			if got := isDegradableConfigError(tc.ctx, tc.err); got != tc.wantConfig {
+				t.Fatalf("isDegradableConfigError(%s) = %v, want %v", tc.name, got, tc.wantConfig)
+			}
+			if got := isDegradableDuplicateCheckError(tc.ctx, tc.err); got != tc.wantDup {
+				t.Fatalf("isDegradableDuplicateCheckError(%s) = %v, want %v", tc.name, got, tc.wantDup)
 			}
 		})
 	}
