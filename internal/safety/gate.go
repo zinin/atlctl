@@ -49,6 +49,12 @@ func CheckReadOnly(inst config.Instance, instanceURL string) error {
 // CheckOwner verifies that an object belongs to the authenticated user (§10.3).
 // Matches case-insensitively on username or user key; rejects when neither matches or both are empty.
 func CheckOwner(kind, objectID, ownerUsername, ownerKey, currentUsername, currentKey string) error {
+	return CheckOwnerAction("delete", kind, objectID, ownerUsername, ownerKey, currentUsername, currentKey)
+}
+
+// CheckOwnerAction verifies that an object belongs to the authenticated user for the given action (§10.3).
+// Matches case-insensitively on username or user key; rejects when neither matches or both are empty.
+func CheckOwnerAction(action, kind, objectID, ownerUsername, ownerKey, currentUsername, currentKey string) error {
 	oUser := strings.TrimSpace(ownerUsername)
 	oKey := strings.TrimSpace(ownerKey)
 	cUser := strings.TrimSpace(currentUsername)
@@ -57,6 +63,15 @@ func CheckOwner(kind, objectID, ownerUsername, ownerKey, currentUsername, curren
 	if (oUser != "" && cUser != "" && strings.EqualFold(oUser, cUser)) ||
 		(oKey != "" && cKey != "" && strings.EqualFold(oKey, cKey)) {
 		return nil
+	}
+
+	verb := strings.TrimSpace(action)
+	if verb == "" {
+		verb = "delete"
+	}
+	past := "deleted"
+	if verb == "edit" {
+		past = "edited"
 	}
 
 	ownerDisp := oUser
@@ -76,8 +91,8 @@ func CheckOwner(kind, objectID, ownerUsername, ownerKey, currentUsername, curren
 	return output.NewError(
 		output.ExitPermission,
 		"not_owner",
-		fmt.Sprintf("cannot delete %s %s: owned by %s, current user is %s", kind, objectID, ownerDisp, currDisp),
-		"only your own items can be deleted via atlctl; use the web UI for others",
+		fmt.Sprintf("cannot %s %s %s: owned by %s, current user is %s", verb, kind, objectID, ownerDisp, currDisp),
+		fmt.Sprintf("only your own items can be %s via atlctl; use the web UI for others", past),
 	)
 }
 

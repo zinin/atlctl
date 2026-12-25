@@ -358,3 +358,56 @@ func TestCheckOwnerAndVersion(t *testing.T) {
 		t.Fatalf("version conflict message = %q, want %q", verr.Error(), wantMsg)
 	}
 }
+
+func TestCheckOwnerAction(t *testing.T) {
+	if err := CheckOwnerAction("edit", "worklog", "10421", "IPetrov", "", "ipetrov", ""); err != nil {
+		t.Fatalf("case-insensitive username match failed: %v", err)
+	}
+	if err := CheckOwnerAction("edit", "worklog", "10421", "", "JIRAUSER100", "", "jirauser100"); err != nil {
+		t.Fatalf("userKey match failed: %v", err)
+	}
+
+	assertDenied := func(t *testing.T, err error, wantMsg, wantHint string) {
+		t.Helper()
+		if output.ExitCodeOf(err) != output.ExitPermission {
+			t.Fatalf("exit code = %d, want %d (err=%v)", output.ExitCodeOf(err), output.ExitPermission, err)
+		}
+		var ce *output.CLIError
+		if !errors.As(err, &ce) {
+			t.Fatalf("expected *output.CLIError, got %T (%v)", err, err)
+		}
+		if ce.Code != "not_owner" {
+			t.Fatalf("Code = %q, want %q", ce.Code, "not_owner")
+		}
+		if ce.Message != wantMsg {
+			t.Fatalf("Message = %q, want %q", ce.Message, wantMsg)
+		}
+		if ce.Hint != wantHint {
+			t.Fatalf("Hint = %q, want %q", ce.Hint, wantHint)
+		}
+	}
+
+	t.Run("edit denied", func(t *testing.T) {
+		err := CheckOwnerAction("edit", "worklog", "10421", "asmirnova", "JIRAUSER2", "ipetrov", "JIRAUSER1")
+		assertDenied(t, err,
+			"cannot edit worklog 10421: owned by asmirnova, current user is ipetrov",
+			"only your own items can be edited via atlctl; use the web UI for others",
+		)
+	})
+
+	t.Run("delete denied", func(t *testing.T) {
+		err := CheckOwnerAction("delete", "worklog", "10421", "asmirnova", "", "ipetrov", "")
+		assertDenied(t, err,
+			"cannot delete worklog 10421: owned by asmirnova, current user is ipetrov",
+			"only your own items can be deleted via atlctl; use the web UI for others",
+		)
+	})
+
+	t.Run("blank action defaults to delete", func(t *testing.T) {
+		err := CheckOwnerAction("", "comment", "10", "asmirnova", "", "ipetrov", "")
+		assertDenied(t, err,
+			"cannot delete comment 10: owned by asmirnova, current user is ipetrov",
+			"only your own items can be deleted via atlctl; use the web UI for others",
+		)
+	})
+}
