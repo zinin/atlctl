@@ -28,6 +28,8 @@ func newJiraWorklogCmd(a *app) *cobra.Command {
 	cmd.AddCommand(
 		newJiraWorklogListCmd(a),
 		newJiraWorklogAddCmd(a),
+		newJiraWorklogEditCmd(a),
+		newJiraWorklogDeleteCmd(a),
 	)
 	return cmd
 }
@@ -757,4 +759,663 @@ func formatDuplicateWorklogWarning(issueKey string, dup jira.Worklog) string {
 func commentLineCount(comment string) int {
 	norm := strings.ReplaceAll(comment, "\r\n", "\n")
 	return len(strings.Split(strings.TrimSuffix(norm, "\n"), "\n"))
+}
+
+func normalizeWorklogNotFound(err error, issueKey, worklogID string) error {
+	if err == nil {
+		return nil
+	}
+	var ce *output.CLIError
+	if errors.As(err, &ce) && ce.ExitCode == output.ExitNotFound {
+		return output.WrapError(
+			output.ExitNotFound,
+			"not_found",
+			fmt.Sprintf("worklog %s not found on %s", worklogID, issueKey),
+			fmt.Sprintf("list worklogs with 'atlctl jira worklog list %s'", issueKey),
+			err,
+		)
+	}
+	return err
+}
+
+func normalizeSpaces(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func newJiraWorklogEditCmd(a *app) *cobra.Command {
+	var (
+		timeFlag        string
+		startedFlag     string
+		commentFlag     string
+		commentFileFlag string
+		visFlag         string
+		adjustFlag      string
+		newEstFlag      string
+	)
+
+	cmd := &cobra.Command{
+		Use:     "edit TARGET WORKLOG_ID",
+		Short:   "Edit your own Jira worklog (preview unless --yes)",
+		Long:    "Edit WORKLOG_ID on TARGET via PUT /rest/api/2/issue/{key}/worklog/{id}. Enforces ownership: only worklogs authored by the authenticated user can be edited (exit 5 otherwise). When --time is not changed and --adjust-estimate is not explicitly passed, sends adjustEstimate=leave so remaining estimate stays untouched. Preserves existing visibility when --visibility is omitted. Without --yes, prints a preview (including unified comment diff and Jira wiki warnings) and exits with code 10.",
+		Example: "  atlctl jira worklog edit PROJ-123 10421 --time '1h 30m'\n  atlctl jira worklog edit PROJ-123 10421 --comment 'Updated root-cause note.' --yes\n  atlctl jira worklog edit PROJ-123 10421 --time 2h --adjust-estimate new --new-estimate 1h --yes",
+		Args:    cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			// 1. Local validation (strictly 0 HTTP calls and before reading stdin/files).
+			worklogID, err := jira.ValidateWorklogID(args[1])
+			if err != nil {
+				return err
+			}
+
+			timeSet := cmd.Flags().Changed("time")
+			startedSet := cmd.Flags().Changed("started")
+			commentSet := cmd.Flags().Changed("comment")
+			commentFileSet := cmd.Flags().Changed("comment-file")
+			visSet := cmd.Flags().Changed("visibility")
+
+			if timeSet {
+				if _, err := jira.ParseWorklogDuration(timeFlag, nil, false); err != nil {
+					return wrapFlagError("--time", err)
+				}
+			}
+
+			var parsedStarted time.Time
+			if startedSet {
+				parsedStarted, err = jira.ParseWorklogStarted(startedFlag, a.now().Location())
+				if err != nil {
+					return wrapFlagError("--started", err)
+				}
+			}
+
+			if commentSet && commentFileSet {
+				return output.NewError(output.ExitUsage, "conflicting_flags",
+					"--comment and --comment-file are mutually exclusive", "")
+			}
+			if commentFileSet && strings.TrimSpace(commentFileFlag) == "" {
+				return output.NewError(output.ExitUsage, "invalid_file_path",
+					"--comment-file cannot be empty", "")
+			}
+
+			var vis *jira.Visibility
+			if visSet {
+				if strings.TrimSpace(visFlag) == "" {
+					return output.NewError(output.ExitUsage, "invalid_visibility",
+						"--visibility cannot be empty (expected role:NAME or group:NAME)", "")
+				}
+				vis, err = jira.ParseVisibility(visFlag)
+				if err != nil {
+					return err
+				}
+			}
+
+			adjustIn := adjustFlagInput{
+				Mode:           adjustFlag,
+				ModeSet:        cmd.Flags().Changed("adjust-estimate"),
+				NewEstimate:    newEstFlag,
+				NewEstimateSet: cmd.Flags().Changed("new-estimate"),
+			}
+			if _, err := validateAdjustFlags(jira.WorklogOpEdit, adjustIn, nil); err != nil {
+				return err
+			}
+
+			if !timeSet && !startedSet && !commentSet && !commentFileSet && !visSet {
+				return output.NewError(output.ExitUsage, "no_changes",
+					"nothing to update: specify at least one of --time, --started, --comment, --comment-file, or --visibility", "")
+			}
+
+			if _, err := profile.ParseJiraTarget(args[0]); err != nil {
+				return err
+			}
+
+			comment, hasComment, err := readTextInput(commentFlag, commentSet, commentFileFlag, false, "comment", a.rt.In)
+			if err != nil {
+				return err
+			}
+
+			// 2. Profile resolution & read_only check (0 HTTP on read_only).
+			res, jc, target, err := a.resolveJira(cmd.Context(), args[0], "")
+			if err != nil {
+				return err
+			}
+			if err := safety.CheckReadOnly(res.Instance, res.InstanceURL); err != nil {
+				return err
+			}
+
+			// 3. Time-tracking config & config-aware duration re-evaluation.
+			cfg, err := loadWorklogConfig(cmd.Context(), jc)
+			if err != nil {
+				return withAuthHint(err, res.InstanceURL)
+			}
+			var parsedTime jira.ParsedDuration
+			if timeSet {
+				parsedTime, err = jira.ParseWorklogDuration(timeFlag, cfg, false)
+				if err != nil {
+					return wrapFlagError("--time", err)
+				}
+			}
+			adjust, err := validateAdjustFlags(jira.WorklogOpEdit, adjustIn, cfg)
+			if err != nil {
+				return err
+			}
+
+			// 4. Fetch issue summary/timetracking, worklog, and current user; enforce ownership BEFORE no-op check.
+			summary, tt, err := jc.GetIssueTimeTracking(cmd.Context(), target.Key)
+			if err != nil {
+				return withAuthHint(err, res.InstanceURL)
+			}
+			existing, err := jc.GetWorklog(cmd.Context(), target.Key, worklogID)
+			if err != nil {
+				return withAuthHint(normalizeWorklogNotFound(err, target.Key, worklogID), res.InstanceURL)
+			}
+			me, err := jc.Myself(cmd.Context())
+			if err != nil {
+				return withAuthHint(err, res.InstanceURL)
+			}
+			var authorUser, authorKey string
+			if existing.Author != nil {
+				authorUser = existing.Author.Username
+				authorKey = existing.Author.Key
+			}
+			if err := safety.CheckOwnerAction("edit", "worklog", worklogID, authorUser, authorKey, me.Username, me.Key); err != nil {
+				return err
+			}
+
+			// 5. Compare fields and detect no-op.
+			timeChanged := false
+			if timeSet {
+				if parsedTime.KnownSeconds {
+					timeChanged = parsedTime.Seconds != existing.TimeSpentSeconds
+				} else {
+					timeChanged = !strings.EqualFold(parsedTime.Raw, normalizeSpaces(existing.TimeSpent))
+				}
+			}
+
+			existingStarted, existingOK := existing.StartedTime()
+			startedChanged := startedSet && (!existingOK || !parsedStarted.Truncate(time.Second).Equal(existingStarted.Truncate(time.Second)))
+
+			commentChanged := hasComment && (strings.TrimSuffix(comment, "\n") != strings.TrimSuffix(strings.ReplaceAll(existing.Comment, "\r\n", "\n"), "\n"))
+
+			visChanged := visSet && (existing.Visibility == nil ||
+				!strings.EqualFold(existing.Visibility.Type, vis.Type) ||
+				existing.Visibility.Value != vis.Value)
+
+			var updatedFields []string
+			if timeChanged {
+				updatedFields = append(updatedFields, "time_spent")
+			}
+			if startedChanged {
+				updatedFields = append(updatedFields, "started")
+			}
+			if commentChanged {
+				updatedFields = append(updatedFields, "comment")
+			}
+			if visChanged {
+				updatedFields = append(updatedFields, "visibility")
+			}
+
+			cleanSummary, _ := output.OneLine(summary, 0)
+			op := fmt.Sprintf("edit worklog %s on %s (%s)", worklogID, target.Key, cleanSummary)
+			if cleanSummary == "" {
+				op = fmt.Sprintf("edit worklog %s on %s", worklogID, target.Key)
+			}
+			previewTarget := map[string]any{
+				"issue":      target.Key,
+				"summary":    summary,
+				"worklog_id": worklogID,
+				"author":     authorUser,
+			}
+
+			if len(updatedFields) == 0 {
+				if adjustIn.ModeSet && adjust.Mode == "new" {
+					return output.NewError(output.ExitUsage, "no_changes",
+						"no worklog fields changed; cannot apply --adjust-estimate new without changing a worklog field",
+						"change a worklog field or use 'atlctl jira issue update' to adjust remaining estimate")
+				}
+				w := a.writer()
+				if w.JSON {
+					return w.WriteJSON(res.ProfileName, res.InstanceURL, safety.WriteResult{
+						Operation: op,
+						Target:    previewTarget,
+						Result:    map[string]any{"changed": false, "id": worklogID, "issue": target.Key},
+						Journal:   false,
+					})
+				}
+				return w.WriteText(output.FormatHeader(res.ProfileName, config.DisplayHost(res.InstanceURL)) + "\n" +
+					fmt.Sprintf("No changes: worklog %s on %s already has these values\n", worklogID, target.Key))
+			}
+
+			effectiveVis := existing.Visibility
+			if visSet {
+				effectiveVis = vis
+			}
+			effectiveAdjust := adjust
+			if !timeChanged && !adjustIn.ModeSet {
+				effectiveAdjust.Mode = "leave"
+			}
+
+			// 6. Build preview & execute guarded write.
+			var newSpentPtr *jira.ParsedDuration
+			if timeChanged {
+				newSpentPtr = &parsedTime
+			}
+			est := jira.ComputeRemainingEstimate(jira.WorklogOpEdit, tt, effectiveAdjust, existing.TimeSpentSeconds, newSpentPtr, cfg)
+
+			var (
+				diffText string
+				added    int
+				removed  int
+				warnings []string
+			)
+			if commentChanged {
+				diffText, added, removed, _ = safety.UnifiedDiff("current", "new", existing.Comment, comment, safety.DefaultDiffMaxLines)
+				if comment != "" {
+					warnings = safety.CheckJiraWikiWarnings(comment)
+				}
+			}
+			if warnings == nil {
+				warnings = []string{}
+			}
+
+			oldSpentRaw := existing.TimeSpent
+			if oldSpentRaw == "" && existing.TimeSpentSeconds > 0 {
+				oldSpentRaw = jira.FormatDurationHM(existing.TimeSpentSeconds)
+			}
+
+			var previewBody strings.Builder
+			if timeChanged {
+				cleanOldSpent, _ := output.OneLine(oldSpentRaw, 0)
+				if cleanOldSpent == "" {
+					cleanOldSpent = "—"
+				}
+				fmt.Fprintf(&previewBody, "Time spent: %s -> %s\n", cleanOldSpent, parsedTime.Raw)
+			}
+			if startedChanged {
+				cleanOldStarted, _ := output.OneLine(output.FormatTime(existing.Started), 0)
+				if cleanOldStarted == "" {
+					cleanOldStarted = "—"
+				}
+				newStartedDisp := output.FormatTime(parsedStarted.Format(time.RFC3339))
+				fmt.Fprintf(&previewBody, "Started: %s -> %s\n", cleanOldStarted, newStartedDisp)
+			}
+			if visChanged {
+				newVisType, _ := output.OneLine(effectiveVis.Type, 0)
+				newVisVal, _ := output.OneLine(effectiveVis.Value, 0)
+				if existing.Visibility != nil {
+					oldVisType, _ := output.OneLine(existing.Visibility.Type, 0)
+					oldVisVal, _ := output.OneLine(existing.Visibility.Value, 0)
+					fmt.Fprintf(&previewBody, "Visibility: %s:%s -> %s:%s\n", oldVisType, oldVisVal, newVisType, newVisVal)
+				} else {
+					fmt.Fprintf(&previewBody, "Visibility: none -> %s:%s\n", newVisType, newVisVal)
+				}
+			} else if effectiveVis != nil {
+				keptVisType, _ := output.OneLine(effectiveVis.Type, 0)
+				keptVisVal, _ := output.OneLine(effectiveVis.Value, 0)
+				fmt.Fprintf(&previewBody, "Visibility: %s:%s (kept)\n", keptVisType, keptVisVal)
+			}
+			previewBody.WriteString(formatRemainingLine(est, effectiveAdjust))
+			previewBody.WriteByte('\n')
+			if commentChanged {
+				previewBody.WriteString(diffText)
+			}
+
+			changes := map[string]any{
+				"updated_fields":           updatedFields,
+				"adjust_estimate":          effectiveAdjust.Mode,
+				"remaining_before":         est.BeforeDisplay,
+				"remaining_before_seconds": est.BeforeSeconds,
+				"remaining_after":          est.AfterDisplay,
+				"remaining_after_seconds":  est.AfterSeconds,
+			}
+			if effectiveAdjust.NewEstimate != "" {
+				changes["new_estimate"] = effectiveAdjust.NewEstimate
+			}
+			if timeChanged {
+				changes["time_spent_before"] = oldSpentRaw
+				changes["time_spent_after"] = parsedTime.Raw
+			}
+			if startedChanged {
+				changes["started_before"] = existing.Started
+				changes["started_after"] = parsedStarted.Format(time.RFC3339)
+			}
+			if visChanged {
+				var visBefore any
+				if existing.Visibility != nil {
+					visBefore = fmt.Sprintf("%s:%s", existing.Visibility.Type, existing.Visibility.Value)
+				}
+				changes["visibility_before"] = visBefore
+				changes["visibility_after"] = fmt.Sprintf("%s:%s", effectiveVis.Type, effectiveVis.Value)
+			} else if effectiveVis != nil {
+				changes["visibility"] = fmt.Sprintf("%s:%s", effectiveVis.Type, effectiveVis.Value)
+			}
+			if commentChanged {
+				changes["diff"] = diffText
+				changes["added_lines"] = added
+				changes["removed_lines"] = removed
+			}
+
+			return safety.ExecuteWrite(safety.WriteRequest{
+				Profile:     res.ProfileName,
+				InstanceURL: res.InstanceURL,
+				Command:     "jira worklog edit",
+				Target:      target.Key + "/" + worklogID,
+				Instance:    res.Instance,
+				Yes:         a.flags.Yes,
+				Preview: output.PreviewData{
+					Operation: op,
+					Target:    previewTarget,
+					Changes:   changes,
+					Warnings:  warnings,
+				},
+				RenderPreview: func() string {
+					return output.RenderPreviewText(res.ProfileName, config.DisplayHost(res.InstanceURL), op, previewBody.String(), warnings)
+				},
+				Execute: func() (any, map[string]any, func() string, error) {
+					in := jira.EditWorklogInput{
+						Visibility: effectiveVis,
+						Adjust:     effectiveAdjust,
+					}
+					if timeChanged {
+						ts := parsedTime.Raw
+						in.TimeSpent = &ts
+					}
+					if startedChanged {
+						st := parsedStarted
+						in.Started = &st
+					}
+					if commentChanged {
+						c := comment
+						in.Comment = &c
+					}
+
+					updated, err := jc.EditWorklog(cmd.Context(), target.Key, worklogID, in)
+					if err != nil {
+						return nil, nil, nil, normalizeWorklogNotFound(err, target.Key, worklogID)
+					}
+
+					resStarted := updated.Started
+					if resStarted == "" {
+						if startedChanged {
+							resStarted = parsedStarted.Format(time.RFC3339)
+						} else {
+							resStarted = existing.Started
+						}
+					}
+					resTimeSpent := updated.TimeSpent
+					if resTimeSpent == "" {
+						if timeChanged {
+							resTimeSpent = parsedTime.Raw
+						} else {
+							resTimeSpent = oldSpentRaw
+						}
+					}
+					resTimeSpentSec := updated.TimeSpentSeconds
+					if resTimeSpentSec == 0 {
+						if timeChanged && parsedTime.KnownSeconds {
+							resTimeSpentSec = parsedTime.Seconds
+						} else if !timeChanged {
+							resTimeSpentSec = existing.TimeSpentSeconds
+						}
+					}
+
+					issueURL := fmt.Sprintf("%s/browse/%s", res.InstanceURL, target.Key)
+					result := map[string]any{
+						"id":                 updated.ID,
+						"issue":              target.Key,
+						"url":                issueURL,
+						"started":            resStarted,
+						"time_spent":         resTimeSpent,
+						"time_spent_seconds": resTimeSpentSec,
+						"updated_fields":     updatedFields,
+						"adjust_estimate":    effectiveAdjust.Mode,
+					}
+					details := map[string]any{
+						"worklog_id":      updated.ID,
+						"updated_fields":  updatedFields,
+						"adjust_estimate": effectiveAdjust.Mode,
+					}
+					if timeChanged {
+						details["time_spent"] = resTimeSpent
+						details["time_spent_seconds"] = resTimeSpentSec
+					}
+					if effectiveAdjust.NewEstimate != "" {
+						details["new_estimate"] = effectiveAdjust.NewEstimate
+					}
+					if effectiveVis != nil {
+						details["visibility"] = fmt.Sprintf("%s:%s", effectiveVis.Type, effectiveVis.Value)
+					}
+					render := func() string {
+						cleanID, _ := output.OneLine(updated.ID, 0)
+						var b strings.Builder
+						b.WriteString(output.FormatHeader(res.ProfileName, config.DisplayHost(res.InstanceURL)))
+						b.WriteByte('\n')
+						fmt.Fprintf(&b, "Updated worklog %s on %s (%s)\n",
+							cleanID, target.Key, strings.Join(updatedFields, ", "))
+						fmt.Fprintf(&b, "URL: %s\n", issueURL)
+						return b.String()
+					}
+					return result, details, render, nil
+				},
+				CWD:     a.cwd(),
+				Writer:  a.writer(),
+				Journal: a.journal(),
+			})
+		},
+	}
+
+	cmd.Flags().StringVar(&timeFlag, "time", "", "New time spent duration using integer units, e.g. 30m, '1h 30m', 1d")
+	cmd.Flags().StringVar(&startedFlag, "started", "", "New worklog start date and time (e.g. '2026-12-24 10:00' or RFC 3339)")
+	cmd.Flags().StringVar(&commentFlag, "comment", "", "New worklog comment text (Jira wiki markup; pass '' to clear)")
+	cmd.Flags().StringVar(&commentFileFlag, "comment-file", "", "Read new worklog comment text from FILE ('-' for stdin)")
+	cmd.Flags().StringVar(&visFlag, "visibility", "", "Restrict worklog visibility (role:NAME or group:NAME)")
+	cmd.Flags().StringVar(&adjustFlag, "adjust-estimate", "auto", "How to adjust remaining estimate: auto, leave, or new")
+	cmd.Flags().StringVar(&newEstFlag, "new-estimate", "", "New remaining estimate duration (requires --adjust-estimate new; allows 0m)")
+	return cmd
+}
+
+func newJiraWorklogDeleteCmd(a *app) *cobra.Command {
+	var (
+		adjustFlag     string
+		newEstFlag     string
+		increaseByFlag string
+	)
+
+	cmd := &cobra.Command{
+		Use:     "delete TARGET WORKLOG_ID",
+		Short:   "Delete your own Jira worklog (preview unless --yes)",
+		Long:    "Delete WORKLOG_ID on TARGET via DELETE /rest/api/2/issue/{key}/worklog/{id}. Enforces ownership: only worklogs authored by the authenticated user can be deleted (exit 5 otherwise). Without --yes, prints a preview with remaining-estimate impact and exits with code 10.",
+		Example: "  atlctl jira worklog delete PROJ-123 10421\n  atlctl jira worklog delete PROJ-123 10421 --yes\n  atlctl jira worklog delete PROJ-123 10421 --adjust-estimate manual --increase-by 30m --yes",
+		Args:    cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			// 1. Local validation (strictly 0 HTTP calls).
+			worklogID, err := jira.ValidateWorklogID(args[1])
+			if err != nil {
+				return err
+			}
+
+			adjustIn := adjustFlagInput{
+				Mode:           adjustFlag,
+				ModeSet:        cmd.Flags().Changed("adjust-estimate"),
+				NewEstimate:    newEstFlag,
+				NewEstimateSet: cmd.Flags().Changed("new-estimate"),
+				IncreaseBy:     increaseByFlag,
+				IncreaseBySet:  cmd.Flags().Changed("increase-by"),
+			}
+			if _, err := validateAdjustFlags(jira.WorklogOpDelete, adjustIn, nil); err != nil {
+				return err
+			}
+
+			if _, err := profile.ParseJiraTarget(args[0]); err != nil {
+				return err
+			}
+
+			// 2. Profile resolution & read_only check (0 HTTP on read_only).
+			res, jc, target, err := a.resolveJira(cmd.Context(), args[0], "")
+			if err != nil {
+				return err
+			}
+			if err := safety.CheckReadOnly(res.Instance, res.InstanceURL); err != nil {
+				return err
+			}
+
+			// 3. Time-tracking config & config-aware duration re-evaluation.
+			cfg, err := loadWorklogConfig(cmd.Context(), jc)
+			if err != nil {
+				return withAuthHint(err, res.InstanceURL)
+			}
+			adjust, err := validateAdjustFlags(jira.WorklogOpDelete, adjustIn, cfg)
+			if err != nil {
+				return err
+			}
+
+			// 4. Fetch issue summary/timetracking, worklog, and current user; enforce ownership.
+			summary, tt, err := jc.GetIssueTimeTracking(cmd.Context(), target.Key)
+			if err != nil {
+				return withAuthHint(err, res.InstanceURL)
+			}
+			existing, err := jc.GetWorklog(cmd.Context(), target.Key, worklogID)
+			if err != nil {
+				return withAuthHint(normalizeWorklogNotFound(err, target.Key, worklogID), res.InstanceURL)
+			}
+			me, err := jc.Myself(cmd.Context())
+			if err != nil {
+				return withAuthHint(err, res.InstanceURL)
+			}
+			var authorUser, authorKey string
+			if existing.Author != nil {
+				authorUser = existing.Author.Username
+				authorKey = existing.Author.Key
+			}
+			if err := safety.CheckOwnerAction("delete", "worklog", worklogID, authorUser, authorKey, me.Username, me.Key); err != nil {
+				return err
+			}
+
+			// 5. Build preview & execute guarded write.
+			est := jira.ComputeRemainingEstimate(jira.WorklogOpDelete, tt, adjust, existing.TimeSpentSeconds, nil, cfg)
+
+			cleanSummary, _ := output.OneLine(summary, 0)
+			op := fmt.Sprintf("delete worklog %s on %s (%s)", worklogID, target.Key, cleanSummary)
+			if cleanSummary == "" {
+				op = fmt.Sprintf("delete worklog %s on %s", worklogID, target.Key)
+			}
+
+			resTimeSpent := existing.TimeSpent
+			if resTimeSpent == "" && existing.TimeSpentSeconds > 0 {
+				resTimeSpent = jira.FormatDurationHM(existing.TimeSpentSeconds)
+			}
+
+			cleanID, _ := output.OneLine(existing.ID, 0)
+			if cleanID == "" {
+				cleanID = worklogID
+			}
+			cleanAuthor, _ := output.OneLine(formatJiraUser(existing.Author), 0)
+			cleanStarted, _ := output.OneLine(output.FormatTime(existing.Started), 0)
+			if cleanStarted == "" {
+				cleanStarted = "—"
+			}
+			cleanSpent, _ := output.OneLine(resTimeSpent, 0)
+			if cleanSpent == "" {
+				cleanSpent = "—"
+			}
+
+			var previewBody strings.Builder
+			fmt.Fprintf(&previewBody, "ID: %s | Author: %s | Started: %s\n", cleanID, cleanAuthor, cleanStarted)
+			fmt.Fprintf(&previewBody, "Time spent: %s\n", cleanSpent)
+			if existing.Visibility != nil {
+				cleanVisType, _ := output.OneLine(existing.Visibility.Type, 0)
+				cleanVisVal, _ := output.OneLine(existing.Visibility.Value, 0)
+				fmt.Fprintf(&previewBody, "Visibility: %s:%s\n", cleanVisType, cleanVisVal)
+			}
+			previewBody.WriteString(formatRemainingLine(est, adjust))
+			previewBody.WriteByte('\n')
+			if adjust.Mode == "manual" && adjust.IncreaseBy != "" {
+				fmt.Fprintf(&previewBody, "Increase by: %s\n", adjust.IncreaseBy)
+			}
+			if existing.Comment != "" {
+				previewBody.WriteString(formatQuotedBody("Comment", existing.Comment))
+			}
+
+			changes := map[string]any{
+				"time_spent":               resTimeSpent,
+				"time_spent_seconds":       existing.TimeSpentSeconds,
+				"started":                  existing.Started,
+				"adjust_estimate":          adjust.Mode,
+				"remaining_before":         est.BeforeDisplay,
+				"remaining_before_seconds": est.BeforeSeconds,
+				"remaining_after":          est.AfterDisplay,
+				"remaining_after_seconds":  est.AfterSeconds,
+			}
+			if adjust.NewEstimate != "" {
+				changes["new_estimate"] = adjust.NewEstimate
+			}
+			if adjust.IncreaseBy != "" {
+				changes["increase_by"] = adjust.IncreaseBy
+			}
+			if existing.Visibility != nil {
+				changes["visibility"] = fmt.Sprintf("%s:%s", existing.Visibility.Type, existing.Visibility.Value)
+			}
+			if existing.Comment != "" {
+				changes["comment"] = existing.Comment
+			}
+
+			return safety.ExecuteWrite(safety.WriteRequest{
+				Profile:     res.ProfileName,
+				InstanceURL: res.InstanceURL,
+				Command:     "jira worklog delete",
+				Target:      target.Key + "/" + worklogID,
+				Instance:    res.Instance,
+				Yes:         a.flags.Yes,
+				Preview: output.PreviewData{
+					Operation: op,
+					Target: map[string]any{
+						"issue":      target.Key,
+						"summary":    summary,
+						"worklog_id": worklogID,
+						"author":     authorUser,
+					},
+					Changes:  changes,
+					Warnings: []string{},
+				},
+				RenderPreview: func() string {
+					return output.RenderPreviewText(res.ProfileName, config.DisplayHost(res.InstanceURL), op, previewBody.String(), nil)
+				},
+				Execute: func() (any, map[string]any, func() string, error) {
+					if err := jc.DeleteWorklog(cmd.Context(), target.Key, worklogID, jira.DeleteWorklogInput{
+						Adjust: adjust,
+					}); err != nil {
+						return nil, nil, nil, normalizeWorklogNotFound(err, target.Key, worklogID)
+					}
+					result := map[string]any{
+						"deleted":         true,
+						"issue":           target.Key,
+						"worklog_id":      worklogID,
+						"adjust_estimate": adjust.Mode,
+					}
+					details := map[string]any{
+						"worklog_id":         worklogID,
+						"time_spent":         resTimeSpent,
+						"time_spent_seconds": existing.TimeSpentSeconds,
+						"adjust_estimate":    adjust.Mode,
+					}
+					if adjust.NewEstimate != "" {
+						details["new_estimate"] = adjust.NewEstimate
+					}
+					if adjust.IncreaseBy != "" {
+						details["increase_by"] = adjust.IncreaseBy
+					}
+					render := func() string {
+						return output.FormatHeader(res.ProfileName, config.DisplayHost(res.InstanceURL)) + "\n" +
+							fmt.Sprintf("Deleted worklog %s from %s\n", worklogID, target.Key)
+					}
+					return result, details, render, nil
+				},
+				CWD:     a.cwd(),
+				Writer:  a.writer(),
+				Journal: a.journal(),
+			})
+		},
+	}
+
+	cmd.Flags().StringVar(&adjustFlag, "adjust-estimate", "auto", "How to adjust remaining estimate: auto, leave, new, or manual")
+	cmd.Flags().StringVar(&newEstFlag, "new-estimate", "", "New remaining estimate duration (requires --adjust-estimate new; allows 0m)")
+	cmd.Flags().StringVar(&increaseByFlag, "increase-by", "", "Duration to increase remaining estimate by (requires --adjust-estimate manual)")
+	return cmd
 }

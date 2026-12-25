@@ -709,6 +709,14 @@ type worklogWriteTestServer struct {
 	postStatus int
 	postBody   string
 	onPost     func(r *http.Request, body []byte)
+
+	worklogID        string
+	worklogGetStatus int
+	worklogGetBody   string
+	putStatus        int
+	putBody          string
+	deleteStatus     int
+	deleteBody       string
 }
 
 func newWorklogWriteTestServer(t *testing.T) *worklogWriteTestServer {
@@ -765,6 +773,31 @@ func newWorklogWriteTestServer(t *testing.T) *worklogWriteTestServer {
 			"timeSpent": "30m",
 			"timeSpentSeconds": 1800
 		}`,
+		worklogID:        "10421",
+		worklogGetStatus: http.StatusOK,
+		worklogGetBody: `{
+			"id": "10421",
+			"issueId": "10001",
+			"author": {"name": "ipetrov", "key": "JIRAUSER100", "displayName": "Ivan Petrov", "active": true},
+			"updateAuthor": {"name": "ipetrov", "key": "JIRAUSER100", "displayName": "Ivan Petrov", "active": true},
+			"started": "2026-12-24T10:00:00.000+0300",
+			"created": "2026-12-24T11:00:00.000+0300",
+			"updated": "2026-12-24T11:00:00.000+0300",
+			"timeSpent": "1h",
+			"timeSpentSeconds": 3600,
+			"comment": "Initial work",
+			"visibility": {"type": "role", "value": "Developers"}
+		}`,
+		putStatus: http.StatusOK,
+		putBody: `{
+			"id": "10421",
+			"issueId": "10001",
+			"author": {"name": "ipetrov", "key": "JIRAUSER100", "displayName": "Ivan Petrov", "active": true},
+			"started": "2026-12-24T10:00:00.000+0300",
+			"timeSpent": "1h",
+			"timeSpentSeconds": 3600
+		}`,
+		deleteStatus: http.StatusNoContent,
 	}
 	ws.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bodyBytes, _ := io.ReadAll(r.Body)
@@ -794,6 +827,13 @@ func newWorklogWriteTestServer(t *testing.T) *worklogWriteTestServer {
 		postStatus := ws.postStatus
 		postBody := ws.postBody
 		onPost := ws.onPost
+		wlID := ws.worklogID
+		wlOneStatus := ws.worklogGetStatus
+		wlOneBody := ws.worklogGetBody
+		putStatus := ws.putStatus
+		putBody := ws.putBody
+		delStatus := ws.deleteStatus
+		delBody := ws.deleteBody
 		ws.mu.Unlock()
 
 		switch {
@@ -838,6 +878,31 @@ func newWorklogWriteTestServer(t *testing.T) *worklogWriteTestServer {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(postStatus)
 			_, _ = w.Write([]byte(postBody))
+
+		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/issue/PROJ-123/worklog/"+wlID:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(wlOneStatus)
+			_, _ = w.Write([]byte(wlOneBody))
+
+		case r.Method == http.MethodPut && r.URL.Path == "/rest/api/2/issue/PROJ-123/worklog/"+wlID:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(putStatus)
+			_, _ = w.Write([]byte(putBody))
+
+		case r.Method == http.MethodDelete && r.URL.Path == "/rest/api/2/issue/PROJ-123/worklog/"+wlID:
+			if delBody != "" {
+				w.Header().Set("Content-Type", "application/json")
+			}
+			w.WriteHeader(delStatus)
+			if delBody != "" {
+				_, _ = w.Write([]byte(delBody))
+			}
+
+		case strings.HasPrefix(r.URL.Path, "/rest/api/2/issue/PROJ-123/worklog/"):
+			// Jira DC 10.3 empty-JSON 404 for wrong-issue / unknown worklog ID.
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"errorMessages":[],"errors":{}}`))
 
 		default:
 			w.Header().Set("Content-Type", "application/json")
@@ -1765,4 +1830,949 @@ func TestJiraWorklogAddPostAmbiguousFailureHint(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestJiraWorklogEditValidationOwnershipNoOpAndApply(t *testing.T) {
+	tmp := t.TempDir()
+	commentFile := filepath.Join(tmp, "edit-comment.txt")
+	if err := os.WriteFile(commentFile, []byte("from file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 0-HTTP exit 2 validation errors.
+	t.Run("validation_zero_http", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		cases := []struct {
+			name     string
+			args     []string
+			wantCode string
+			wantHint string
+		}{
+			{"bare edit", []string{"PROJ-123", "10421"}, "no_changes", ""},
+			{"dotdot id", []string{"PROJ-123", "..", "--time", "1h"}, "invalid_worklog_id", ""},
+			{"alpha id", []string{"PROJ-123", "abc", "--time", "1h"}, "invalid_worklog_id", ""},
+			{"empty id", []string{"PROJ-123", "", "--time", "1h"}, "invalid_worklog_id", ""},
+			{"adjust manual with time", []string{"PROJ-123", "10421", "--time", "2h", "--adjust-estimate", "manual"}, "invalid_adjust_estimate", ""},
+			{"adjust manual bare", []string{"PROJ-123", "10421", "--adjust-estimate", "manual"}, "invalid_adjust_estimate", ""},
+			{"unpaired new-estimate", []string{"PROJ-123", "10421", "--time", "2h", "--new-estimate", "2h"}, "invalid_flag_combination", "--adjust-estimate new"},
+			{"adjust new without new-estimate", []string{"PROJ-123", "10421", "--time", "2h", "--adjust-estimate", "new"}, "invalid_flag_combination", "--new-estimate"},
+			{"blank visibility", []string{"PROJ-123", "10421", "--visibility", ""}, "invalid_visibility", ""},
+			{"spaces visibility", []string{"PROJ-123", "10421", "--visibility", "   "}, "invalid_visibility", ""},
+			{"invalid visibility", []string{"PROJ-123", "10421", "--visibility", "bad"}, "invalid_visibility", ""},
+			{"decimal time", []string{"PROJ-123", "10421", "--time", "1.5h"}, "invalid_duration", "integer units"},
+			{"zero time", []string{"PROJ-123", "10421", "--time", "0m"}, "invalid_duration", ""},
+			{"date-only started", []string{"PROJ-123", "10421", "--started", "2026-12-24"}, "invalid_started", ""},
+			{"conflicting comment flags", []string{"PROJ-123", "10421", "--comment", "a", "--comment-file", commentFile}, "conflicting_flags", ""},
+			{"invalid target", []string{"not-a-key", "10421", "--time", "2h"}, "invalid_jira_target", ""},
+			{"invalid target before missing comment-file", []string{"not-a-key", "10421", "--comment-file", filepath.Join(tmp, "missing.txt")}, "invalid_jira_target", ""},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				cmdArgs := append([]string{"jira", "worklog", "edit"}, tc.args...)
+				code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow, cmdArgs...)
+				if code != output.ExitUsage || out != "" {
+					t.Fatalf("text: code=%d (want %d) out=%q err=%q", code, output.ExitUsage, out, errOut)
+				}
+				if tc.wantHint != "" && !strings.Contains(errOut, tc.wantHint) {
+					t.Fatalf("text: missing hint %q in err=%q", tc.wantHint, errOut)
+				}
+
+				jsonArgs := append(append([]string{"jira", "worklog", "edit"}, tc.args...), "--json")
+				code, out, errOut = runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow, jsonArgs...)
+				if code != output.ExitUsage || out != "" {
+					t.Fatalf("json: code=%d (want %d) out=%q err=%q", code, output.ExitUsage, out, errOut)
+				}
+				var errEnv struct {
+					Error struct {
+						Code     string `json:"code"`
+						ExitCode int    `json:"exit_code"`
+					} `json:"error"`
+				}
+				if err := json.Unmarshal([]byte(errOut), &errEnv); err != nil {
+					t.Fatalf("invalid error json: %v\n%s", err, errOut)
+				}
+				if errEnv.Error.Code != tc.wantCode || errEnv.Error.ExitCode != output.ExitUsage {
+					t.Fatalf("json error = %+v, want code=%q exit=%d", errEnv.Error, tc.wantCode, output.ExitUsage)
+				}
+			})
+		}
+
+		// Invalid ID/target must not read stdin (--comment-file -).
+		for _, badArgs := range [][]string{
+			{"jira", "worklog", "edit", "PROJ-123", "..", "--comment-file", "-", "--json"},
+			{"jira", "worklog", "edit", "not-a-key", "10421", "--comment-file", "-", "--json"},
+		} {
+			stdinReader := &failOnReadReader{}
+			var outBuf, errBuf bytes.Buffer
+			rt := &Runtime{
+				In:    stdinReader,
+				Out:   &outBuf,
+				Err:   &errBuf,
+				Getwd: func() (string, error) { return tmp, nil },
+				Now:   fixedWorklogAddNow,
+				LookupEnv: func(k string) (string, bool) {
+					if k == "ATLCTL_CONFIG" {
+						return cfgPath, true
+					}
+					return "", false
+				},
+			}
+			code := ExecuteWithRuntime(rt, badArgs)
+			if code != output.ExitUsage || outBuf.String() != "" {
+				t.Fatalf("%v: code=%d out=%q err=%q", badArgs, code, outBuf.String(), errBuf.String())
+			}
+			if n := stdinReader.reads.Load(); n != 0 {
+				t.Fatalf("%v: stdin was read %d times, want 0", badArgs, n)
+			}
+		}
+
+		reqs, _ := ws.snapshot()
+		if len(reqs) != 0 {
+			t.Fatalf("validation errors sent %d HTTP requests, want 0: %+v", len(reqs), reqs)
+		}
+	})
+
+	// 2. read_only: exit 5, 0 HTTP requests.
+	t.Run("read_only_zero_http", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		roCfg := writeTestConfig(t, ws.srv.URL, true, "tok")
+		for _, args := range [][]string{
+			{"jira", "worklog", "edit", "PROJ-123", "10421", "--time", "2h", "--profile", "personal"},
+			{"jira", "worklog", "edit", "PROJ-123", "10421", "--time", "2h", "--yes", "--json", "--profile", "personal"},
+		} {
+			code, out, errOut := runCLIWithNow(t, roCfg, tmp, "", nil, fixedWorklogAddNow, args...)
+			if code != output.ExitPermission || out != "" || !strings.Contains(errOut, "read_only") {
+				t.Fatalf("%v: code=%d out=%q err=%q", args, code, out, errOut)
+			}
+		}
+		reqs, _ := ws.snapshot()
+		if len(reqs) != 0 {
+			t.Fatalf("read_only sent %d HTTP requests, want 0: %+v", len(reqs), reqs)
+		}
+	})
+
+	// 3. Non-owner: exit 5 (not_owner) BEFORE no-op check, even with identical field values.
+	t.Run("non_owner_before_noop", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		ws.myselfBody = `{"name":"otheruser","key":"JIRAUSER999","displayName":"Other User","active":true}`
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "edit", "PROJ-123", "10421",
+			"--time", "1h",
+			"--started", "2026-12-24T10:00:00+03:00",
+			"--comment", "Initial work",
+			"--visibility", "role:Developers",
+			"--json",
+		)
+		if code != output.ExitPermission || out != "" ||
+			!strings.Contains(errOut, `"not_owner"`) ||
+			!strings.Contains(errOut, "cannot edit worklog 10421") {
+			t.Fatalf("non-owner: code=%d out=%q err=%q", code, out, errOut)
+		}
+		_, muts := ws.snapshot()
+		if len(muts) != 0 {
+			t.Fatalf("non-owner sent mutations: %+v", muts)
+		}
+	})
+
+	// 4. Wrong-issue empty-JSON 404 from Jira 10.3 -> exit 4 with clean message and list hint.
+	t.Run("wrong_issue_404", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "edit", "PROJ-123", "99999", "--time", "2h", "--json",
+		)
+		if code != output.ExitNotFound || out != "" {
+			t.Fatalf("wrong issue 404: code=%d out=%q err=%q", code, out, errOut)
+		}
+		var errEnv struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+				Hint    string `json:"hint"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(errOut), &errEnv); err != nil {
+			t.Fatalf("invalid error json: %v\n%s", err, errOut)
+		}
+		if errEnv.Error.Code != "not_found" ||
+			errEnv.Error.Message != "worklog 99999 not found on PROJ-123" ||
+			errEnv.Error.Hint != "list worklogs with 'atlctl jira worklog list PROJ-123'" {
+			t.Fatalf("unexpected 404 error: %+v", errEnv.Error)
+		}
+	})
+
+	// 5. No-op with matching fields (different offset representing same second, trailing \n on comment).
+	t.Run("noop_matching_fields", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		args := []string{
+			"jira", "worklog", "edit", "PROJ-123", "10421",
+			"--time", "60m",
+			"--started", "2026-12-24T07:00:00Z",
+			"--comment", "Initial work\n",
+			"--visibility", "role:Developers",
+		}
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow, args...)
+		if code != 0 || errOut != "" || !strings.Contains(out, "No changes:") {
+			t.Fatalf("noop text: code=%d out=%q err=%q", code, out, errOut)
+		}
+
+		jsonArgs := append(append([]string{}, args...), "--yes", "--json")
+		code, jsonOut, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow, jsonArgs...)
+		if code != 0 || errOut != "" {
+			t.Fatalf("noop json: code=%d out=%q err=%q", code, jsonOut, errOut)
+		}
+		var env struct {
+			Data struct {
+				Result  map[string]any `json:"result"`
+				Journal bool           `json:"journal"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(jsonOut), &env); err != nil {
+			t.Fatalf("unmarshal noop json: %v\n%s", err, jsonOut)
+		}
+		if env.Data.Journal ||
+			env.Data.Result["changed"] != false ||
+			env.Data.Result["id"] != "10421" ||
+			env.Data.Result["issue"] != "PROJ-123" {
+			t.Fatalf("unexpected noop json: %+v", env.Data)
+		}
+		_, muts := ws.snapshot()
+		if len(muts) != 0 {
+			t.Fatalf("noop sent mutations: %+v", muts)
+		}
+	})
+
+	// 6. No-op fields + explicit --adjust-estimate new --new-estimate 2h -> exit 2 (no_changes) with hint.
+	t.Run("noop_with_adjust_new_fails", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "edit", "PROJ-123", "10421",
+			"--time", "1h",
+			"--adjust-estimate", "new", "--new-estimate", "2h",
+			"--yes", "--json",
+		)
+		if code != output.ExitUsage || out != "" ||
+			!strings.Contains(errOut, `"no_changes"`) ||
+			!strings.Contains(errOut, "atlctl jira issue update") {
+			t.Fatalf("noop + adjust new: code=%d out=%q err=%q", code, out, errOut)
+		}
+		_, muts := ws.snapshot()
+		if len(muts) != 0 {
+			t.Fatalf("noop + adjust new sent mutations: %+v", muts)
+		}
+	})
+
+	// 7. Non-time edit (--comment without --adjust-estimate): preview + PUT?adjustEstimate=leave preserving visibility.
+	t.Run("non_time_edit_leave_and_keep_visibility", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "edit", "PROJ-123", "10421",
+			"--comment", "Updated **bold** note",
+		)
+		if code != output.ExitPreview || errOut != "" {
+			t.Fatalf("non-time preview: code=%d err=%q\n%s", code, errOut, out)
+		}
+		for _, want := range []string{
+			"PREVIEW — nothing has been changed.",
+			"Operation: edit worklog 10421 on PROJ-123 (Upload fails)",
+			"Visibility: role:Developers (kept)",
+			"Remaining estimate: 4h (unchanged, adjust: leave)",
+			"-Initial work",
+			"+Updated **bold** note",
+			"Warnings:",
+			`"**...**" looks like Markdown`,
+		} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("non-time preview missing %q:\n%s", want, out)
+			}
+		}
+
+		ws.reset()
+		code, _, errOut = runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "edit", "PROJ-123", "10421",
+			"--comment", "Updated **bold** note",
+			"--yes",
+		)
+		if code != 0 || errOut != "" {
+			t.Fatalf("non-time --yes: code=%d err=%q", code, errOut)
+		}
+		_, muts := ws.snapshot()
+		if len(muts) != 1 || muts[0].Method != http.MethodPut || muts[0].Path != "/rest/api/2/issue/PROJ-123/worklog/10421" {
+			t.Fatalf("unexpected mutations: %+v", muts)
+		}
+		q, _ := url.ParseQuery(muts[0].Query)
+		if q.Get("adjustEstimate") != "leave" {
+			t.Fatalf("non-time edit query = %q, want adjustEstimate=leave", muts[0].Query)
+		}
+		var body map[string]any
+		if err := json.Unmarshal([]byte(muts[0].Body), &body); err != nil {
+			t.Fatalf("unmarshal PUT body: %v", err)
+		}
+		if body["comment"] != "Updated **bold** note" {
+			t.Fatalf("PUT body.comment = %v", body["comment"])
+		}
+		visMap, ok := body["visibility"].(map[string]any)
+		if !ok || visMap["type"] != "role" || visMap["value"] != "Developers" {
+			t.Fatalf("PUT body must preserve visibility, got %#v", body["visibility"])
+		}
+		if _, hasTime := body["timeSpent"]; hasTime {
+			t.Fatalf("non-time edit must omit timeSpent, got %#v", body)
+		}
+		if _, hasStarted := body["started"]; hasStarted {
+			t.Fatalf("non-time edit must omit started, got %#v", body)
+		}
+	})
+
+	// 8. Passing unchanged --visibility role:Developers + --time 1h STILL sends visibility in PUT body.
+	t.Run("unchanged_visibility_still_sent_in_put", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		ws.worklogGetBody = `{
+			"id": "10421",
+			"issueId": "10001",
+			"author": {"name": "ipetrov", "key": "JIRAUSER100", "displayName": "Ivan Petrov", "active": true},
+			"started": "2026-12-24T10:00:00.000+0300",
+			"timeSpent": "30m",
+			"timeSpentSeconds": 1800,
+			"comment": "Initial work",
+			"visibility": {"type": "role", "value": "Developers"}
+		}`
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, _, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "edit", "PROJ-123", "10421",
+			"--time", "1h",
+			"--visibility", "role:Developers",
+			"--yes",
+		)
+		if code != 0 || errOut != "" {
+			t.Fatalf("edit unchanged vis: code=%d err=%q", code, errOut)
+		}
+		_, muts := ws.snapshot()
+		if len(muts) != 1 {
+			t.Fatalf("expected 1 PUT, got %d", len(muts))
+		}
+		var body map[string]any
+		if err := json.Unmarshal([]byte(muts[0].Body), &body); err != nil {
+			t.Fatal(err)
+		}
+		visMap, ok := body["visibility"].(map[string]any)
+		if !ok || visMap["type"] != "role" || visMap["value"] != "Developers" {
+			t.Fatalf("unchanged --visibility must still be sent in PUT body, got %#v", body)
+		}
+		if _, hasComment := body["comment"]; hasComment {
+			t.Fatalf("omitted --comment must omit comment from PUT body, got %#v", body)
+		}
+		if body["timeSpent"] != "1h" {
+			t.Fatalf("PUT body.timeSpent = %v, want 1h", body["timeSpent"])
+		}
+	})
+
+	// 9. Clearing comment with --comment "" sends "comment": "" in PUT; omitting --comment omits it.
+	t.Run("clear_comment_vs_omit_comment", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, _, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "edit", "PROJ-123", "10421",
+			"--comment", "",
+			"--yes",
+		)
+		if code != 0 || errOut != "" {
+			t.Fatalf("clear comment: code=%d err=%q", code, errOut)
+		}
+		_, muts := ws.snapshot()
+		if len(muts) != 1 {
+			t.Fatalf("expected 1 PUT, got %d", len(muts))
+		}
+		var clearBody map[string]any
+		if err := json.Unmarshal([]byte(muts[0].Body), &clearBody); err != nil {
+			t.Fatal(err)
+		}
+		val, exists := clearBody["comment"]
+		if !exists || val != "" {
+			t.Fatalf("clearing comment must send \"comment\":\"\", got exists=%v val=%#v", exists, val)
+		}
+
+		ws.reset()
+		code, _, errOut = runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "edit", "PROJ-123", "10421",
+			"--time", "2h",
+			"--yes",
+		)
+		if code != 0 || errOut != "" {
+			t.Fatalf("omit comment: code=%d err=%q", code, errOut)
+		}
+		_, muts = ws.snapshot()
+		var omitBody map[string]any
+		if err := json.Unmarshal([]byte(muts[0].Body), &omitBody); err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := omitBody["comment"]; exists {
+			t.Fatalf("omitting --comment must omit \"comment\" from PUT body, got %#v", omitBody)
+		}
+	})
+
+	// 10. --yes text & JSON data.result + journal.jsonl (with --adjust-estimate new --new-estimate 2h, no comment text).
+	t.Run("yes_text_json_and_journal", func(t *testing.T) {
+		const secretComment = "SECRET_EDIT_COMMENT_8842"
+		const secretToken = "SECRET_PAT_EDIT_9941"
+
+		ws := newWorklogWriteTestServer(t)
+		ws.putBody = `{
+			"id": "10421",
+			"issueId": "10001",
+			"author": {"name": "ipetrov", "key": "JIRAUSER100", "displayName": "Ivan Petrov", "active": true},
+			"started": "2026-12-24T12:00:00.000+0300",
+			"timeSpent": "2h",
+			"timeSpentSeconds": 7200
+		}`
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, secretToken)
+		stateDir := filepath.Join(tmp, "edit-state")
+		env := map[string]string{"XDG_STATE_HOME": stateDir}
+
+		code, jsonOut, errOut := runCLIWithNow(t, cfgPath, tmp, "", env, fixedWorklogAddNow,
+			"jira", "worklog", "edit", "PROJ-123", "10421",
+			"--time", "2h",
+			"--started", "2026-12-24 12:00",
+			"--comment", secretComment,
+			"--adjust-estimate", "new",
+			"--new-estimate", "2h",
+			"--yes", "--json",
+		)
+		if code != 0 || errOut != "" {
+			t.Fatalf("edit --yes --json: code=%d out=%q err=%q", code, jsonOut, errOut)
+		}
+		if strings.Contains(jsonOut, secretComment) || strings.Contains(jsonOut, secretToken) {
+			t.Fatalf("edit --yes --json leaked comment or token:\n%s", jsonOut)
+		}
+
+		_, muts := ws.snapshot()
+		if len(muts) != 1 {
+			t.Fatalf("expected 1 PUT, got %d", len(muts))
+		}
+		q, _ := url.ParseQuery(muts[0].Query)
+		if q.Get("adjustEstimate") != "new" || q.Get("newEstimate") != "2h" {
+			t.Fatalf("unexpected edit query: %q", muts[0].Query)
+		}
+
+		var envOut struct {
+			SchemaVersion int `json:"schema_version"`
+			Data          struct {
+				Operation string         `json:"operation"`
+				Result    map[string]any `json:"result"`
+				Journal   bool           `json:"journal"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(jsonOut), &envOut); err != nil {
+			t.Fatalf("unmarshal edit json: %v\n%s", err, jsonOut)
+		}
+		r := envOut.Data.Result
+		if !envOut.Data.Journal ||
+			r["id"] != "10421" ||
+			r["issue"] != "PROJ-123" ||
+			r["url"] != ws.srv.URL+"/browse/PROJ-123" ||
+			r["started"] != "2026-12-24T12:00:00+03:00" ||
+			r["time_spent"] != "2h" ||
+			r["time_spent_seconds"] != float64(7200) ||
+			r["adjust_estimate"] != "new" {
+			t.Fatalf("unexpected edit result: %+v", r)
+		}
+		if _, hasComment := r["comment"]; hasComment {
+			t.Fatalf("edit data.result must not contain comment: %+v", r)
+		}
+		ufRaw, ok := r["updated_fields"].([]any)
+		if !ok || len(ufRaw) != 3 {
+			t.Fatalf("unexpected updated_fields: %#v", r["updated_fields"])
+		}
+
+		journalPath := filepath.Join(stateDir, "atlctl", "journal.jsonl")
+		rawJournal, err := os.ReadFile(journalPath)
+		if err != nil {
+			t.Fatalf("read journal: %v", err)
+		}
+		if strings.Contains(string(rawJournal), secretComment) || strings.Contains(string(rawJournal), secretToken) || strings.Contains(string(rawJournal), `"comment":`) {
+			t.Fatalf("journal leaked comment or token:\n%s", string(rawJournal))
+		}
+		var jEntry struct {
+			Command  string         `json:"command"`
+			Target   string         `json:"target"`
+			Result   string         `json:"result"`
+			ExitCode int            `json:"exit_code"`
+			Details  map[string]any `json:"details"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(string(rawJournal))), &jEntry); err != nil {
+			t.Fatalf("unmarshal journal: %v\n%s", err, rawJournal)
+		}
+		if _, hasCommentKey := jEntry.Details["comment"]; hasCommentKey {
+			t.Fatalf("journal details must not contain comment key: %+v", jEntry.Details)
+		}
+		if jEntry.Command != "jira worklog edit" || jEntry.Target != "PROJ-123/10421" || jEntry.Result != "ok" || jEntry.ExitCode != 0 {
+			t.Fatalf("unexpected journal entry: %+v", jEntry)
+		}
+		if jEntry.Details["worklog_id"] != "10421" ||
+			jEntry.Details["adjust_estimate"] != "new" ||
+			jEntry.Details["new_estimate"] != "2h" ||
+			jEntry.Details["time_spent"] != "2h" ||
+			jEntry.Details["time_spent_seconds"] != float64(7200) {
+			t.Fatalf("unexpected journal details: %+v", jEntry.Details)
+		}
+		if _, ok := jEntry.Details["updated_fields"].([]any); !ok {
+			t.Fatalf("journal details missing updated_fields: %+v", jEntry.Details)
+		}
+
+		// Text output check (also verify ANSI sanitization on returned ID).
+		ws.putBody = `{"id":"10421\u001b[31m","started":"2026-12-24T12:00:00.000+0300","timeSpent":"2h","timeSpentSeconds":7200}`
+		code, textOut, errOut := runCLIWithNow(t, cfgPath, tmp, "", env, fixedWorklogAddNow,
+			"jira", "worklog", "edit", "PROJ-123", "10421", "--time", "2h", "--yes",
+		)
+		if code != 0 || errOut != "" {
+			t.Fatalf("edit --yes text: code=%d err=%q\n%s", code, errOut, textOut)
+		}
+		if strings.Contains(textOut, "\x1b") {
+			t.Fatalf("edit --yes text leaked raw ANSI:\n%q", textOut)
+		}
+		for _, want := range []string{
+			"[personal · " + config.DisplayHost(ws.srv.URL) + "]\n",
+			"Updated worklog 10421\uFFFD[31m on PROJ-123 (",
+			"URL: " + ws.srv.URL + "/browse/PROJ-123\n",
+		} {
+			if !strings.Contains(textOut, want) {
+				t.Fatalf("edit --yes text missing %q:\n%s", want, textOut)
+			}
+		}
+	})
+
+	// 11. Visibility change preview (none -> role, role -> group) + timeTrackingEnabled: false + degraded config 1d no-op.
+	t.Run("visibility_change_config_disabled_and_degraded_noop", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		ws.configBody = `{"timeTrackingEnabled":false}`
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "edit", "PROJ-123", "10421", "--time", "2h", "--json",
+		)
+		if code != output.ExitError || out != "" || !strings.Contains(errOut, `"time_tracking_disabled"`) {
+			t.Fatalf("edit time_tracking_disabled: code=%d out=%q err=%q", code, out, errOut)
+		}
+
+		// Visibility change from nil -> role:Developers.
+		ws2 := newWorklogWriteTestServer(t)
+		ws2.worklogGetBody = `{
+			"id": "10421",
+			"author": {"name": "ipetrov", "key": "JIRAUSER100", "displayName": "Ivan Petrov", "active": true},
+			"started": "2026-12-24T10:00:00.000+0300",
+			"timeSpent": "1d",
+			"timeSpentSeconds": 28800,
+			"comment": "Initial work"
+		}`
+		cfg2 := writeTestConfig(t, ws2.srv.URL, false, "tok")
+		code, prevOut, errOut := runCLIWithNow(t, cfg2, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "edit", "PROJ-123", "10421", "--visibility", "role:Developers",
+		)
+		if code != output.ExitPreview || errOut != "" || !strings.Contains(prevOut, "Visibility: none -> role:Developers") {
+			t.Fatalf("vis nil->role preview: code=%d err=%q\n%s", code, errOut, prevOut)
+		}
+		code, prevJSON, errOut := runCLIWithNow(t, cfg2, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "edit", "PROJ-123", "10421", "--visibility", "role:Developers", "--json",
+		)
+		if code != output.ExitPreview || errOut != "" ||
+			!strings.Contains(prevJSON, `"visibility_before":null`) ||
+			!strings.Contains(prevJSON, `"visibility_after":"role:Developers"`) {
+			t.Fatalf("vis nil->role json: code=%d err=%q\n%s", code, errOut, prevJSON)
+		}
+
+		// Non-time edit when existing.Visibility is nil omits "visibility" from PUT body.
+		ws2.reset()
+		code, _, errOut = runCLIWithNow(t, cfg2, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "edit", "PROJ-123", "10421", "--comment", "New note", "--yes",
+		)
+		if code != 0 || errOut != "" {
+			t.Fatalf("edit nil vis --yes: code=%d err=%q", code, errOut)
+		}
+		_, muts := ws2.snapshot()
+		var body map[string]any
+		_ = json.Unmarshal([]byte(muts[0].Body), &body)
+		if _, hasVis := body["visibility"]; hasVis {
+			t.Fatalf("expected visibility omitted when nil, got %#v", body)
+		}
+
+		// Degraded /configuration (403): --time "1D" matches existing "1d" -> No changes.
+		ws2.configStatus = http.StatusForbidden
+		ws2.configBody = `{"errorMessages":["forbidden"]}`
+		ws2.reset()
+		code, noopOut, errOut := runCLIWithNow(t, cfg2, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "edit", "PROJ-123", "10421", "--time", "1D",
+		)
+		if code != 0 || errOut != "" || !strings.Contains(noopOut, "No changes:") {
+			t.Fatalf("degraded 1D noop: code=%d out=%q err=%q", code, noopOut, errOut)
+		}
+		_, muts = ws2.snapshot()
+		if len(muts) != 0 {
+			t.Fatalf("degraded 1D noop sent mutations: %+v", muts)
+		}
+	})
+}
+
+func TestJiraWorklogDeleteValidationOwnershipPreviewAndApply(t *testing.T) {
+	tmp := t.TempDir()
+
+	// 1. 0-HTTP exit 2 validation errors.
+	t.Run("validation_zero_http", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		cases := []struct {
+			name     string
+			args     []string
+			wantCode string
+			wantHint string
+		}{
+			{"dotdot id", []string{"PROJ-123", ".."}, "invalid_worklog_id", ""},
+			{"empty id", []string{"PROJ-123", ""}, "invalid_worklog_id", ""},
+			{"alpha id", []string{"PROJ-123", "abc"}, "invalid_worklog_id", ""},
+			{"unpaired new-estimate", []string{"PROJ-123", "10421", "--new-estimate", "2h"}, "invalid_flag_combination", "--adjust-estimate new"},
+			{"adjust new without new-estimate", []string{"PROJ-123", "10421", "--adjust-estimate", "new"}, "invalid_flag_combination", "--new-estimate"},
+			{"unpaired increase-by", []string{"PROJ-123", "10421", "--increase-by", "30m"}, "invalid_flag_combination", "--adjust-estimate manual"},
+			{"adjust manual without increase-by", []string{"PROJ-123", "10421", "--adjust-estimate", "manual"}, "invalid_flag_combination", "--increase-by"},
+			{"zero increase-by", []string{"PROJ-123", "10421", "--adjust-estimate", "manual", "--increase-by", "0m"}, "invalid_duration", ""},
+			{"unitless new-estimate", []string{"PROJ-123", "10421", "--adjust-estimate", "new", "--new-estimate", "0"}, "invalid_duration", "specify units"},
+			{"invalid adjust mode", []string{"PROJ-123", "10421", "--adjust-estimate", "bogus"}, "invalid_adjust_estimate", ""},
+			{"invalid target", []string{"not-a-key", "10421"}, "invalid_jira_target", ""},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				cmdArgs := append([]string{"jira", "worklog", "delete"}, tc.args...)
+				code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow, cmdArgs...)
+				if code != output.ExitUsage || out != "" {
+					t.Fatalf("text: code=%d (want %d) out=%q err=%q", code, output.ExitUsage, out, errOut)
+				}
+				if tc.wantHint != "" && !strings.Contains(errOut, tc.wantHint) {
+					t.Fatalf("text: missing hint %q in err=%q", tc.wantHint, errOut)
+				}
+
+				jsonArgs := append(append([]string{"jira", "worklog", "delete"}, tc.args...), "--json")
+				code, out, errOut = runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow, jsonArgs...)
+				if code != output.ExitUsage || out != "" {
+					t.Fatalf("json: code=%d (want %d) out=%q err=%q", code, output.ExitUsage, out, errOut)
+				}
+				var errEnv struct {
+					Error struct {
+						Code     string `json:"code"`
+						ExitCode int    `json:"exit_code"`
+					} `json:"error"`
+				}
+				if err := json.Unmarshal([]byte(errOut), &errEnv); err != nil {
+					t.Fatalf("invalid error json: %v\n%s", err, errOut)
+				}
+				if errEnv.Error.Code != tc.wantCode || errEnv.Error.ExitCode != output.ExitUsage {
+					t.Fatalf("json error = %+v, want code=%q exit=%d", errEnv.Error, tc.wantCode, output.ExitUsage)
+				}
+			})
+		}
+
+		reqs, _ := ws.snapshot()
+		if len(reqs) != 0 {
+			t.Fatalf("validation errors sent %d HTTP requests, want 0: %+v", len(reqs), reqs)
+		}
+	})
+
+	// 2. read_only: exit 5, 0 HTTP requests.
+	t.Run("read_only_zero_http", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		roCfg := writeTestConfig(t, ws.srv.URL, true, "tok")
+		for _, args := range [][]string{
+			{"jira", "worklog", "delete", "PROJ-123", "10421", "--profile", "personal"},
+			{"jira", "worklog", "delete", "PROJ-123", "10421", "--yes", "--json", "--profile", "personal"},
+		} {
+			code, out, errOut := runCLIWithNow(t, roCfg, tmp, "", nil, fixedWorklogAddNow, args...)
+			if code != output.ExitPermission || out != "" || !strings.Contains(errOut, "read_only") {
+				t.Fatalf("%v: code=%d out=%q err=%q", args, code, out, errOut)
+			}
+		}
+		reqs, _ := ws.snapshot()
+		if len(reqs) != 0 {
+			t.Fatalf("read_only sent %d HTTP requests, want 0: %+v", len(reqs), reqs)
+		}
+	})
+
+	// 3. Non-owner: exit 5 (not_owner, "cannot delete worklog 10421").
+	t.Run("non_owner", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		ws.myselfBody = `{"name":"otheruser","key":"JIRAUSER999","displayName":"Other User","active":true}`
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "delete", "PROJ-123", "10421", "--json",
+		)
+		if code != output.ExitPermission || out != "" ||
+			!strings.Contains(errOut, `"not_owner"`) ||
+			!strings.Contains(errOut, "cannot delete worklog 10421") {
+			t.Fatalf("non-owner: code=%d out=%q err=%q", code, out, errOut)
+		}
+		_, muts := ws.snapshot()
+		if len(muts) != 0 {
+			t.Fatalf("non-owner sent mutations: %+v", muts)
+		}
+	})
+
+	// 4. Wrong-issue empty-JSON 404 -> exit 4 with clean message and list hint.
+	t.Run("wrong_issue_404", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "delete", "PROJ-123", "99999", "--json",
+		)
+		if code != output.ExitNotFound || out != "" {
+			t.Fatalf("wrong issue 404: code=%d out=%q err=%q", code, out, errOut)
+		}
+		var errEnv struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+				Hint    string `json:"hint"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(errOut), &errEnv); err != nil {
+			t.Fatalf("invalid error json: %v\n%s", err, errOut)
+		}
+		if errEnv.Error.Code != "not_found" ||
+			errEnv.Error.Message != "worklog 99999 not found on PROJ-123" ||
+			errEnv.Error.Hint != "list worklogs with 'atlctl jira worklog list PROJ-123'" {
+			t.Fatalf("unexpected 404 error: %+v", errEnv.Error)
+		}
+	})
+
+	// 5. Preview (exit 10, 0 mutations): text and JSON.
+	t.Run("preview_text_and_json", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "delete", "PROJ-123", "10421",
+		)
+		if code != output.ExitPreview || errOut != "" {
+			t.Fatalf("delete preview text: code=%d err=%q\n%s", code, errOut, out)
+		}
+		for _, want := range []string{
+			"PREVIEW — nothing has been changed.",
+			"Operation: delete worklog 10421 on PROJ-123 (Upload fails)",
+			"ID: 10421 | Author: Ivan Petrov (ipetrov) | Started: 2026-12-24 10:00+03:00",
+			"Time spent: 1h",
+			"Visibility: role:Developers",
+			"Remaining estimate: 4h -> 5h (adjust: auto)",
+			"| Initial work",
+		} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("delete preview text missing %q:\n%s", want, out)
+			}
+		}
+
+		code, jsonOut, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "delete", "PROJ-123", "10421", "--json",
+		)
+		if code != output.ExitPreview || errOut != "" {
+			t.Fatalf("delete preview json: code=%d err=%q\n%s", code, errOut, jsonOut)
+		}
+		var prevEnv struct {
+			Data struct {
+				Preview  bool           `json:"preview"`
+				Target   map[string]any `json:"target"`
+				Changes  map[string]any `json:"changes"`
+				Warnings []string       `json:"warnings"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(jsonOut), &prevEnv); err != nil {
+			t.Fatalf("unmarshal delete preview json: %v\n%s", err, jsonOut)
+		}
+		if !prevEnv.Data.Preview ||
+			prevEnv.Data.Target["issue"] != "PROJ-123" ||
+			prevEnv.Data.Target["worklog_id"] != "10421" ||
+			prevEnv.Data.Target["author"] != "ipetrov" ||
+			prevEnv.Data.Changes["time_spent"] != "1h" ||
+			prevEnv.Data.Changes["time_spent_seconds"] != float64(3600) ||
+			prevEnv.Data.Changes["adjust_estimate"] != "auto" ||
+			prevEnv.Data.Changes["remaining_before"] != "4h" ||
+			prevEnv.Data.Changes["remaining_after"] != "5h" ||
+			prevEnv.Data.Changes["visibility"] != "role:Developers" ||
+			prevEnv.Data.Changes["comment"] != "Initial work" ||
+			prevEnv.Data.Warnings == nil || len(prevEnv.Data.Warnings) != 0 {
+			t.Fatalf("unexpected delete preview data: %+v", prevEnv.Data)
+		}
+
+		_, muts := ws.snapshot()
+		if len(muts) != 0 {
+			t.Fatalf("delete preview sent mutations: %+v", muts)
+		}
+	})
+
+	// 6. --yes (exit 0) across auto, leave, new+newEstimate, manual+increaseBy + JSON + journal (no comment text).
+	t.Run("yes_adjust_modes_and_journal", func(t *testing.T) {
+		const secretComment = "SECRET_DELETE_COMMENT_7713"
+		const secretToken = "SECRET_PAT_DELETE_9918"
+
+		ws := newWorklogWriteTestServer(t)
+		ws.worklogGetBody = `{
+			"id": "10421",
+			"issueId": "10001",
+			"author": {"name": "ipetrov", "key": "JIRAUSER100", "displayName": "Ivan Petrov", "active": true},
+			"started": "2026-12-24T10:00:00.000+0300",
+			"timeSpent": "1h",
+			"timeSpentSeconds": 3600,
+			"comment": "` + secretComment + `",
+			"visibility": {"type": "role", "value": "Developers"}
+		}`
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, secretToken)
+
+		modes := []struct {
+			name           string
+			extraArgs      []string
+			wantQuery      map[string]string
+			wantMode       string
+			wantNewEst     string
+			wantIncreaseBy string
+		}{
+			{"auto", nil, map[string]string{"adjustEstimate": "auto"}, "auto", "", ""},
+			{"leave", []string{"--adjust-estimate", "leave"}, map[string]string{"adjustEstimate": "leave"}, "leave", "", ""},
+			{"new", []string{"--adjust-estimate", "new", "--new-estimate", "2h"}, map[string]string{"adjustEstimate": "new", "newEstimate": "2h"}, "new", "2h", ""},
+			{"manual", []string{"--adjust-estimate", "manual", "--increase-by", "30m"}, map[string]string{"adjustEstimate": "manual", "increaseBy": "30m"}, "manual", "", "30m"},
+		}
+
+		for _, tc := range modes {
+			t.Run(tc.name, func(t *testing.T) {
+				ws.reset()
+				stateDir := filepath.Join(tmp, "del-state-"+tc.name)
+				env := map[string]string{"XDG_STATE_HOME": stateDir}
+
+				args := append([]string{"jira", "worklog", "delete", "PROJ-123", "10421"}, tc.extraArgs...)
+				args = append(args, "--yes", "--json")
+				code, jsonOut, errOut := runCLIWithNow(t, cfgPath, tmp, "", env, fixedWorklogAddNow, args...)
+				if code != 0 || errOut != "" {
+					t.Fatalf("delete --yes --json: code=%d out=%q err=%q", code, jsonOut, errOut)
+				}
+				if strings.Contains(jsonOut, secretComment) || strings.Contains(jsonOut, secretToken) {
+					t.Fatalf("delete --yes --json leaked comment or token:\n%s", jsonOut)
+				}
+
+				_, muts := ws.snapshot()
+				if len(muts) != 1 || muts[0].Method != http.MethodDelete || muts[0].Path != "/rest/api/2/issue/PROJ-123/worklog/10421" {
+					t.Fatalf("unexpected DELETE mutations: %+v", muts)
+				}
+				q, _ := url.ParseQuery(muts[0].Query)
+				for k, v := range tc.wantQuery {
+					if q.Get(k) != v {
+						t.Fatalf("query[%q] = %q, want %q (full query %q)", k, q.Get(k), v, muts[0].Query)
+					}
+				}
+
+				var envOut struct {
+					Data struct {
+						Result  map[string]any `json:"result"`
+						Journal bool           `json:"journal"`
+					} `json:"data"`
+				}
+				if err := json.Unmarshal([]byte(jsonOut), &envOut); err != nil {
+					t.Fatalf("unmarshal delete json: %v\n%s", err, jsonOut)
+				}
+				r := envOut.Data.Result
+				if !envOut.Data.Journal ||
+					r["deleted"] != true ||
+					r["issue"] != "PROJ-123" ||
+					r["worklog_id"] != "10421" ||
+					r["adjust_estimate"] != tc.wantMode {
+					t.Fatalf("unexpected delete result: %+v", r)
+				}
+
+				journalPath := filepath.Join(stateDir, "atlctl", "journal.jsonl")
+				rawJournal, err := os.ReadFile(journalPath)
+				if err != nil {
+					t.Fatalf("read journal: %v", err)
+				}
+				if strings.Contains(string(rawJournal), secretComment) || strings.Contains(string(rawJournal), secretToken) || strings.Contains(string(rawJournal), `"comment"`) {
+					t.Fatalf("delete journal leaked comment or token:\n%s", string(rawJournal))
+				}
+				var jEntry struct {
+					Command  string         `json:"command"`
+					Target   string         `json:"target"`
+					Result   string         `json:"result"`
+					ExitCode int            `json:"exit_code"`
+					Details  map[string]any `json:"details"`
+				}
+				if err := json.Unmarshal([]byte(strings.TrimSpace(string(rawJournal))), &jEntry); err != nil {
+					t.Fatalf("unmarshal journal: %v\n%s", err, rawJournal)
+				}
+				if jEntry.Command != "jira worklog delete" || jEntry.Target != "PROJ-123/10421" || jEntry.Result != "ok" || jEntry.ExitCode != 0 {
+					t.Fatalf("unexpected journal entry: %+v", jEntry)
+				}
+				if jEntry.Details["worklog_id"] != "10421" ||
+					jEntry.Details["time_spent"] != "1h" ||
+					jEntry.Details["time_spent_seconds"] != float64(3600) ||
+					jEntry.Details["adjust_estimate"] != tc.wantMode {
+					t.Fatalf("unexpected journal details: %+v", jEntry.Details)
+				}
+				if tc.wantNewEst != "" && jEntry.Details["new_estimate"] != tc.wantNewEst {
+					t.Fatalf("journal new_estimate = %v, want %q", jEntry.Details["new_estimate"], tc.wantNewEst)
+				}
+				if tc.wantIncreaseBy != "" && jEntry.Details["increase_by"] != tc.wantIncreaseBy {
+					t.Fatalf("journal increase_by = %v, want %q", jEntry.Details["increase_by"], tc.wantIncreaseBy)
+				}
+			})
+		}
+
+		// Text output check for --yes.
+		code, textOut, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "delete", "PROJ-123", "10421", "--yes",
+		)
+		if code != 0 || errOut != "" {
+			t.Fatalf("delete --yes text: code=%d err=%q\n%s", code, errOut, textOut)
+		}
+		if strings.Contains(textOut, secretComment) {
+			t.Fatalf("delete --yes text leaked comment:\n%s", textOut)
+		}
+		wantText := "[personal · " + config.DisplayHost(ws.srv.URL) + "]\nDeleted worklog 10421 from PROJ-123\n"
+		if textOut != wantText {
+			t.Fatalf("delete --yes text = %q, want %q", textOut, wantText)
+		}
+	})
+
+	// 7. Unestimated issue preview (— -> 1h) + timeTrackingEnabled: false.
+	t.Run("unestimated_preview_and_config_disabled", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		ws.issueBody = `{"key":"PROJ-123","fields":{"summary":"Unestimated","timetracking":{"timeSpent":"1h","timeSpentSeconds":3600}}}`
+		ws.worklogGetBody = `{
+			"id": "10421",
+			"author": {"name": "ipetrov", "key": "JIRAUSER100", "displayName": "Ivan Petrov", "active": true},
+			"started": "2026-12-24T10:00:00.000+0300",
+			"timeSpent": "1h",
+			"timeSpentSeconds": 3600
+		}`
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "delete", "PROJ-123", "10421",
+		)
+		if code != output.ExitPreview || errOut != "" ||
+			!strings.Contains(out, "Remaining estimate: — -> 1h (adjust: auto)") ||
+			strings.Contains(out, "Visibility:") ||
+			strings.Contains(out, "Comment") {
+			t.Fatalf("unestimated delete preview: code=%d err=%q\n%s", code, errOut, out)
+		}
+
+		ws.configBody = `{"timeTrackingEnabled":false}`
+		code, out, errOut = runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "delete", "PROJ-123", "10421", "--json",
+		)
+		if code != output.ExitError || out != "" || !strings.Contains(errOut, `"time_tracking_disabled"`) {
+			t.Fatalf("delete time_tracking_disabled: code=%d out=%q err=%q", code, out, errOut)
+		}
+	})
 }

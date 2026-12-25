@@ -44,9 +44,14 @@ func setupStage1TestEnv(t *testing.T, token string) (cfgPath string, jiraURL str
 			w.Header().Set("Content-Type", "application/json")
 			if r.URL.Query().Get("expand") == "changelog" {
 				_, _ = w.Write(mustReadTestdata(t, "jira", "history_issue.json"))
+			} else if r.URL.Query().Get("fields") == "summary,timetracking" {
+				_, _ = w.Write([]byte(`{"key":"PROJ-123","fields":{"summary":"Upload fails for files with spaces","timetracking":{"originalEstimate":"4h","remainingEstimate":"2h 30m","timeSpent":"1h 30m","originalEstimateSeconds":14400,"remainingEstimateSeconds":9000,"timeSpentSeconds":5400}}}`))
 			} else {
 				_, _ = w.Write(mustReadTestdata(t, "jira", "issue_full.json"))
 			}
+		case "/rest/api/2/issue/PROJ-123/worklog":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"startAt":0,"maxResults":100,"total":1,"worklogs":[{"id":"10421","issueId":"10001","author":{"name":"ipetrov","key":"u1","displayName":"Ivan Petrov","active":true},"updateAuthor":{"name":"ipetrov","key":"u1","displayName":"Ivan Petrov","active":true},"started":"2026-11-30T10:00:00.000+0300","created":"2026-11-30T10:30:00.000+0300","updated":"2026-11-30T10:30:00.000+0300","timeSpent":"1h 30m","timeSpentSeconds":5400,"comment":"Investigated upload timeout."}]}`))
 		case "/rest/api/2/issue/PROJ-123/remotelink":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(mustReadTestdata(t, "jira", "remotelinks.json"))

@@ -41,6 +41,7 @@ type writeTestServer struct {
 	createMetaJSON  string
 	transitionsJSON string
 	uploadRespJSON  string
+	worklogComment  string
 }
 
 type recordedReq struct {
@@ -58,6 +59,7 @@ func newWriteTestServer(t *testing.T) *writeTestServer {
 		subCreatorUser: "ipetrov",
 		subCreatorKey:  "JIRAUSER100",
 		canDelete:      true,
+		worklogComment: "Initial investigation",
 	}
 	ws.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bodyBytes, _ := io.ReadAll(r.Body)
@@ -101,10 +103,13 @@ func newWriteTestServer(t *testing.T) *writeTestServer {
 		createMetaJSON := ws.createMetaJSON
 		transitionsJSON := ws.transitionsJSON
 		uploadRespJSON := ws.uploadRespJSON
+		worklogComment := ws.worklogComment
 		ws.mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/configuration":
+			_, _ = w.Write([]byte(`{"timeTrackingEnabled":true,"timeTrackingConfiguration":{"workingHoursPerDay":8,"workingDaysPerWeek":5}}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/myself":
 			_, _ = w.Write([]byte(`{"name":"` + myselfUser + `","key":"` + myselfKey + `","displayName":"Current User","active":true}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/mypermissions":
@@ -139,9 +144,23 @@ func newWriteTestServer(t *testing.T) *writeTestServer {
 					"subtasks":` + subtasksJSON + `,
 					"attachment":` + attsJSON + `,
 					"description":"See !screen.png|thumbnail! for error",
-					"customfield_10200":{"value":"Staging"}
+					"customfield_10200":{"value":"Staging"},
+					"timetracking":{"originalEstimate":"8h","remainingEstimate":"4h","timeSpent":"4h","originalEstimateSeconds":28800,"remainingEstimateSeconds":14400,"timeSpentSeconds":14400}
 				}
 			}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/issue/PROJ-123/worklog":
+			wlCommentJSON, _ := json.Marshal(worklogComment)
+			_, _ = w.Write([]byte(`{"startAt":0,"maxResults":100,"total":1,"worklogs":[{"id":"10421","issueId":"10001","author":{"name":"ipetrov","key":"JIRAUSER100","displayName":"Ivan Petrov","active":true},"started":"2026-11-29T10:00:00.000+0300","created":"2026-11-29T11:00:00.000+0300","updated":"2026-11-29T11:00:00.000+0300","timeSpent":"1h","timeSpentSeconds":3600,"comment":` + string(wlCommentJSON) + `,"visibility":{"type":"role","value":"Developers"}}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/issue/PROJ-123/worklog/10421":
+			wlCommentJSON, _ := json.Marshal(worklogComment)
+			_, _ = w.Write([]byte(`{"id":"10421","issueId":"10001","author":{"name":"ipetrov","key":"JIRAUSER100","displayName":"Ivan Petrov","active":true},"started":"2026-11-29T10:00:00.000+0300","created":"2026-11-29T11:00:00.000+0300","updated":"2026-11-29T11:00:00.000+0300","timeSpent":"1h","timeSpentSeconds":3600,"comment":` + string(wlCommentJSON) + `,"visibility":{"type":"role","value":"Developers"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/rest/api/2/issue/PROJ-123/worklog":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"10422","issueId":"10001","author":{"name":"ipetrov","key":"JIRAUSER100","displayName":"Ivan Petrov","active":true},"started":"2026-11-30T10:00:00.000+0300","timeSpent":"30m","timeSpentSeconds":1800}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/rest/api/2/issue/PROJ-123/worklog/10421":
+			_, _ = w.Write([]byte(`{"id":"10421","issueId":"10001","author":{"name":"ipetrov","key":"JIRAUSER100","displayName":"Ivan Petrov","active":true},"started":"2026-11-29T10:00:00.000+0300","timeSpent":"1h 30m","timeSpentSeconds":5400}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/rest/api/2/issue/PROJ-123/worklog/10421":
+			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/issue/PROJ-123/remotelink":
 			_, _ = w.Write([]byte(`[]`))
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/issue/PROJ-124":
@@ -292,6 +311,9 @@ func TestNoMutationSentWithoutYesAcrossAllJiraWrites(t *testing.T) {
 		{"jira", "link", "create", "PROJ-123", "blocks", "PROJ-124"},
 		{"jira", "attachment", "upload", "PROJ-123", uploadFile},
 		{"jira", "attachment", "delete", "PROJ-123", "10500"},
+		{"jira", "worklog", "add", "PROJ-123", "--time", "30m", "--comment", "preview"},
+		{"jira", "worklog", "edit", "PROJ-123", "10421", "--time", "1h 30m", "--comment", "updated"},
+		{"jira", "worklog", "delete", "PROJ-123", "10421"},
 	}
 	for _, args := range commands {
 		code, out, errOut := runCLI(t, cfgPath, tmp, "", env, args...)
@@ -328,6 +350,8 @@ func TestJiraWriteReadOnlyAndOwnershipEnforcement(t *testing.T) {
 		{"jira", "comment", "delete", "PROJ-123", "20001"},
 		{"jira", "attachment", "delete", "PROJ-123", "10500"},
 		{"jira", "issue", "delete", "PROJ-123"},
+		{"jira", "worklog", "edit", "PROJ-123", "10421", "--time", "2h"},
+		{"jira", "worklog", "delete", "PROJ-123", "10421"},
 	} {
 		code, _, _ = runCLI(t, cfgPath, tmp, "", nil, args...)
 		if code != output.ExitPermission {
@@ -785,6 +809,9 @@ func TestJiraAllTenWriteCommandsReadOnlyNoRequests(t *testing.T) {
 		{"jira", "link", "create", "PROJ-123", "blocks", "PROJ-124", "--profile", "personal"},
 		{"jira", "attachment", "upload", "PROJ-123", uploadFile, "--profile", "personal"},
 		{"jira", "attachment", "delete", "PROJ-123", "10500", "--profile", "personal"},
+		{"jira", "worklog", "add", "PROJ-123", "--time", "30m", "--profile", "personal"},
+		{"jira", "worklog", "edit", "PROJ-123", "10421", "--time", "2h", "--profile", "personal"},
+		{"jira", "worklog", "delete", "PROJ-123", "10421", "--profile", "personal"},
 	}
 	for _, args := range commands {
 		ws.allReqs = nil
