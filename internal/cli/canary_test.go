@@ -49,6 +49,34 @@ func TestTokenCanaryStage1(t *testing.T) {
 		}
 	}
 
+	// jira worklog list --debug & --debug --json: assert exit 0, table/JSON content, and zero token leak.
+	for _, tc := range []struct {
+		args []string
+		want []string
+	}{
+		{
+			args: []string{"jira", "worklog", "list", "PROJ-123", "--debug"},
+			want: []string{"PROJ-123:", "10421", "Investigated upload timeout.", "Time tracking:"},
+		},
+		{
+			args: []string{"jira", "worklog", "list", "PROJ-123", "--debug", "--json"},
+			want: []string{`"id":"10421"`, `"shown_formatted":"1h 30m"`},
+		},
+	} {
+		code, out, errOut := runCLI(t, cfgPath, tmp, "", env, tc.args...)
+		if code != 0 {
+			t.Fatalf("worklog list canary %v failed (code %d):\nstdout: %s\nstderr: %s", tc.args, code, out, errOut)
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(out, w) {
+				t.Fatalf("worklog list canary %v missing %q:\nstdout: %s", tc.args, w, out)
+			}
+		}
+		if strings.Contains(out, canary) || strings.Contains(errOut, canary) {
+			t.Fatalf("CANARY LEAKED on %v!\nstdout: %s\nstderr: %s", tc.args, out, errOut)
+		}
+	}
+
 	// Offline wiki convert with explicit --profile loads config.yaml and must never leak tokens.
 	for _, args := range [][]string{
 		{"wiki", "convert", "--to", "storage", "--profile", "personal", "--debug"},
@@ -95,6 +123,8 @@ func TestTokenCanaryStage1(t *testing.T) {
 			{"jira", "issue", "get", "PROJ-1", "--debug"},
 			{"jira", "issue", "get", "PROJ-1", "--debug", "--json"},
 			{"jira", "issue", "history", "PROJ-1", "--debug"},
+			{"jira", "worklog", "list", "PROJ-1", "--debug"},
+			{"jira", "worklog", "list", "PROJ-1", "--debug", "--json"},
 			{"wiki", "page", "get", "123456", "--debug"},
 			{"wiki", "page", "get", "123456", "--debug", "--json"},
 			{"wiki", "comment", "list", "123456", "--debug"},
@@ -120,9 +150,12 @@ func TestTokenCanaryStage2WritesAndJournal(t *testing.T) {
 	canary := "atlctl-canary-s2-secret-773109"
 	bodySecret := "PRIVATE_COMMENT_BODY_MARKER_8812"
 	descSecret := "PRIVATE_DESCRIPTION_MARKER_9914"
+	worklogCommentSecret := "PRIVATE_WORKLOG_COMMENT_MARKER_7741"
+	worklogExistingSecret := "PRIVATE_WORKLOG_EXISTING_MARKER_6639"
 
 	ws := newWriteTestServer(t)
 	defer ws.srv.Close()
+	ws.worklogComment = worklogExistingSecret
 	cfgPath := writeTestConfig(t, ws.srv.URL, false, canary)
 	tmp := t.TempDir()
 	stateDir := filepath.Join(tmp, "state")
@@ -137,13 +170,19 @@ func TestTokenCanaryStage2WritesAndJournal(t *testing.T) {
 		{"jira", "comment", "edit", "PROJ-123", "20001", "--body", bodySecret, "--yes", "--debug", "--json"},
 		{"jira", "comment", "delete", "PROJ-123", "20001", "--yes", "--debug", "--json"},
 		{"jira", "issue", "create", "--project", "PROJ", "--type", "Bug", "--summary", "Canary test", "--description", descSecret, "--field", "Environment Type=Staging", "--yes", "--debug", "--json"},
+		{"jira", "worklog", "add", "PROJ-123", "--time", "30m", "--started", "2026-11-30 10:00", "--comment", worklogCommentSecret, "--yes", "--debug"},
+		{"jira", "worklog", "add", "PROJ-123", "--time", "30m", "--started", "2026-11-30 10:00", "--comment", worklogCommentSecret, "--yes", "--debug", "--json"},
+		{"jira", "worklog", "edit", "PROJ-123", "10421", "--comment", worklogCommentSecret, "--yes", "--debug"},
+		{"jira", "worklog", "edit", "PROJ-123", "10421", "--comment", worklogCommentSecret, "--yes", "--debug", "--json"},
+		{"jira", "worklog", "delete", "PROJ-123", "10421", "--yes", "--debug"},
+		{"jira", "worklog", "delete", "PROJ-123", "10421", "--yes", "--debug", "--json"},
 	}
 	for _, args := range writeInvocations {
 		code, out, errOut := runCLI(t, cfgPath, tmp, "", env, args...)
 		if code != 0 {
 			t.Fatalf("write canary command %v failed (code %d):\nstdout: %s\nstderr: %s", args, code, out, errOut)
 		}
-		for _, secret := range []string{canary, bodySecret, descSecret} {
+		for _, secret := range []string{canary, bodySecret, descSecret, worklogCommentSecret, worklogExistingSecret} {
 			if strings.Contains(out, secret) || strings.Contains(errOut, secret) {
 				t.Fatalf("SECRET %q LEAKED on %v!\nstdout: %s\nstderr: %s", secret, args, out, errOut)
 			}
@@ -156,10 +195,18 @@ func TestTokenCanaryStage2WritesAndJournal(t *testing.T) {
 		t.Fatalf("read journal %s: %v", journalPath, err)
 	}
 	jText := string(rawJournal)
-	if !strings.Contains(jText, `"jira comment add"`) || !strings.Contains(jText, `"jira issue create"`) {
-		t.Fatalf("journal missing expected commands:\n%s", jText)
+	for _, wantCmd := range []string{
+		`"jira comment add"`,
+		`"jira issue create"`,
+		`"jira worklog add"`,
+		`"jira worklog edit"`,
+		`"jira worklog delete"`,
+	} {
+		if !strings.Contains(jText, wantCmd) {
+			t.Fatalf("journal missing expected command %s:\n%s", wantCmd, jText)
+		}
 	}
-	for _, secret := range []string{canary, bodySecret, descSecret} {
+	for _, secret := range []string{canary, bodySecret, descSecret, worklogCommentSecret, worklogExistingSecret} {
 		if strings.Contains(jText, secret) {
 			t.Fatalf("SECRET %q LEAKED INTO journal.jsonl!\n%s", secret, jText)
 		}
@@ -194,6 +241,7 @@ func TestTokenCanaryStage2WritesAndJournal(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusInternalServerError} {
 		fws := newWriteTestServer(t)
 		fws.failWriteStatus = status
+		fws.worklogComment = worklogExistingSecret
 		fws.editMetaJSON = `{
 			"fields": {
 				"summary": {"required":false,"name":"Summary","schema":{"type":"string","system":"summary"},"operations":["set"]},
@@ -217,13 +265,19 @@ func TestTokenCanaryStage2WritesAndJournal(t *testing.T) {
 			{"jira", "issue", "create", "--project", "PROJ", "--type", "Bug", "--summary", "Fail canary", "--description", descSecret, "--field", "Environment Type=Staging", "--yes", "--debug", "--json"},
 			{"jira", "issue", "update", "PROJ-123", "--description", descSecret, "--yes", "--debug"},
 			{"jira", "issue", "update", "PROJ-123", "--description", descSecret, "--yes", "--debug", "--json"},
+			{"jira", "worklog", "add", "PROJ-123", "--time", "30m", "--started", "2026-11-30 10:00", "--comment", worklogCommentSecret, "--yes", "--debug"},
+			{"jira", "worklog", "add", "PROJ-123", "--time", "30m", "--started", "2026-11-30 10:00", "--comment", worklogCommentSecret, "--yes", "--debug", "--json"},
+			{"jira", "worklog", "edit", "PROJ-123", "10421", "--comment", worklogCommentSecret, "--yes", "--debug"},
+			{"jira", "worklog", "edit", "PROJ-123", "10421", "--comment", worklogCommentSecret, "--yes", "--debug", "--json"},
+			{"jira", "worklog", "delete", "PROJ-123", "10421", "--yes", "--debug"},
+			{"jira", "worklog", "delete", "PROJ-123", "10421", "--yes", "--debug", "--json"},
 		}
 		for _, args := range failedInvocations {
 			fCode, fOut, fErr := runCLI(t, fCfg, fTmp, "", fEnv, args...)
 			if fCode == 0 {
 				t.Fatalf("status %d %v unexpectedly succeeded:\nstdout: %s\nstderr: %s", status, args, fOut, fErr)
 			}
-			for _, secret := range []string{canary, bodySecret, descSecret} {
+			for _, secret := range []string{canary, bodySecret, descSecret, worklogCommentSecret, worklogExistingSecret} {
 				if strings.Contains(fOut, secret) || strings.Contains(fErr, secret) {
 					t.Fatalf("SECRET %q LEAKED on failed status %d %v!\nstdout: %s\nstderr: %s", secret, status, args, fOut, fErr)
 				}
@@ -237,7 +291,7 @@ func TestTokenCanaryStage2WritesAndJournal(t *testing.T) {
 			t.Fatalf("status %d read journal %s: %v", status, fJournalPath, err)
 		}
 		fJText := string(fRawJournal)
-		for _, secret := range []string{canary, bodySecret, descSecret} {
+		for _, secret := range []string{canary, bodySecret, descSecret, worklogCommentSecret, worklogExistingSecret} {
 			if strings.Contains(fJText, secret) {
 				t.Fatalf("SECRET %q LEAKED INTO failed status %d journal.jsonl!\n%s", secret, status, fJText)
 			}

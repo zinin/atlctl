@@ -13,7 +13,7 @@
 
 - `wiki page get -o FILE`: writes **only the page body** (Markdown or storage XHTML) to `FILE`, and writes metadata plus `body: <path> (<bytes> bytes, <lines> lines, <format>)` to `stdout`.
 - `wiki convert -o FILE`: writes the **raw converted body** (Markdown or storage XHTML) atomically (`0600`) to `FILE` in both text and `--json` modes, and prints `written: <path> (<bytes> bytes)` to `stdout` (or a `--json` envelope whose `data` is `{"written": "<path>", "bytes": <n>}`).
-- Other read commands (`jira issue get`, `jira issue history`, `jira search`, `wiki search`, `wiki space list`, `wiki space get`): write the entire output to `FILE` (the JSON envelope with `--json`) and print `written: <path> (<bytes> bytes)` to `stdout`; with `--json`, `stdout` gets an envelope whose `data` is `{"written": "<path>", "bytes": <n>}` instead of that line.
+- Other read commands (`jira issue get`, `jira issue history`, `jira worklog list`, `jira search`, `wiki search`, `wiki space list`, `wiki space get`): write the entire output to `FILE` (the JSON envelope with `--json`) and print `written: <path> (<bytes> bytes)` to `stdout`; with `--json`, `stdout` gets an envelope whose `data` is `{"written": "<path>", "bytes": <n>}` instead of that line.
 - `-o -` is rejected (exit code `2`).
 
 ## `--json` Mode
@@ -37,6 +37,7 @@ All `--json` responses use a versioned envelope:
 - `wiki convert --json` (without `-o`): returns `data: {"format": "storage"|"md", "value": "...", "bytes": <n>}` (omitting `profile` when `--profile` is not passed, and omitting `instance` when no Confluence base URL is provided via `--base-url` or `--profile`).
 - Requested fields (`--fields`) are under `custom_fields` in both `jira issue get --json` and `jira search --json` (`jira search` also keeps `extra_fields` for compatibility).
 - `jira issue history --json`: `{"key", "summary", "total", "shown", "truncated"?, "histories": [{"id", "created", "author": {...} | null, "items": [{"field", "field_id", "field_type", "from", "from_string", "to", "to_string"}]}]}`; `total` counts the issue's history records, `shown` those after filters, and `truncated: true` appears only when Jira returned fewer records than it reported.
+- `jira worklog list --json`: `{"key", "summary", "total", "shown", "truncated"?, "shown_seconds", "shown_formatted", "time_tracking": {"original_estimate", "remaining_estimate", "time_spent", "original_estimate_seconds": <int|null>, "remaining_estimate_seconds": <int|null>, "time_spent_seconds": <int|null>}, "worklogs": [{"id", "issue_id", "author": {...} | null, "update_author": {...} | null, "started", "created", "updated", "time_spent", "time_spent_seconds", "comment", "visibility": {"type", "value"} | null}]}`; `total` counts the issue's worklogs, `shown` those after filters, `shown_seconds`/`shown_formatted` sum the shown entries, `time_tracking.*_seconds` are `null` when unset (`0` for explicit `0m`), and `truncated: true` appears only when Jira returned fewer worklogs than it reported.
 
 ## `--debug`
 

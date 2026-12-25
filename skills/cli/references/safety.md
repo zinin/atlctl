@@ -4,8 +4,9 @@
 
 - **Preview first (`--yes`):** Every command that changes data in Jira or Confluence requires `--yes` (`-y`). Without `--yes`, `atlctl` reads the state needed for validation, prints a preview/diff (never sending mutating POST/PUT/DELETE requests), and exits with code `10`. Local writes (config commands, `-o FILE`, attachment downloads) and read-only POST searches (`jira search`) do not require `--yes`.
 - **`read_only`:** `instances.<url>.read_only: true` rejects any write immediately with exit code `5`, even before preview.
-- **Own-object deletes (exit `5`):** Deletes are restricted to objects created/authored by the authenticated user:
-  - Jira comments & attachments (must belong to target issue; attachment preview lists `!name`/`[^name]`/`[label|^name]` mentions and re-lists after 204).
+- **Own-object edits and deletes (exit `5`):** Jira worklog edits and all object deletions are restricted to objects created/authored by the authenticated user:
+  - Jira worklogs (`edit` and `delete`: author == you and worklog must belong to target issue; use the web UI for other users' worklogs).
+  - Jira comments & attachments (deletes: must belong to target issue; attachment preview lists `!name`/`[^name]`/`[label|^name]` mentions and re-lists after 204).
   - Jira issues (creator == you, `DELETE_ISSUES` permission on issue, no subtasks unless `--with-subtasks` AND every subtask is also created by you).
   - Confluence pages (`history.createdBy` == you and 0 child pages; moves page to trash).
   - Confluence comments & attachments (must belong to target page; attachments re-listed after DELETE to catch silent permission swallows).
@@ -61,6 +62,7 @@ Allow read subcommands and force `ask` whenever `--yes` or a file-write flag (`-
       "Bash(atlctl jira issue transitions *)",
       "Bash(atlctl jira issue history *)",
       "Bash(atlctl jira comment get *)",
+      "Bash(atlctl jira worklog list *)",
       "Bash(atlctl jira project meta *)",
       "Bash(atlctl jira project components *)",
       "Bash(atlctl jira field search *)",
@@ -111,6 +113,7 @@ Add only read command prefixes to `permissions.allow`; write commands (and anyth
       "command(atlctl jira issue transitions)",
       "command(atlctl jira issue history)",
       "command(atlctl jira comment get)",
+      "command(atlctl jira worklog list)",
       "command(atlctl jira project meta)",
       "command(atlctl jira project components)",
       "command(atlctl jira field search)",
@@ -135,7 +138,7 @@ Add only read command prefixes to `permissions.allow`; write commands (and anyth
 }
 ```
 
-Note: Prefix rules cannot exclude flags, so allowing `jira issue get`, `jira issue history`, `jira search`, `wiki page get`, `wiki search`, `wiki space list`, `wiki space get`, `wiki convert`, and the `attachment download` commands also allows `-o FILE`/`--dir DIR` writes of untrusted or converted content to any path the user can write. Leave those commands out of `permissions.allow` if you want them to prompt.
+Note: Prefix rules cannot exclude flags, so allowing `jira issue get`, `jira issue history`, `jira worklog list`, `jira search`, `wiki page get`, `wiki search`, `wiki space list`, `wiki space get`, `wiki convert`, and the `attachment download` commands also allows `-o FILE`/`--dir DIR` writes of untrusted or converted content to any path the user can write. Leave those commands out of `permissions.allow` if you want them to prompt.
 
 ### OpenAI Codex CLI (`~/.codex/rules/default.rules`)
 
@@ -146,6 +149,7 @@ prefix_rule(pattern=["atlctl", "jira", "issue", "get"], decision="allow")
 prefix_rule(pattern=["atlctl", "jira", "issue", "transitions"], decision="allow")
 prefix_rule(pattern=["atlctl", "jira", "issue", "history"], decision="allow")
 prefix_rule(pattern=["atlctl", "jira", "comment", "get"], decision="allow")
+prefix_rule(pattern=["atlctl", "jira", "worklog", "list"], decision="allow")
 prefix_rule(pattern=["atlctl", "jira", "project", "meta"], decision="allow")
 prefix_rule(pattern=["atlctl", "jira", "project", "components"], decision="allow")
 prefix_rule(pattern=["atlctl", "jira", "field", "search"], decision="allow")
@@ -169,6 +173,9 @@ prefix_rule(pattern=["atlctl", "wiki", "convert"], decision="allow")
 prefix_rule(pattern=["atlctl", "jira", "comment", "add"], decision="prompt")
 prefix_rule(pattern=["atlctl", "jira", "comment", "edit"], decision="prompt")
 prefix_rule(pattern=["atlctl", "jira", "comment", "delete"], decision="prompt")
+prefix_rule(pattern=["atlctl", "jira", "worklog", "add"], decision="prompt")
+prefix_rule(pattern=["atlctl", "jira", "worklog", "edit"], decision="prompt")
+prefix_rule(pattern=["atlctl", "jira", "worklog", "delete"], decision="prompt")
 prefix_rule(pattern=["atlctl", "jira", "issue", "create"], decision="prompt")
 prefix_rule(pattern=["atlctl", "jira", "issue", "update"], decision="prompt")
 prefix_rule(pattern=["atlctl", "jira", "issue", "delete"], decision="prompt")
@@ -191,7 +198,7 @@ prefix_rule(pattern=["atlctl", "wiki", "space", "create"], decision="prompt")
 prefix_rule(pattern=["atlctl", "wiki", "space", "update"], decision="prompt")
 ```
 
-Note: Prefix rules cannot exclude flags, so allowing `jira issue get`, `jira issue history`, `jira search`, `wiki page get`, `wiki search`, `wiki space list`, `wiki space get`, `wiki convert`, and the `attachment download` commands also allows `-o FILE`/`--dir DIR` writes of untrusted or converted content to any path the user can write. Omit those rules if you want them to prompt.
+Note: Prefix rules cannot exclude flags, so allowing `jira issue get`, `jira issue history`, `jira worklog list`, `jira search`, `wiki page get`, `wiki search`, `wiki space list`, `wiki space get`, `wiki convert`, and the `attachment download` commands also allows `-o FILE`/`--dir DIR` writes of untrusted or converted content to any path the user can write. Omit those rules if you want them to prompt.
 
 ### OpenCode v2 (`~/.config/opencode/opencode.json` or `opencode.jsonc`)
 
@@ -214,6 +221,7 @@ OpenCode v2 ships with a default base policy of `{ "action": "*", "resource": "*
     { "action": "shell", "resource": "atlctl jira issue transitions *", "effect": "allow" },
     { "action": "shell", "resource": "atlctl jira issue history *", "effect": "allow" },
     { "action": "shell", "resource": "atlctl jira comment get *", "effect": "allow" },
+    { "action": "shell", "resource": "atlctl jira worklog list *", "effect": "allow" },
     { "action": "shell", "resource": "atlctl jira project meta *", "effect": "allow" },
     { "action": "shell", "resource": "atlctl jira project components *", "effect": "allow" },
     { "action": "shell", "resource": "atlctl jira field search *", "effect": "allow" },

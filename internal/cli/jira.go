@@ -20,8 +20,8 @@ import (
 func newJiraCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "jira",
-		Short: "Read and manage Jira Data Center issues, searches, comments, and attachments",
-		Long:  "Interact with Jira Data Center REST API v2: inspect issues, read issue change history, run JQL searches, list or download attachments, and create, update, delete, or transition issues, manage comments and links, and upload or delete attachments (write commands preview changes unless --yes is passed). Target issues by key (PROJ-123) or full Jira URL.",
+		Short: "Read and manage Jira Data Center issues, searches, comments, worklogs, and attachments",
+		Long:  "Interact with Jira Data Center REST API v2: inspect issues, read issue change history, list worklogs, run JQL searches, list or download attachments, and create, update, delete, or transition issues, manage comments, worklogs, and links, and upload or delete attachments (write commands preview changes unless --yes is passed). Target issues by key (PROJ-123) or full Jira URL.",
 	}
 	issueCmd := &cobra.Command{
 		Use:   "issue",
@@ -102,6 +102,7 @@ func newJiraCmd(a *app) *cobra.Command {
 	cmd.AddCommand(
 		issueCmd,
 		commentCmd,
+		newJiraWorklogCmd(a),
 		projectCmd,
 		fieldCmd,
 		linkCmd,

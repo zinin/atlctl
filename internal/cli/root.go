@@ -28,6 +28,7 @@ type Runtime struct {
 	Err       io.Writer
 	Getwd     func() (string, error)
 	LookupEnv func(string) (string, bool)
+	Now       func() time.Time
 }
 
 // DefaultRuntime returns a Runtime wired to the process's stdio and environment.
@@ -38,6 +39,7 @@ func DefaultRuntime() *Runtime {
 		Err:       os.Stderr,
 		Getwd:     os.Getwd,
 		LookupEnv: os.LookupEnv,
+		Now:       time.Now,
 	}
 }
 
@@ -76,6 +78,13 @@ func (a *app) cwd() string {
 	}
 	d, _ := os.Getwd()
 	return d
+}
+
+func (a *app) now() time.Time {
+	if a.rt != nil && a.rt.Now != nil {
+		return a.rt.Now()
+	}
+	return time.Now()
 }
 
 func (a *app) effectiveProfile() string {
@@ -192,6 +201,7 @@ var outputFlagSupportedCommands = map[string]bool{
 	"atlctl jira issue get":     true,
 	"atlctl jira issue history": true,
 	"atlctl jira search":        true,
+	"atlctl jira worklog list":  true,
 	"atlctl wiki convert":       true,
 	"atlctl wiki search":        true,
 	"atlctl wiki page get":      true,

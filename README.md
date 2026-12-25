@@ -10,7 +10,7 @@ Built for coding agents (Claude Code, Codex CLI, Google Antigravity, OpenCode v2
 - **Attachments stay out of LLM context:** Downloads stream directly to disk (`docs/jira-attachments/<KEY>/`, `docs/wiki-attachments/<pageId>-<slug>/`) with symlink and path-traversal guards. Only metadata tables enter stdout.
 - **Data Center REST only:** Jira `/rest/api/2/*` (`POST /rest/api/2/search`, `username=` user search), Confluence DC `/rest/api/*`, `/rest/experimental/content/{id}/version`, `/rest/applinks/1.0/manifest`, `/pages/movepage.action`.
 - **Clean Confluence Markdown:** Lenient XML parsing (`encoding/xml`) + `html-to-markdown/v2` with custom rules for Confluence macros, GFM tables, task lists, mentions, and links — no HTML metadata comments or raw HTML tables.
-- **Safe writes:** Every mutating operation previews without `--yes` (exit code `10`), enforces `read_only`, restricts deletions to your own objects, checks Confluence page versions and lossless Markdown editability, and appends to `journal.jsonl` without bodies or tokens.
+- **Safe writes:** Every mutating operation previews without `--yes` (exit code `10`), enforces `read_only`, restricts worklog edits and object deletions to your own objects, checks Confluence page versions and lossless Markdown editability, and appends to `journal.jsonl` without bodies or tokens.
 - **Single static binary:** Zero CGO, cross-compiled for Linux, macOS, and Windows (`amd64`/`arm64`).
 
 ## Installation
@@ -118,6 +118,7 @@ Read & metadata:
 - `atlctl jira issue history TARGET [--field F]... [--since DATE] [--until DATE] [--author USER]... [--reverse] [-o FILE]`
 - `atlctl jira search JQL [--limit N] [--start N] [--fields LIST] [-o FILE]`
 - `atlctl jira comment get TARGET COMMENT_ID [--rendered]`
+- `atlctl jira worklog list TARGET [--author USER]... [--since DATE] [--until DATE] [--reverse] [-o FILE]`
 - `atlctl jira issue transitions TARGET`
 - `atlctl jira project meta PROJECT [--type TYPE]`
 - `atlctl jira project components PROJECT`
@@ -132,6 +133,9 @@ Write (preview with exit code `10` unless `--yes` is passed):
 - `atlctl jira comment add TARGET (--body T | --body-file F) [--visibility role:NAME|group:NAME]`
 - `atlctl jira comment edit TARGET COMMENT_ID (--body T | --body-file F)`
 - `atlctl jira comment delete TARGET COMMENT_ID`
+- `atlctl jira worklog add TARGET --time DURATION [--started TIMESTAMP] [--comment T | --comment-file F] [--visibility role:NAME|group:NAME] [--adjust-estimate auto|leave|new|manual] [--new-estimate DURATION] [--reduce-by DURATION]`
+- `atlctl jira worklog edit TARGET WORKLOG_ID [--time DURATION] [--started TIMESTAMP] [--comment T | --comment-file F] [--visibility role:NAME|group:NAME] [--adjust-estimate auto|leave|new] [--new-estimate DURATION]`
+- `atlctl jira worklog delete TARGET WORKLOG_ID [--adjust-estimate auto|leave|new|manual] [--new-estimate DURATION] [--increase-by DURATION]`
 - `atlctl jira issue create --project P --type TYPE --summary S [--description T | --description-file F] [--field K=V]... [--fields-json FILE] [--parent KEY] [--assignee U] [--labels a,b] [--components x,y] [--priority N]`
 - `atlctl jira issue update TARGET [--summary S] [--description T | --description-file F] [--field K=V]... [--add-label L]... [--remove-label L]... [--fields-json FILE]`
 - `atlctl jira issue delete TARGET [--with-subtasks]`
