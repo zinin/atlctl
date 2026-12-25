@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-25
+
 ### Added
 - **Jira worklogs:** `jira worklog list|add|edit|delete` commands for inspecting and managing logged time on Jira Data Center issues (`/rest/api/2/issue/{key}/worklog`): `list` with `--author`, `--since`/`--until`, `--reverse`, issue time-tracking summary, `--json` (`schema_version: 1`), and `-o FILE`; `add`, `edit`, and `delete` with strict integer duration validation, required time on `--started`, `--adjust-estimate` modes (`auto`/`leave`/`new`/`manual`; no `manual` on `edit`) calibrated against `/rest/api/2/configuration`, remaining-estimate impact previews, same-day duplicate-entry warnings, own-object ownership enforcement on edits and deletions (exit `5`), Jira wiki markup warnings, `--yes` gate, and `journal.jsonl` logging without comment text.
 
@@ -56,7 +58,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Confluence DC write & version APIs and CLI commands: `wiki page versions`, `wiki page create|update|move|delete|restore`, `wiki comment add|delete`, `wiki label add|remove`, `wiki attachment upload [--replace]|delete` (with optimistic `--base-version`, case-insensitive duplicate title guard, `movepage.action` confirmation polling, and `#1729` post-delete re-list check).
   - Dev-only corpus converter comparison tool (`tools/convdiff`) and finalized Stage 3 skills and documentation.
 
-[Unreleased]: https://github.com/zinin/atlctl/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/zinin/atlctl/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/zinin/atlctl/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/zinin/atlctl/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/zinin/atlctl/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/zinin/atlctl/releases/tag/v0.1.0
