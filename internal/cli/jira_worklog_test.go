@@ -2,7 +2,9 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -702,6 +704,7 @@ type worklogWriteTestServer struct {
 	worklogsGetContentType string
 	worklogsGetLocation    string
 	worklogsGetBody        string
+	worklogsGetBlock       bool
 
 	myselfStatus int
 	myselfBody   string
@@ -822,6 +825,7 @@ func newWorklogWriteTestServer(t *testing.T) *worklogWriteTestServer {
 		wlGetCT := ws.worklogsGetContentType
 		wlGetLoc := ws.worklogsGetLocation
 		wlGetBody := ws.worklogsGetBody
+		wlGetBlock := ws.worklogsGetBlock
 		meStatus := ws.myselfStatus
 		meBody := ws.myselfBody
 		postStatus := ws.postStatus
@@ -857,6 +861,10 @@ func newWorklogWriteTestServer(t *testing.T) *worklogWriteTestServer {
 			_, _ = w.Write([]byte(issueBody))
 
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/2/issue/PROJ-123/worklog":
+			if wlGetBlock {
+				<-r.Context().Done()
+				return
+			}
 			if wlGetLoc != "" {
 				w.Header().Set("Location", wlGetLoc)
 			}
@@ -1000,6 +1008,7 @@ func TestJiraWorklogAddValidationZeroHTTP(t *testing.T) {
 		{"spaces visibility", []string{"PROJ-123", "--time", "30m", "--visibility", "   "}, "invalid_visibility", ""},
 		{"invalid visibility", []string{"PROJ-123", "--time", "30m", "--visibility", "bad"}, "invalid_visibility", ""},
 		{"comment and comment-file", []string{"PROJ-123", "--time", "30m", "--comment", "a", "--comment-file", commentFile}, "conflicting_flags", ""},
+		{"empty comment-file", []string{"PROJ-123", "--time", "30m", "--comment-file", ""}, "invalid_file_path", ""},
 		{"unpaired new-estimate", []string{"PROJ-123", "--time", "30m", "--new-estimate", "2h"}, "invalid_flag_combination", "--adjust-estimate new"},
 		{"adjust new without new-estimate", []string{"PROJ-123", "--time", "30m", "--adjust-estimate", "new"}, "invalid_flag_combination", "--new-estimate"},
 		{"adjust auto with new-estimate", []string{"PROJ-123", "--time", "30m", "--adjust-estimate", "auto", "--new-estimate", "2h"}, "invalid_flag_combination", "--adjust-estimate new"},
@@ -1708,6 +1717,23 @@ func TestJiraWorklogAddConfigAndDuplicateDegradation(t *testing.T) {
 		}
 	})
 
+	t.Run("duplicate_check_worklog_empty_object_fallback", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		ws.worklogsGetBody = "{}"
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "add", "PROJ-123", "--time", "30m",
+		)
+		if code != output.ExitPreview || errOut != "" || !strings.Contains(out, "duplicate check skipped:") {
+			t.Fatalf("worklog empty object fallback preview: code=%d err=%q\n%s", code, errOut, out)
+		}
+		_, muts := ws.snapshot()
+		if len(muts) != 0 {
+			t.Fatalf("worklog empty object fallback preview sent mutations: %+v", muts)
+		}
+	})
+
 	// 6. Duplicate check: non-auth HTTP 500 on Myself skips duplicate check without blocking add or re-fetching issue.
 	t.Run("myself_500_skips_duplicate_check", func(t *testing.T) {
 		ws := newWorklogWriteTestServer(t)
@@ -1820,6 +1846,75 @@ func TestJiraWorklogAddConfigAndDuplicateDegradation(t *testing.T) {
 			t.Fatalf("myself 401 must not send POST, got %+v", muts)
 		}
 	})
+
+	// 10. Duplicate check: timeout on GET .../worklog propagates exit 7 (timeout) with no POST.
+	t.Run("worklog_timeout_propagates", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		ws.worklogsGetBlock = true
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "add", "PROJ-123", "--time", "30m", "--timeout", "1s", "--yes", "--json",
+		)
+		if code != output.ExitNetwork || out != "" {
+			t.Fatalf("worklog timeout: code=%d (want %d) out=%q err=%q", code, output.ExitNetwork, out, errOut)
+		}
+		var errEnv struct {
+			Error struct {
+				Code     string `json:"code"`
+				ExitCode int    `json:"exit_code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(errOut), &errEnv); err != nil {
+			t.Fatalf("invalid error json: %v\n%s", err, errOut)
+		}
+		if errEnv.Error.Code != "timeout" || errEnv.Error.ExitCode != output.ExitNetwork {
+			t.Fatalf("worklog timeout error = %+v, want code=timeout exit=%d", errEnv.Error, output.ExitNetwork)
+		}
+		_, muts := ws.snapshot()
+		if len(muts) != 0 {
+			t.Fatalf("worklog timeout must not send POST, got %+v", muts)
+		}
+	})
+}
+
+func TestIsDegradableNonAuthError(t *testing.T) {
+	activeCtx := context.Background()
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	cases := []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want bool
+	}{
+		{"timeout", activeCtx, output.NewError(output.ExitNetwork, "timeout", "timed out", ""), false},
+		{"network_error", activeCtx, output.NewError(output.ExitNetwork, "network_error", "dial failed", ""), false},
+		{"unauthorized", activeCtx, output.NewError(output.ExitPermission, "unauthorized", "401", ""), false},
+		{"auth_login_redirect", activeCtx, output.NewError(output.ExitPermission, "auth_login_redirect", "login redirect", ""), false},
+		{"plain_error", activeCtx, errors.New("plain error"), false},
+
+		{"forbidden", activeCtx, output.NewError(output.ExitPermission, "forbidden", "403", ""), true},
+		{"not_found", activeCtx, output.NewError(output.ExitNotFound, "not_found", "404", ""), true},
+		{"server_error", activeCtx, output.NewError(output.ExitNetwork, "server_error", "500", ""), true},
+		{"invalid_json", activeCtx, output.NewError(output.ExitError, "invalid_json", "bad json", ""), true},
+		{"invalid_response", activeCtx, output.NewError(output.ExitError, "invalid_response", "bad body", ""), true},
+
+		{"forbidden_canceled", canceledCtx, output.NewError(output.ExitPermission, "forbidden", "403", ""), false},
+		{"not_found_canceled", canceledCtx, output.NewError(output.ExitNotFound, "not_found", "404", ""), false},
+		{"server_error_canceled", canceledCtx, output.NewError(output.ExitNetwork, "server_error", "500", ""), false},
+		{"invalid_json_canceled", canceledCtx, output.NewError(output.ExitError, "invalid_json", "bad json", ""), false},
+		{"invalid_response_canceled", canceledCtx, output.NewError(output.ExitError, "invalid_response", "bad body", ""), false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isDegradableNonAuthError(tc.ctx, tc.err); got != tc.want {
+				t.Fatalf("isDegradableNonAuthError(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
 }
 
 func TestJiraWorklogAddPostAmbiguousFailureHint(t *testing.T) {
@@ -1942,6 +2037,7 @@ func TestJiraWorklogEditValidationOwnershipNoOpAndApply(t *testing.T) {
 			{"zero time", []string{"PROJ-123", "10421", "--time", "0m"}, "invalid_duration", ""},
 			{"date-only started", []string{"PROJ-123", "10421", "--started", "2026-12-24"}, "invalid_started", ""},
 			{"conflicting comment flags", []string{"PROJ-123", "10421", "--comment", "a", "--comment-file", commentFile}, "conflicting_flags", ""},
+			{"empty comment-file", []string{"PROJ-123", "10421", "--comment-file", ""}, "invalid_file_path", ""},
 			{"invalid target", []string{"not-a-key", "10421", "--time", "2h"}, "invalid_jira_target", ""},
 			{"invalid target before missing comment-file", []string{"not-a-key", "10421", "--comment-file", filepath.Join(tmp, "missing.txt")}, "invalid_jira_target", ""},
 		}
@@ -2342,6 +2438,15 @@ func TestJiraWorklogEditValidationOwnershipNoOpAndApply(t *testing.T) {
 		if q.Get("adjustEstimate") != "new" || q.Get("newEstimate") != "2h" {
 			t.Fatalf("unexpected edit query: %q", muts[0].Query)
 		}
+		var putBody map[string]any
+		if err := json.Unmarshal([]byte(muts[0].Body), &putBody); err != nil {
+			t.Fatalf("unmarshal PUT body: %v\n%s", err, muts[0].Body)
+		}
+		if putBody["started"] != "2026-12-24T12:00:00.000+0300" ||
+			putBody["timeSpent"] != "2h" ||
+			putBody["comment"] != secretComment {
+			t.Fatalf("unexpected PUT body: %+v", putBody)
+		}
 
 		var envOut struct {
 			SchemaVersion int `json:"schema_version"`
@@ -2404,8 +2509,20 @@ func TestJiraWorklogEditValidationOwnershipNoOpAndApply(t *testing.T) {
 			jEntry.Details["time_spent_seconds"] != float64(7200) {
 			t.Fatalf("unexpected journal details: %+v", jEntry.Details)
 		}
-		if _, ok := jEntry.Details["updated_fields"].([]any); !ok {
+		jUFRaw, ok := jEntry.Details["updated_fields"].([]any)
+		if !ok {
 			t.Fatalf("journal details missing updated_fields: %+v", jEntry.Details)
+		}
+		jUF := make([]string, 0, len(jUFRaw))
+		for _, item := range jUFRaw {
+			s, ok := item.(string)
+			if !ok {
+				t.Fatalf("journal updated_fields element = %#v, want string", item)
+			}
+			jUF = append(jUF, s)
+		}
+		if !slices.Equal(jUF, []string{"time_spent", "started", "comment"}) {
+			t.Fatalf("journal updated_fields = %q, want [time_spent started comment]", jUF)
 		}
 
 		// Text output check (also verify ANSI sanitization on returned ID).
@@ -2556,6 +2673,212 @@ func TestJiraWorklogEditValidationOwnershipNoOpAndApply(t *testing.T) {
 		_, muts = ws2.snapshot()
 		if len(muts) != 0 {
 			t.Fatalf("degraded 1D noop sent mutations: %+v", muts)
+		}
+	})
+
+	t.Run("started_subminute_change_preview_shows_seconds", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		ws.worklogGetBody = strings.Replace(ws.worklogGetBody, "2026-12-24T10:00:00.000+0300", "2026-12-25T11:45:37.000+0300", 1)
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "edit", "PROJ-123", "10421",
+			"--started", "2026-12-25 11:45",
+		)
+		if code != output.ExitPreview || errOut != "" {
+			t.Fatalf("subminute started preview: code=%d (want %d) err=%q\nout:\n%s", code, output.ExitPreview, errOut, out)
+		}
+		want := "Started: 2026-12-25T11:45:37+03:00 -> 2026-12-25T11:45:00+03:00"
+		if !strings.Contains(out, want) {
+			t.Fatalf("subminute started preview missing %q:\n%s", want, out)
+		}
+		_, muts := ws.snapshot()
+		if len(muts) != 0 {
+			t.Fatalf("preview sent mutations: %+v", muts)
+		}
+	})
+
+	t.Run("non_time_edit_explicit_adjust_and_started_only", func(t *testing.T) {
+		t.Run("comment_with_adjust_new", func(t *testing.T) {
+			ws := newWorklogWriteTestServer(t)
+			cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+			code, _, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+				"jira", "worklog", "edit", "PROJ-123", "10421",
+				"--comment", "New note",
+				"--adjust-estimate", "new",
+				"--new-estimate", "2h",
+				"--yes",
+			)
+			if code != 0 || errOut != "" {
+				t.Fatalf("edit comment + adjust new: code=%d err=%q", code, errOut)
+			}
+			_, muts := ws.snapshot()
+			if len(muts) != 1 || muts[0].Method != http.MethodPut {
+				t.Fatalf("expected 1 PUT, got %+v", muts)
+			}
+			q, _ := url.ParseQuery(muts[0].Query)
+			if q.Get("adjustEstimate") != "new" || q.Get("newEstimate") != "2h" {
+				t.Fatalf("unexpected query: %q", muts[0].Query)
+			}
+		})
+
+		t.Run("comment_with_adjust_auto", func(t *testing.T) {
+			ws := newWorklogWriteTestServer(t)
+			cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+			code, _, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+				"jira", "worklog", "edit", "PROJ-123", "10421",
+				"--comment", "New note",
+				"--adjust-estimate", "auto",
+				"--yes",
+			)
+			if code != 0 || errOut != "" {
+				t.Fatalf("edit comment + adjust auto: code=%d err=%q", code, errOut)
+			}
+			_, muts := ws.snapshot()
+			if len(muts) != 1 || muts[0].Method != http.MethodPut {
+				t.Fatalf("expected 1 PUT, got %+v", muts)
+			}
+			q, _ := url.ParseQuery(muts[0].Query)
+			if q.Get("adjustEstimate") != "auto" {
+				t.Fatalf("unexpected query: %q", muts[0].Query)
+			}
+		})
+
+		t.Run("started_only_sends_leave_and_started_body", func(t *testing.T) {
+			ws := newWorklogWriteTestServer(t)
+			cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+			code, _, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+				"jira", "worklog", "edit", "PROJ-123", "10421",
+				"--started", "2026-12-24 12:00",
+				"--yes",
+			)
+			if code != 0 || errOut != "" {
+				t.Fatalf("edit started only: code=%d err=%q", code, errOut)
+			}
+			_, muts := ws.snapshot()
+			if len(muts) != 1 || muts[0].Method != http.MethodPut {
+				t.Fatalf("expected 1 PUT, got %+v", muts)
+			}
+			q, _ := url.ParseQuery(muts[0].Query)
+			if q.Get("adjustEstimate") != "leave" {
+				t.Fatalf("unexpected query: %q, want adjustEstimate=leave", muts[0].Query)
+			}
+			var body map[string]any
+			if err := json.Unmarshal([]byte(muts[0].Body), &body); err != nil {
+				t.Fatalf("unmarshal PUT body: %v\n%s", err, muts[0].Body)
+			}
+			if body["started"] != "2026-12-24T12:00:00.000+0300" {
+				t.Fatalf("PUT body.started = %#v, want 2026-12-24T12:00:00.000+0300", body["started"])
+			}
+			if _, hasTime := body["timeSpent"]; hasTime {
+				t.Fatalf("started-only edit must omit timeSpent, got %#v", body)
+			}
+			if _, hasComment := body["comment"]; hasComment {
+				t.Fatalf("started-only edit must omit comment, got %#v", body)
+			}
+		})
+	})
+
+	t.Run("put_404_normalized", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		ws.putStatus = http.StatusNotFound
+		ws.putBody = `{"errorMessages":[],"errors":{}}`
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "edit", "PROJ-123", "10421", "--time", "2h", "--yes", "--json",
+		)
+		if code != output.ExitNotFound || out != "" {
+			t.Fatalf("PUT 404: code=%d (want %d) out=%q err=%q", code, output.ExitNotFound, out, errOut)
+		}
+		var errEnv struct {
+			Error struct {
+				Code     string `json:"code"`
+				ExitCode int    `json:"exit_code"`
+				Message  string `json:"message"`
+				Hint     string `json:"hint"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(errOut), &errEnv); err != nil {
+			t.Fatalf("invalid error json: %v\n%s", err, errOut)
+		}
+		if errEnv.Error.Code != "not_found" ||
+			errEnv.Error.ExitCode != output.ExitNotFound ||
+			errEnv.Error.Message != "worklog 10421 not found on PROJ-123" ||
+			errEnv.Error.Hint != "list worklogs with 'atlctl jira worklog list PROJ-123'" {
+			t.Fatalf("unexpected PUT 404 error: %+v", errEnv.Error)
+		}
+		_, muts := ws.snapshot()
+		if len(muts) != 1 || muts[0].Method != http.MethodPut {
+			t.Fatalf("expected 1 PUT mutation, got %+v", muts)
+		}
+	})
+
+	t.Run("noop_started_subsecond_truncation", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		ws.worklogGetBody = strings.Replace(ws.worklogGetBody, "2026-12-24T10:00:00.000+0300", "2026-12-24T10:00:00.500+0300", 1)
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "edit", "PROJ-123", "10421",
+			"--started", "2026-12-24T10:00:00+03:00",
+		)
+		if code != 0 || errOut != "" || !strings.Contains(out, "No changes:") {
+			t.Fatalf("subsecond noop: code=%d out=%q err=%q", code, out, errOut)
+		}
+		_, muts := ws.snapshot()
+		if len(muts) != 0 {
+			t.Fatalf("subsecond noop sent mutations: %+v", muts)
+		}
+	})
+
+	t.Run("noop_with_adjust_leave_and_auto", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		for _, mode := range []string{"leave", "auto"} {
+			ws.reset()
+			code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+				"jira", "worklog", "edit", "PROJ-123", "10421",
+				"--time", "1h",
+				"--adjust-estimate", mode,
+				"--yes",
+			)
+			if code != 0 || errOut != "" || !strings.Contains(out, "No changes:") {
+				t.Fatalf("noop + adjust %s: code=%d out=%q err=%q", mode, code, out, errOut)
+			}
+			_, muts := ws.snapshot()
+			if len(muts) != 0 {
+				t.Fatalf("noop + adjust %s sent mutations: %+v", mode, muts)
+			}
+		}
+	})
+
+	t.Run("comment_file_stdin_normalizes_crlf", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, _, errOut := runCLIWithNow(t, cfgPath, tmp, "Line 1\r\nLine 2\r\n", nil, fixedWorklogAddNow,
+			"jira", "worklog", "edit", "PROJ-123", "10421",
+			"--comment-file", "-",
+			"--yes",
+		)
+		if code != 0 || errOut != "" {
+			t.Fatalf("edit stdin comment: code=%d err=%q", code, errOut)
+		}
+		_, muts := ws.snapshot()
+		if len(muts) != 1 || muts[0].Method != http.MethodPut {
+			t.Fatalf("expected 1 PUT, got %+v", muts)
+		}
+		var body map[string]any
+		if err := json.Unmarshal([]byte(muts[0].Body), &body); err != nil {
+			t.Fatalf("unmarshal PUT body: %v\n%s", err, muts[0].Body)
+		}
+		if body["comment"] != "Line 1\nLine 2\n" {
+			t.Fatalf("PUT body.comment = %q, want %q", body["comment"], "Line 1\nLine 2\n")
 		}
 	})
 }
@@ -2955,6 +3278,222 @@ func TestJiraWorklogDeleteValidationOwnershipPreviewAndApply(t *testing.T) {
 		)
 		if code != output.ExitError || out != "" || !strings.Contains(errOut, `"time_tracking_disabled"`) {
 			t.Fatalf("delete time_tracking_disabled: code=%d out=%q err=%q", code, out, errOut)
+		}
+	})
+
+	t.Run("delete_404_normalized", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		ws.deleteStatus = http.StatusNotFound
+		ws.deleteBody = `{"errorMessages":[],"errors":{}}`
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "delete", "PROJ-123", "10421", "--yes", "--json",
+		)
+		if code != output.ExitNotFound || out != "" {
+			t.Fatalf("DELETE 404: code=%d (want %d) out=%q err=%q", code, output.ExitNotFound, out, errOut)
+		}
+		var errEnv struct {
+			Error struct {
+				Code     string `json:"code"`
+				ExitCode int    `json:"exit_code"`
+				Message  string `json:"message"`
+				Hint     string `json:"hint"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(errOut), &errEnv); err != nil {
+			t.Fatalf("invalid error json: %v\n%s", err, errOut)
+		}
+		if errEnv.Error.Code != "not_found" ||
+			errEnv.Error.ExitCode != output.ExitNotFound ||
+			errEnv.Error.Message != "worklog 10421 not found on PROJ-123" ||
+			errEnv.Error.Hint != "list worklogs with 'atlctl jira worklog list PROJ-123'" {
+			t.Fatalf("unexpected DELETE 404 error: %+v", errEnv.Error)
+		}
+		_, muts := ws.snapshot()
+		if len(muts) != 1 || muts[0].Method != http.MethodDelete {
+			t.Fatalf("expected 1 DELETE mutation, got %+v", muts)
+		}
+	})
+}
+
+func TestJiraWorklogWriteErrorJournalDetails(t *testing.T) {
+	tmp := t.TempDir()
+
+	readSingleJournal := func(t *testing.T, stateDir, secretMarker string) struct {
+		Command  string         `json:"command"`
+		Target   string         `json:"target"`
+		Result   string         `json:"result"`
+		ExitCode int            `json:"exit_code"`
+		Details  map[string]any `json:"details"`
+	} {
+		t.Helper()
+		rawJournal, err := os.ReadFile(filepath.Join(stateDir, "atlctl", "journal.jsonl"))
+		if err != nil {
+			t.Fatalf("read journal: %v", err)
+		}
+		rawStr := string(rawJournal)
+		if strings.Contains(rawStr, secretMarker) || strings.Contains(rawStr, `"comment":`) {
+			t.Fatalf("journal leaked secret comment or comment key:\n%s", rawStr)
+		}
+		var entry struct {
+			Command  string         `json:"command"`
+			Target   string         `json:"target"`
+			Result   string         `json:"result"`
+			ExitCode int            `json:"exit_code"`
+			Details  map[string]any `json:"details"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(rawStr)), &entry); err != nil {
+			t.Fatalf("unmarshal journal: %v\n%s", err, rawStr)
+		}
+		if _, hasCommentKey := entry.Details["comment"]; hasCommentKey {
+			t.Fatalf("journal details must not contain comment key: %+v", entry.Details)
+		}
+		return entry
+	}
+
+	t.Run("add_default_started_and_manual_reduce_by", func(t *testing.T) {
+		const secretMarker = "SECRET_ADD_ERROR_COMMENT_1101"
+		ws := newWorklogWriteTestServer(t)
+		ws.postStatus = http.StatusInternalServerError
+		ws.postBody = `{"errorMessages":["boom"]}`
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+		stateDir := filepath.Join(tmp, "err-add-state")
+		env := map[string]string{"XDG_STATE_HOME": stateDir}
+
+		code, _, _ := runCLIWithNow(t, cfgPath, tmp, "", env, fixedWorklogAddNow,
+			"jira", "worklog", "add", "PROJ-123",
+			"--time", "30m",
+			"--comment", secretMarker,
+			"--visibility", "role:Developers",
+			"--adjust-estimate", "manual",
+			"--reduce-by", "15m",
+			"--yes",
+		)
+		if code != output.ExitNetwork {
+			t.Fatalf("add 500: exit=%d, want %d", code, output.ExitNetwork)
+		}
+		j := readSingleJournal(t, stateDir, secretMarker)
+		if j.Command != "jira worklog add" || j.Target != "PROJ-123" || j.Result != "error" || j.ExitCode != output.ExitNetwork {
+			t.Fatalf("unexpected journal entry: %+v", j)
+		}
+		if j.Details["time_spent"] != "30m" ||
+			j.Details["time_spent_seconds"] != float64(1800) ||
+			j.Details["started"] != "2026-12-25T11:45:37+03:00" ||
+			j.Details["adjust_estimate"] != "manual" ||
+			j.Details["reduce_by"] != "15m" ||
+			j.Details["visibility"] != "role:Developers" {
+			t.Fatalf("unexpected add error journal details: %+v", j.Details)
+		}
+		if _, hasID := j.Details["worklog_id"]; hasID {
+			t.Fatalf("failed add must not record worklog_id: %+v", j.Details)
+		}
+	})
+
+	t.Run("add_unknown_seconds_and_new_estimate", func(t *testing.T) {
+		const secretMarker = "SECRET_ADD_ERROR_COMMENT_1102"
+		ws := newWorklogWriteTestServer(t)
+		ws.configStatus = http.StatusForbidden
+		ws.configBody = `{"errorMessages":["forbidden"]}`
+		ws.postStatus = http.StatusInternalServerError
+		ws.postBody = `{"errorMessages":["boom"]}`
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+		stateDir := filepath.Join(tmp, "err-add-unknown-state")
+		env := map[string]string{"XDG_STATE_HOME": stateDir}
+
+		code, _, _ := runCLIWithNow(t, cfgPath, tmp, "", env, fixedWorklogAddNow,
+			"jira", "worklog", "add", "PROJ-123",
+			"--time", "1d",
+			"--comment", secretMarker,
+			"--adjust-estimate", "new",
+			"--new-estimate", "2h",
+			"--yes",
+		)
+		if code != output.ExitNetwork {
+			t.Fatalf("add 500 (unknown seconds): exit=%d, want %d", code, output.ExitNetwork)
+		}
+		j := readSingleJournal(t, stateDir, secretMarker)
+		if j.Result != "error" || j.ExitCode != output.ExitNetwork {
+			t.Fatalf("unexpected journal entry: %+v", j)
+		}
+		if j.Details["time_spent"] != "1d" ||
+			j.Details["started"] != "2026-12-25T11:45:37+03:00" ||
+			j.Details["adjust_estimate"] != "new" ||
+			j.Details["new_estimate"] != "2h" {
+			t.Fatalf("unexpected add error journal details: %+v", j.Details)
+		}
+		if _, hasSec := j.Details["time_spent_seconds"]; hasSec {
+			t.Fatalf("unknown seconds must omit time_spent_seconds: %+v", j.Details)
+		}
+	})
+
+	t.Run("edit_500_records_details", func(t *testing.T) {
+		const secretMarker = "SECRET_EDIT_ERROR_COMMENT_2201"
+		ws := newWorklogWriteTestServer(t)
+		ws.putStatus = http.StatusInternalServerError
+		ws.putBody = `{"errorMessages":["boom"]}`
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+		stateDir := filepath.Join(tmp, "err-edit-state")
+		env := map[string]string{"XDG_STATE_HOME": stateDir}
+
+		code, _, _ := runCLIWithNow(t, cfgPath, tmp, "", env, fixedWorklogAddNow,
+			"jira", "worklog", "edit", "PROJ-123", "10421",
+			"--time", "2h",
+			"--comment", secretMarker,
+			"--adjust-estimate", "new",
+			"--new-estimate", "1h",
+			"--yes",
+		)
+		if code != output.ExitNetwork {
+			t.Fatalf("edit 500: exit=%d, want %d", code, output.ExitNetwork)
+		}
+		j := readSingleJournal(t, stateDir, secretMarker)
+		if j.Command != "jira worklog edit" || j.Target != "PROJ-123/10421" || j.Result != "error" || j.ExitCode != output.ExitNetwork {
+			t.Fatalf("unexpected journal entry: %+v", j)
+		}
+		if j.Details["worklog_id"] != "10421" ||
+			j.Details["adjust_estimate"] != "new" ||
+			j.Details["new_estimate"] != "1h" ||
+			j.Details["time_spent"] != "2h" ||
+			j.Details["time_spent_seconds"] != float64(7200) ||
+			j.Details["visibility"] != "role:Developers" {
+			t.Fatalf("unexpected edit error journal details: %+v", j.Details)
+		}
+		ufRaw, ok := j.Details["updated_fields"].([]any)
+		if !ok || len(ufRaw) != 2 || ufRaw[0] != "time_spent" || ufRaw[1] != "comment" {
+			t.Fatalf("unexpected updated_fields: %#v", j.Details["updated_fields"])
+		}
+	})
+
+	t.Run("delete_500_records_details", func(t *testing.T) {
+		const secretMarker = "SECRET_DELETE_ERROR_COMMENT_3301"
+		ws := newWorklogWriteTestServer(t)
+		ws.worklogGetBody = strings.Replace(ws.worklogGetBody, "Initial work", secretMarker, 1)
+		ws.deleteStatus = http.StatusInternalServerError
+		ws.deleteBody = `{"errorMessages":["boom"]}`
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+		stateDir := filepath.Join(tmp, "err-delete-state")
+		env := map[string]string{"XDG_STATE_HOME": stateDir}
+
+		code, _, _ := runCLIWithNow(t, cfgPath, tmp, "", env, fixedWorklogAddNow,
+			"jira", "worklog", "delete", "PROJ-123", "10421",
+			"--adjust-estimate", "manual",
+			"--increase-by", "30m",
+			"--yes",
+		)
+		if code != output.ExitNetwork {
+			t.Fatalf("delete 500: exit=%d, want %d", code, output.ExitNetwork)
+		}
+		j := readSingleJournal(t, stateDir, secretMarker)
+		if j.Command != "jira worklog delete" || j.Target != "PROJ-123/10421" || j.Result != "error" || j.ExitCode != output.ExitNetwork {
+			t.Fatalf("unexpected journal entry: %+v", j)
+		}
+		if j.Details["worklog_id"] != "10421" ||
+			j.Details["time_spent"] != "1h" ||
+			j.Details["time_spent_seconds"] != float64(3600) ||
+			j.Details["adjust_estimate"] != "manual" ||
+			j.Details["increase_by"] != "30m" {
+			t.Fatalf("unexpected delete error journal details: %+v", j.Details)
 		}
 	})
 }

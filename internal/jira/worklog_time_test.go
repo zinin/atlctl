@@ -824,3 +824,21 @@ func TestWorklogTypesJSONAndStartedTime(t *testing.T) {
 		t.Fatalf("time_spent_seconds = (%v, exists=%v), want (0, true)", val, exists)
 	}
 }
+
+func TestCanonicalizeDuration(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{" \t\r\n ", ""},
+		{"1h 30m", "1h 30m"},
+		{"  1D\t 2H\n30M  ", "1d 2h 30m"},
+		{"1H\u00a030M", "1h\u00a030m"},
+	}
+	for _, tc := range cases {
+		if got := CanonicalizeDuration(tc.in); got != tc.want {
+			t.Errorf("CanonicalizeDuration(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

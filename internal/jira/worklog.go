@@ -185,6 +185,10 @@ func (c *Client) GetIssueWorklogs(ctx context.Context, key string) (*WorklogsPag
 	if _, err := c.http.GetJSON(ctx, path, &raw); err != nil {
 		return nil, err
 	}
+	if raw.Worklogs == nil {
+		return nil, output.NewError(output.ExitError, "invalid_response",
+			fmt.Sprintf("Jira returned no worklog list for %s", key), "")
+	}
 
 	worklogs := make([]Worklog, 0, len(raw.Worklogs))
 	allStartedParsed := true
@@ -310,6 +314,10 @@ func (c *Client) GetWorklog(ctx context.Context, key, worklogID string) (*Worklo
 		return nil, err
 	}
 	wl := raw.toWorklog()
+	if strings.TrimSpace(wl.ID) == "" {
+		return nil, output.NewError(output.ExitError, "invalid_response",
+			fmt.Sprintf("Jira returned no data for worklog %s", id), "")
+	}
 	return &wl, nil
 }
 

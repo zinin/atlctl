@@ -211,11 +211,7 @@ func formatWorklogsText(res profile.Resolved, w *jira.WorklogsResult) string {
 		b.WriteString(tbl.Render(""))
 	}
 
-	shownFmt, _ := output.OneLine(w.ShownFormatted, 0)
-	if shownFmt == "" {
-		shownFmt = jira.FormatDurationHM(w.ShownSeconds)
-	}
-	fmt.Fprintf(&b, "shown %d of %d worklogs (total shown: %s)\n", w.Shown, w.Total, shownFmt)
+	fmt.Fprintf(&b, "shown %d of %d worklogs (total shown: %s)\n", w.Shown, w.Total, w.ShownFormatted)
 	fmt.Fprintf(&b, "Time tracking: Original: %s | Logged: %s | Remaining: %s\n",
 		formatTimeTrackingPart(w.TimeTracking.OriginalEstimate, w.TimeTracking.OriginalEstimateSeconds),
 		formatTimeTrackingPart(w.TimeTracking.TimeSpent, w.TimeTracking.TimeSpentSeconds),
@@ -485,6 +481,23 @@ func newJiraWorklogAddCmd(a *app) *cobra.Command {
 						c := comment
 						commentPtr = &c
 					}
+					details := map[string]any{
+						"time_spent":      parsedTime.Raw,
+						"started":         startedRFC3339,
+						"adjust_estimate": adjust.Mode,
+					}
+					if parsedTime.KnownSeconds {
+						details["time_spent_seconds"] = parsedTime.Seconds
+					}
+					if adjust.NewEstimate != "" {
+						details["new_estimate"] = adjust.NewEstimate
+					}
+					if adjust.ReduceBy != "" {
+						details["reduce_by"] = adjust.ReduceBy
+					}
+					if vis != nil {
+						details["visibility"] = fmt.Sprintf("%s:%s", vis.Type, vis.Value)
+					}
 					created, err := jc.AddWorklog(cmd.Context(), target.Key, jira.AddWorklogInput{
 						TimeSpent:  parsedTime.Raw,
 						Started:    started,
@@ -496,7 +509,7 @@ func newJiraWorklogAddCmd(a *app) *cobra.Command {
 						if isAmbiguousWorklogPostError(err) {
 							err = appendErrorHint(err, fmt.Sprintf("check 'atlctl jira worklog list %s' before retrying to avoid duplicate worklogs", target.Key))
 						}
-						return nil, nil, nil, err
+						return nil, details, nil, err
 					}
 
 					resStarted := created.Started
@@ -522,22 +535,10 @@ func newJiraWorklogAddCmd(a *app) *cobra.Command {
 						"time_spent_seconds": resTimeSpentSec,
 						"adjust_estimate":    adjust.Mode,
 					}
-					details := map[string]any{
-						"worklog_id":         created.ID,
-						"time_spent":         resTimeSpent,
-						"time_spent_seconds": resTimeSpentSec,
-						"started":            resStarted,
-						"adjust_estimate":    adjust.Mode,
-					}
-					if adjust.NewEstimate != "" {
-						details["new_estimate"] = adjust.NewEstimate
-					}
-					if adjust.ReduceBy != "" {
-						details["reduce_by"] = adjust.ReduceBy
-					}
-					if vis != nil {
-						details["visibility"] = fmt.Sprintf("%s:%s", vis.Type, vis.Value)
-					}
+					details["worklog_id"] = created.ID
+					details["time_spent"] = resTimeSpent
+					details["time_spent_seconds"] = resTimeSpentSec
+					details["started"] = resStarted
 					render := func() string {
 						cleanID, _ := output.OneLine(created.ID, 0)
 						cleanSpent, _ := output.OneLine(resTimeSpent, 0)
@@ -772,10 +773,6 @@ func normalizeWorklogNotFound(err error, issueKey, worklogID string) error {
 	return err
 }
 
-func normalizeSpaces(s string) string {
-	return strings.Join(strings.Fields(s), " ")
-}
-
 func newJiraWorklogEditCmd(a *app) *cobra.Command {
 	var (
 		timeFlag        string
@@ -919,7 +916,7 @@ func newJiraWorklogEditCmd(a *app) *cobra.Command {
 				if parsedTime.KnownSeconds {
 					timeChanged = parsedTime.Seconds != existing.TimeSpentSeconds
 				} else {
-					timeChanged = !strings.EqualFold(parsedTime.Raw, normalizeSpaces(existing.TimeSpent))
+					timeChanged = parsedTime.Raw != jira.CanonicalizeDuration(existing.TimeSpent)
 				}
 			}
 
@@ -1027,7 +1024,13 @@ func newJiraWorklogEditCmd(a *app) *cobra.Command {
 				if cleanOldStarted == "" {
 					cleanOldStarted = "—"
 				}
-				newStartedDisp := output.FormatTime(parsedStarted.Format(time.RFC3339))
+				newStartedRFC3339 := parsedStarted.Format(time.RFC3339)
+				newStartedDisp := output.FormatTime(newStartedRFC3339)
+				// Minute precision would hide a shift of seconds; fall back to RFC 3339.
+				if cleanOldStarted == newStartedDisp {
+					cleanOldStarted, _ = output.OneLine(existing.Started, 0)
+					newStartedDisp = newStartedRFC3339
+				}
 				fmt.Fprintf(&previewBody, "Started: %s -> %s\n", cleanOldStarted, newStartedDisp)
 			}
 			if visChanged {
@@ -1120,9 +1123,27 @@ func newJiraWorklogEditCmd(a *app) *cobra.Command {
 						in.Comment = &c
 					}
 
+					details := map[string]any{
+						"worklog_id":      worklogID,
+						"updated_fields":  updatedFields,
+						"adjust_estimate": effectiveAdjust.Mode,
+					}
+					if timeChanged {
+						details["time_spent"] = parsedTime.Raw
+						if parsedTime.KnownSeconds {
+							details["time_spent_seconds"] = parsedTime.Seconds
+						}
+					}
+					if effectiveAdjust.NewEstimate != "" {
+						details["new_estimate"] = effectiveAdjust.NewEstimate
+					}
+					if effectiveVis != nil {
+						details["visibility"] = fmt.Sprintf("%s:%s", effectiveVis.Type, effectiveVis.Value)
+					}
+
 					updated, err := jc.EditWorklog(cmd.Context(), target.Key, worklogID, in)
 					if err != nil {
-						return nil, nil, nil, normalizeWorklogNotFound(err, target.Key, worklogID)
+						return nil, details, nil, normalizeWorklogNotFound(err, target.Key, worklogID)
 					}
 
 					resStarted := updated.Started
@@ -1161,20 +1182,10 @@ func newJiraWorklogEditCmd(a *app) *cobra.Command {
 						"updated_fields":     updatedFields,
 						"adjust_estimate":    effectiveAdjust.Mode,
 					}
-					details := map[string]any{
-						"worklog_id":      updated.ID,
-						"updated_fields":  updatedFields,
-						"adjust_estimate": effectiveAdjust.Mode,
-					}
+					details["worklog_id"] = updated.ID
 					if timeChanged {
 						details["time_spent"] = resTimeSpent
 						details["time_spent_seconds"] = resTimeSpentSec
-					}
-					if effectiveAdjust.NewEstimate != "" {
-						details["new_estimate"] = effectiveAdjust.NewEstimate
-					}
-					if effectiveVis != nil {
-						details["visibility"] = fmt.Sprintf("%s:%s", effectiveVis.Type, effectiveVis.Value)
 					}
 					render := func() string {
 						cleanID, _ := output.OneLine(updated.ID, 0)
@@ -1372,17 +1383,6 @@ func newJiraWorklogDeleteCmd(a *app) *cobra.Command {
 					return output.RenderPreviewText(res.ProfileName, config.DisplayHost(res.InstanceURL), op, previewBody.String(), nil)
 				},
 				Execute: func() (any, map[string]any, func() string, error) {
-					if err := jc.DeleteWorklog(cmd.Context(), target.Key, worklogID, jira.DeleteWorklogInput{
-						Adjust: adjust,
-					}); err != nil {
-						return nil, nil, nil, normalizeWorklogNotFound(err, target.Key, worklogID)
-					}
-					result := map[string]any{
-						"deleted":         true,
-						"issue":           target.Key,
-						"worklog_id":      worklogID,
-						"adjust_estimate": adjust.Mode,
-					}
 					details := map[string]any{
 						"worklog_id":         worklogID,
 						"time_spent":         resTimeSpent,
@@ -1394,6 +1394,17 @@ func newJiraWorklogDeleteCmd(a *app) *cobra.Command {
 					}
 					if adjust.IncreaseBy != "" {
 						details["increase_by"] = adjust.IncreaseBy
+					}
+					if err := jc.DeleteWorklog(cmd.Context(), target.Key, worklogID, jira.DeleteWorklogInput{
+						Adjust: adjust,
+					}); err != nil {
+						return nil, details, nil, normalizeWorklogNotFound(err, target.Key, worklogID)
+					}
+					result := map[string]any{
+						"deleted":         true,
+						"issue":           target.Key,
+						"worklog_id":      worklogID,
+						"adjust_estimate": adjust.Mode,
 					}
 					render := func() string {
 						return output.FormatHeader(res.ProfileName, config.DisplayHost(res.InstanceURL)) + "\n" +

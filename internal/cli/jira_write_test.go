@@ -788,7 +788,7 @@ func TestJiraAttachmentDeleteStillPresent(t *testing.T) {
 	}
 }
 
-func TestJiraAllTenWriteCommandsReadOnlyNoRequests(t *testing.T) {
+func TestJiraAllWriteCommandsReadOnlyNoRequests(t *testing.T) {
 	ws := newWriteTestServer(t)
 	defer ws.srv.Close()
 	roCfg := writeTestConfig(t, ws.srv.URL, true, "tok")

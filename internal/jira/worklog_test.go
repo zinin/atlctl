@@ -358,6 +358,31 @@ func TestGetIssueWorklogs(t *testing.T) {
 		}
 	})
 
+	t.Run("missing_worklogs_returns_invalid_response", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{name: "empty_object", body: `{}`},
+			{name: "empty_body", body: ``},
+			{name: "total_only", body: `{"total":0}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				c := newWorklogTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(tc.body))
+				})
+				page, err := c.GetIssueWorklogs(ctx, "PROJ-123")
+				if page != nil {
+					t.Fatalf("expected nil page, got %+v", page)
+				}
+				ce := assertCLIError(t, err, output.ExitError, "invalid_response")
+				assertNoCLIFlags(t, ce)
+			})
+		}
+	})
+
 	t.Run("propagates_http_error", func(t *testing.T) {
 		c := newWorklogTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -824,6 +849,30 @@ func TestGetWorklog(t *testing.T) {
 		}
 		if hits != 0 {
 			t.Fatalf("invalid worklogID triggered %d HTTP requests, want 0", hits)
+		}
+	})
+
+	t.Run("missing_id_returns_invalid_response", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{name: "empty_object", body: `{}`},
+			{name: "empty_body", body: ``},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				c := newWorklogTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(tc.body))
+				})
+				wl, err := c.GetWorklog(ctx, "PROJ-123", "10421")
+				if wl != nil {
+					t.Fatalf("expected nil worklog, got %+v", wl)
+				}
+				ce := assertCLIError(t, err, output.ExitError, "invalid_response")
+				assertNoCLIFlags(t, ce)
+			})
 		}
 	})
 }

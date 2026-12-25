@@ -447,11 +447,8 @@ func FindDuplicateWorklogs(existing []Worklog, me *User, started time.Time, dur 
 	}
 
 	loc := started.Location()
-	if loc == nil {
-		loc = time.Local
-	}
 	targetY, targetM, targetD := started.Date()
-	targetRaw := canonicalizeDurationSpaces(dur.Raw)
+	targetRaw := CanonicalizeDuration(dur.Raw)
 
 	type matchedEntry struct {
 		wl        Worklog
@@ -483,7 +480,7 @@ func FindDuplicateWorklogs(existing []Worklog, me *User, started time.Time, dur 
 				continue
 			}
 		} else {
-			if targetRaw == "" || canonicalizeDurationSpaces(wl.TimeSpent) != targetRaw {
+			if targetRaw == "" || CanonicalizeDuration(wl.TimeSpent) != targetRaw {
 				continue
 			}
 		}
@@ -539,7 +536,9 @@ func splitASCIIWhitespace(s string) []string {
 	return strings.FieldsFunc(s, isASCIIWhitespace)
 }
 
-func canonicalizeDurationSpaces(s string) string {
+// CanonicalizeDuration collapses ASCII whitespace runs to single spaces and
+// lowercases a Jira duration string for comparison.
+func CanonicalizeDuration(s string) string {
 	tokens := splitASCIIWhitespace(s)
 	for i, tok := range tokens {
 		tokens[i] = strings.ToLower(tok)
