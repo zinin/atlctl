@@ -353,27 +353,21 @@ func newJiraWorklogAddCmd(a *app) *cobra.Command {
 				return err
 			}
 
-			// 4. Fetch worklogs (reusing Summary & TimeTracking) + Myself for duplicate warnings.
-			var (
-				summary     string
-				tt          jira.TimeTracking
-				dupWarnings []string
-			)
-			wlRes, wlErr := jc.GetWorklogs(cmd.Context(), target.Key, jira.WorklogListOptions{})
+			// 4. Fetch issue summary/timetracking first, then worklogs + Myself for duplicate warnings.
+			summary, tt, err := jc.GetIssueTimeTracking(cmd.Context(), target.Key)
+			if err != nil {
+				return withAuthHint(err, res.InstanceURL)
+			}
+
+			var dupWarnings []string
+			wlPage, wlErr := jc.GetIssueWorklogs(cmd.Context(), target.Key)
 			if wlErr != nil {
 				if !isDegradableNonAuthError(cmd.Context(), wlErr) {
 					return withAuthHint(wlErr, res.InstanceURL)
 				}
-				var ttErr error
-				summary, tt, ttErr = jc.GetIssueTimeTracking(cmd.Context(), target.Key)
-				if ttErr != nil {
-					return withAuthHint(ttErr, res.InstanceURL)
-				}
 				reason, _ := output.OneLine(wlErr.Error(), 200)
 				dupWarnings = append(dupWarnings, fmt.Sprintf("duplicate check skipped: %s", reason))
 			} else {
-				summary = wlRes.Summary
-				tt = wlRes.TimeTracking
 				me, meErr := jc.Myself(cmd.Context())
 				if meErr != nil {
 					meErr = withAuthHint(meErr, res.InstanceURL)
@@ -383,13 +377,13 @@ func newJiraWorklogAddCmd(a *app) *cobra.Command {
 					reason, _ := output.OneLine(meErr.Error(), 200)
 					dupWarnings = append(dupWarnings, fmt.Sprintf("duplicate check skipped: %s", reason))
 				} else {
-					for _, dup := range jira.FindDuplicateWorklogs(wlRes.Worklogs, me, started, parsedTime) {
+					for _, dup := range jira.FindDuplicateWorklogs(wlPage.Worklogs, me, started, parsedTime) {
 						dupWarnings = append(dupWarnings, formatDuplicateWorklogWarning(target.Key, dup))
 					}
-					if wlRes.Truncated {
+					if wlPage.Truncated {
 						dupWarnings = append(dupWarnings, fmt.Sprintf(
 							"duplicate check incomplete: Jira returned %d of %d worklogs",
-							wlRes.Diagnostics.Fetched, wlRes.Diagnostics.ReportedTotal,
+							wlPage.Fetched, wlPage.ReportedTotal,
 						))
 					}
 				}

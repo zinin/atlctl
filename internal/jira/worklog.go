@@ -168,13 +168,18 @@ func (c *Client) GetTimeTrackingConfig(ctx context.Context) (*TimeTrackingConfig
 	return cfg, nil
 }
 
-// GetWorklogs fetches, normalizes, sorts, and filters worklogs for a Jira issue.
-func (c *Client) GetWorklogs(ctx context.Context, key string, opts WorklogListOptions) (*WorklogsResult, error) {
-	issueKey, summary, tt, err := c.getIssueTimeTracking(ctx, key)
-	if err != nil {
-		return nil, err
-	}
+// WorklogsPage holds the normalized, sorted worklogs returned by GET /rest/api/2/issue/{key}/worklog.
+type WorklogsPage struct {
+	Total         int
+	Fetched       int
+	ReportedTotal int
+	Truncated     bool
+	Worklogs      []Worklog
+}
 
+// GetIssueWorklogs fetches, normalizes, and sorts worklogs for a Jira issue
+// without making a separate issue metadata request.
+func (c *Client) GetIssueWorklogs(ctx context.Context, key string) (*WorklogsPage, error) {
 	path := fmt.Sprintf("/rest/api/2/issue/%s/worklog", url.PathEscape(key))
 	var raw rawWorklogPage
 	if _, err := c.http.GetJSON(ctx, path, &raw); err != nil {
@@ -208,9 +213,32 @@ func (c *Client) GetWorklogs(ctx context.Context, key string, opts WorklogListOp
 		total = *raw.Total
 		truncated = true
 	}
-	diag := WorklogDiagnostics{
+
+	return &WorklogsPage{
+		Total:         total,
 		Fetched:       fetched,
 		ReportedTotal: reportedTotal,
+		Truncated:     truncated,
+		Worklogs:      worklogs,
+	}, nil
+}
+
+// GetWorklogs fetches, normalizes, sorts, and filters worklogs for a Jira issue.
+func (c *Client) GetWorklogs(ctx context.Context, key string, opts WorklogListOptions) (*WorklogsResult, error) {
+	issueKey, summary, tt, err := c.getIssueTimeTracking(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+
+	page, err := c.GetIssueWorklogs(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+
+	worklogs := page.Worklogs
+	diag := WorklogDiagnostics{
+		Fetched:       page.Fetched,
+		ReportedTotal: page.ReportedTotal,
 	}
 
 	authors := normalizeAuthors(opts.Authors)
@@ -259,9 +287,9 @@ func (c *Client) GetWorklogs(ctx context.Context, key string, opts WorklogListOp
 	return &WorklogsResult{
 		Key:            issueKey,
 		Summary:        summary,
-		Total:          total,
+		Total:          page.Total,
 		Shown:          len(filtered),
-		Truncated:      truncated,
+		Truncated:      page.Truncated,
 		ShownSeconds:   shownSec,
 		ShownFormatted: FormatDurationHM(shownSec),
 		TimeTracking:   tt,

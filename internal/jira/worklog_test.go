@@ -221,6 +221,157 @@ func TestGetTimeTrackingConfig(t *testing.T) {
 	})
 }
 
+func TestGetIssueWorklogs(t *testing.T) {
+	ctx := context.Background()
+
+	worklogIDs := func(p *WorklogsPage) []string {
+		out := make([]string, 0, len(p.Worklogs))
+		for _, w := range p.Worklogs {
+			out = append(out, w.ID)
+		}
+		return out
+	}
+
+	t.Run("single_request_normalization_and_stable_sort", func(t *testing.T) {
+		var reqs []string
+		c := newWorklogTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			reqs = append(reqs, r.Method+" "+r.URL.RequestURI())
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"startAt": 0,
+				"maxResults": 100,
+				"total": 3,
+				"worklogs": [
+					{
+						"id": "10423",
+						"issueId": "10001",
+						"author": {"name": "asmirnova", "key": "JIRAUSER200", "displayName": "Anna Smirnova", "active": true},
+						"started": "2026-12-25T14:00:00.000+0300",
+						"timeSpent": "1h",
+						"timeSpentSeconds": 3600,
+						"visibility": {"type": "role", "value": "Developers"}
+					},
+					{
+						"id": 10421,
+						"issueId": 10001,
+						"author": {"name": "ipetrov", "key": "JIRAUSER100", "displayName": "Ivan Petrov", "active": true},
+						"started": "2026-12-24T10:00:00.500+0300",
+						"timeSpent": "30m",
+						"timeSpentSeconds": 1800
+					},
+					{
+						"id": "10422",
+						"issueId": "10001",
+						"author": {"name": "osidorov", "key": "JIRAUSER300", "displayName": "Oleg Sidorov", "active": false},
+						"started": "2026-12-24T10:00:00.500+0300",
+						"timeSpent": "45m",
+						"timeSpentSeconds": 2700
+					}
+				]
+			}`))
+		})
+
+		page, err := c.GetIssueWorklogs(ctx, "PROJ-123")
+		if err != nil {
+			t.Fatalf("GetIssueWorklogs: %v", err)
+		}
+		if !slices.Equal(reqs, []string{"GET /rest/api/2/issue/PROJ-123/worklog"}) {
+			t.Fatalf("requests = %q, want only GET /rest/api/2/issue/PROJ-123/worklog", reqs)
+		}
+		if page.Total != 3 || page.Fetched != 3 || page.ReportedTotal != 3 || page.Truncated {
+			t.Fatalf("page counts = %+v", page)
+		}
+		if got := worklogIDs(page); !slices.Equal(got, []string{"10421", "10422", "10423"}) {
+			t.Fatalf("sorted IDs = %q, want [10421 10422 10423]", got)
+		}
+		if page.Worklogs[0].Started != "2026-12-24T10:00:00+03:00" {
+			t.Fatalf("normalized Started = %q", page.Worklogs[0].Started)
+		}
+		if st, ok := page.Worklogs[0].StartedTime(); !ok || st.Nanosecond() != 500_000_000 {
+			t.Fatalf("StartedTime() = (%v, %v), want 500ms", st, ok)
+		}
+		if page.Worklogs[2].Visibility == nil || page.Worklogs[2].Visibility.Type != "role" || page.Worklogs[2].Visibility.Value != "Developers" {
+			t.Fatalf("visibility = %+v", page.Worklogs[2].Visibility)
+		}
+	})
+
+	t.Run("unparsed_started_preserves_server_order", func(t *testing.T) {
+		c := newWorklogTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"total": 3,
+				"worklogs": [
+					{"id":"3","started":"2026-12-25T10:00:00.000+0300","timeSpent":"1h","timeSpentSeconds":3600},
+					{"id":"2","started":"bad-date","timeSpent":"30m","timeSpentSeconds":1800},
+					{"id":"1","started":"2026-12-24T10:00:00.000+0300","timeSpent":"30m","timeSpentSeconds":1800}
+				]
+			}`))
+		})
+
+		page, err := c.GetIssueWorklogs(ctx, "PROJ-123")
+		if err != nil {
+			t.Fatalf("GetIssueWorklogs: %v", err)
+		}
+		if got := worklogIDs(page); !slices.Equal(got, []string{"3", "2", "1"}) {
+			t.Fatalf("order = %q, want [3 2 1]", got)
+		}
+		if _, ok := page.Worklogs[1].StartedTime(); ok {
+			t.Fatal("bad-date should have StartedTime ok=false")
+		}
+	})
+
+	t.Run("truncation_and_empty_page", func(t *testing.T) {
+		cTrunc := newWorklogTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"total":10,"worklogs":[{"id":"1","started":"2026-12-24T10:00:00.000+0300","timeSpent":"30m","timeSpentSeconds":1800}]}`))
+		})
+		page, err := cTrunc.GetIssueWorklogs(ctx, "PROJ-123")
+		if err != nil {
+			t.Fatalf("GetIssueWorklogs truncated: %v", err)
+		}
+		if !page.Truncated || page.Total != 10 || page.Fetched != 1 || page.ReportedTotal != 10 {
+			t.Fatalf("truncated page = %+v", page)
+		}
+
+		cNoTotal := newWorklogTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"worklogs":[{"id":"1","started":"2026-12-24T10:00:00.000+0300","timeSpent":"30m","timeSpentSeconds":1800}]}`))
+		})
+		page, err = cNoTotal.GetIssueWorklogs(ctx, "PROJ-123")
+		if err != nil {
+			t.Fatalf("GetIssueWorklogs absent total: %v", err)
+		}
+		if page.Truncated || page.Total != 1 || page.Fetched != 1 || page.ReportedTotal != 0 {
+			t.Fatalf("absent-total page = %+v", page)
+		}
+
+		cEmpty := newWorklogTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"total":0,"worklogs":[]}`))
+		})
+		page, err = cEmpty.GetIssueWorklogs(ctx, "PROJ-123")
+		if err != nil {
+			t.Fatalf("GetIssueWorklogs empty: %v", err)
+		}
+		if page.Worklogs == nil || len(page.Worklogs) != 0 || page.Total != 0 || page.Fetched != 0 || page.Truncated {
+			t.Fatalf("empty page = %+v", page)
+		}
+	})
+
+	t.Run("propagates_http_error", func(t *testing.T) {
+		c := newWorklogTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"errorMessages":["boom"]}`))
+		})
+		page, err := c.GetIssueWorklogs(ctx, "PROJ-123")
+		if page != nil {
+			t.Fatalf("expected nil page on error, got %+v", page)
+		}
+		assertNoCLIFlags(t, assertCLIError(t, err, output.ExitNetwork, "server_error"))
+	})
+}
+
 func TestGetWorklogs(t *testing.T) {
 	ctx := context.Background()
 

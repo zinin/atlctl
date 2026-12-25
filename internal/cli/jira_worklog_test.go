@@ -931,6 +931,16 @@ func (ws *worklogWriteTestServer) snapshot() ([]recordedReq, []recordedReq) {
 	return reqs, muts
 }
 
+func countReqs(reqs []recordedReq, method, path string) int {
+	n := 0
+	for _, r := range reqs {
+		if r.Method == method && r.Path == path {
+			n++
+		}
+	}
+	return n
+}
+
 func fixedWorklogAddNow() time.Time {
 	loc := time.FixedZone("UTC+3", 3*3600)
 	return time.Date(2026, 12, 25, 11, 45, 37, 456_000_000, loc)
@@ -1118,14 +1128,11 @@ func TestJiraWorklogAddPreviewAndYes(t *testing.T) {
 	if len(muts) != 0 {
 		t.Fatalf("preview sent mutations: %+v", muts)
 	}
-	issueGETs := 0
-	for _, r := range reqs {
-		if r.Method == http.MethodGet && r.Path == "/rest/api/2/issue/PROJ-123" {
-			issueGETs++
-		}
+	if got := countReqs(reqs, http.MethodGet, "/rest/api/2/issue/PROJ-123"); got != 1 {
+		t.Fatalf("preview made %d GET /issue/PROJ-123 calls, want exactly 1: %+v", got, reqs)
 	}
-	if issueGETs != 1 {
-		t.Fatalf("preview made %d GET /issue/PROJ-123 calls, want exactly 1 (reuse GetWorklogs Summary/TimeTracking): %+v", issueGETs, reqs)
+	if got := countReqs(reqs, http.MethodGet, "/rest/api/2/issue/PROJ-123/worklog"); got != 1 {
+		t.Fatalf("preview made %d GET /issue/PROJ-123/worklog calls, want exactly 1: %+v", got, reqs)
 	}
 	for _, want := range []string{
 		"PREVIEW — nothing has been changed.",
@@ -1655,7 +1662,7 @@ func TestJiraWorklogAddConfigAndDuplicateDegradation(t *testing.T) {
 		}
 	})
 
-	// 5. Duplicate check degradation: GET .../worklog HTTP 500 falls back to GetIssueTimeTracking and does not block add.
+	// 5. Duplicate check degradation: GET .../worklog HTTP 500 degrades without re-fetching /issue/{key} or blocking add.
 	t.Run("duplicate_check_worklog_500_fallback", func(t *testing.T) {
 		ws := newWorklogWriteTestServer(t)
 		ws.worklogsGetStatus = http.StatusInternalServerError
@@ -1671,6 +1678,16 @@ func TestJiraWorklogAddConfigAndDuplicateDegradation(t *testing.T) {
 			!strings.Contains(out, "duplicate check skipped:") {
 			t.Fatalf("worklog 500 fallback preview: code=%d err=%q\n%s", code, errOut, out)
 		}
+		reqs, muts := ws.snapshot()
+		if len(muts) != 0 {
+			t.Fatalf("worklog 500 fallback preview sent mutations: %+v", muts)
+		}
+		if got := countReqs(reqs, http.MethodGet, "/rest/api/2/issue/PROJ-123"); got != 1 {
+			t.Fatalf("worklog 500 fallback preview made %d GET /issue/PROJ-123 calls, want exactly 1: %+v", got, reqs)
+		}
+		if got := countReqs(reqs, http.MethodGet, "/rest/api/2/issue/PROJ-123/worklog"); got != 1 {
+			t.Fatalf("worklog 500 fallback preview made %d GET /issue/PROJ-123/worklog calls, want exactly 1: %+v", got, reqs)
+		}
 
 		ws.reset()
 		code, _, errOut = runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
@@ -1679,9 +1696,15 @@ func TestJiraWorklogAddConfigAndDuplicateDegradation(t *testing.T) {
 		if code != 0 || !strings.Contains(errOut, "warning: duplicate check skipped:") {
 			t.Fatalf("worklog 500 fallback --yes: code=%d err=%q", code, errOut)
 		}
-		_, muts := ws.snapshot()
+		reqs, muts = ws.snapshot()
 		if len(muts) != 1 {
 			t.Fatalf("expected POST to succeed after duplicate check fallback, got %d mutations", len(muts))
+		}
+		if got := countReqs(reqs, http.MethodGet, "/rest/api/2/issue/PROJ-123"); got != 1 {
+			t.Fatalf("worklog 500 fallback --yes made %d GET /issue/PROJ-123 calls, want exactly 1: %+v", got, reqs)
+		}
+		if got := countReqs(reqs, http.MethodGet, "/rest/api/2/issue/PROJ-123/worklog"); got != 1 {
+			t.Fatalf("worklog 500 fallback --yes made %d GET /issue/PROJ-123/worklog calls, want exactly 1: %+v", got, reqs)
 		}
 	})
 
@@ -1699,18 +1722,15 @@ func TestJiraWorklogAddConfigAndDuplicateDegradation(t *testing.T) {
 			t.Fatalf("myself 500 preview: code=%d err=%q\n%s", code, errOut, out)
 		}
 		reqs, _ := ws.snapshot()
-		issueGETs := 0
-		for _, r := range reqs {
-			if r.Method == http.MethodGet && r.Path == "/rest/api/2/issue/PROJ-123" {
-				issueGETs++
-			}
+		if got := countReqs(reqs, http.MethodGet, "/rest/api/2/issue/PROJ-123"); got != 1 {
+			t.Fatalf("myself 500 should fetch issue once (want 1 GET /issue/PROJ-123, got %d): %+v", got, reqs)
 		}
-		if issueGETs != 1 {
-			t.Fatalf("myself 500 should reuse GetWorklogs issue data (want 1 GET /issue/PROJ-123, got %d): %+v", issueGETs, reqs)
+		if got := countReqs(reqs, http.MethodGet, "/rest/api/2/issue/PROJ-123/worklog"); got != 1 {
+			t.Fatalf("myself 500 made %d GET /issue/PROJ-123/worklog calls, want exactly 1: %+v", got, reqs)
 		}
 	})
 
-	// 7. Missing issue (404 on GET /issue/PROJ-123) still fails add with exit 4 (not_found).
+	// 7. Missing issue (404 on GET /issue/PROJ-123) fails add with exit 4 (not_found) in a single issue GET.
 	t.Run("missing_issue_404_not_swallowed", func(t *testing.T) {
 		ws := newWorklogWriteTestServer(t)
 		ws.issueStatus = http.StatusNotFound
@@ -1723,9 +1743,66 @@ func TestJiraWorklogAddConfigAndDuplicateDegradation(t *testing.T) {
 		if code != output.ExitNotFound || out != "" || !strings.Contains(errOut, `"not_found"`) {
 			t.Fatalf("missing issue 404: code=%d out=%q err=%q", code, out, errOut)
 		}
+		reqs, muts := ws.snapshot()
+		if len(muts) != 0 {
+			t.Fatalf("missing issue 404 sent mutations: %+v", muts)
+		}
+		if got := countReqs(reqs, http.MethodGet, "/rest/api/2/issue/PROJ-123"); got != 1 {
+			t.Fatalf("missing issue 404 made %d GET /issue/PROJ-123 calls, want exactly 1: %+v", got, reqs)
+		}
+		if got := countReqs(reqs, http.MethodGet, "/rest/api/2/issue/PROJ-123/worklog"); got != 0 {
+			t.Fatalf("missing issue 404 made %d GET /issue/PROJ-123/worklog calls, want 0: %+v", got, reqs)
+		}
 	})
 
-	// 8. Duplicate check: 401 on Myself propagates exit 5 with auth hint (no POST).
+	// 8. Duplicate check: 401 and login redirect on GET .../worklog propagate immediately without repeating /issue or POST.
+	t.Run("worklog_401_propagates", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		ws.worklogsGetStatus = http.StatusUnauthorized
+		ws.worklogsGetBody = `{"errorMessages":["unauthorized"]}`
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "add", "PROJ-123", "--time", "30m", "--profile", "personal", "--yes",
+		)
+		if code != output.ExitPermission || out != "" || !strings.Contains(errOut, "atlctl auth login") {
+			t.Fatalf("worklog 401: code=%d out=%q err=%q", code, out, errOut)
+		}
+		reqs, muts := ws.snapshot()
+		if len(muts) != 0 {
+			t.Fatalf("worklog 401 must not send POST, got %+v", muts)
+		}
+		if got := countReqs(reqs, http.MethodGet, "/rest/api/2/issue/PROJ-123"); got != 1 {
+			t.Fatalf("worklog 401 made %d GET /issue/PROJ-123 calls, want 1: %+v", got, reqs)
+		}
+		if got := countReqs(reqs, http.MethodGet, "/rest/api/2/myself"); got != 0 {
+			t.Fatalf("worklog 401 should not call /myself, got %d: %+v", got, reqs)
+		}
+	})
+
+	t.Run("worklog_login_redirect_propagates", func(t *testing.T) {
+		ws := newWorklogWriteTestServer(t)
+		ws.worklogsGetStatus = http.StatusFound
+		ws.worklogsGetLocation = "/login.jsp"
+		ws.worklogsGetBody = ""
+		cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
+
+		code, out, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "add", "PROJ-123", "--time", "30m", "--profile", "personal", "--yes", "--json",
+		)
+		if code != output.ExitPermission || out != "" || !strings.Contains(errOut, `"auth_login_redirect"`) {
+			t.Fatalf("worklog login redirect: code=%d out=%q err=%q", code, out, errOut)
+		}
+		reqs, muts := ws.snapshot()
+		if len(muts) != 0 {
+			t.Fatalf("worklog login redirect must not send POST, got %+v", muts)
+		}
+		if got := countReqs(reqs, http.MethodGet, "/rest/api/2/issue/PROJ-123"); got != 1 {
+			t.Fatalf("worklog login redirect made %d GET /issue/PROJ-123 calls, want 1: %+v", got, reqs)
+		}
+	})
+
+	// 9. Duplicate check: 401 on Myself propagates exit 5 with auth hint (no POST).
 	t.Run("myself_401_propagates", func(t *testing.T) {
 		ws := newWorklogWriteTestServer(t)
 		ws.myselfStatus = http.StatusUnauthorized
