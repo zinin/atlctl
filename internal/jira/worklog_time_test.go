@@ -312,6 +312,22 @@ func TestParseAndFormatWorklogStarted(t *testing.T) {
 		t.Fatalf("nil loc parsed location = %v, want %v", localParsed.Location(), time.Local)
 	}
 
+	t.Run("dst_spring_forward_wall_clock", func(t *testing.T) {
+		berlin, err := time.LoadLocation("Europe/Berlin")
+		if err != nil {
+			t.Skipf("Europe/Berlin timezone unavailable: %v", err)
+		}
+		parsed, err := ParseWorklogStarted("2026-03-29 02:30", berlin)
+		if err != nil {
+			t.Fatalf("ParseWorklogStarted DST gap unexpected error: %v", err)
+		}
+		got := FormatJiraStarted(parsed)
+		const want = "2026-03-29T03:30:00.000+0200"
+		if got != want {
+			t.Fatalf("FormatJiraStarted(ParseWorklogStarted(%q, Europe/Berlin)) = %q, want %q", "2026-03-29 02:30", got, want)
+		}
+	})
+
 	invalid := []string{
 		"",
 		"   ",
@@ -326,6 +342,9 @@ func TestParseAndFormatWorklogStarted(t *testing.T) {
 		"2026-12-24 10:00-0060",
 		"yesterday",
 		"2026/12/24 10:00",
+		// Relative formats added to read filters later must not leak into worklog timestamps.
+		"7d",
+		"now",
 	}
 	for _, raw := range invalid {
 		_, err := ParseWorklogStarted(raw, locPlus3)

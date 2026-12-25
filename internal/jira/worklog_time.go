@@ -59,24 +59,6 @@ var (
 	durationTokenRe      = regexp.MustCompile(`^[0-9]+[wdhmWDHM]$`)
 	durationDecimalRe    = regexp.MustCompile(`^[0-9]+[.,][0-9]+[wdhmWDHM]$`)
 	durationBareNumberRe = regexp.MustCompile(`^[0-9]+$`)
-
-	wallStartedLayouts = []string{
-		"2006-01-02T15:04",
-		"2006-01-02 15:04",
-		"2006-01-02T15:04:05",
-		"2006-01-02 15:04:05",
-	}
-
-	absStartedLayouts = []string{
-		"2006-01-02T15:04Z07:00",
-		"2006-01-02 15:04Z07:00",
-		"2006-01-02T15:04-0700",
-		"2006-01-02 15:04-0700",
-		"2006-01-02T15:04:05Z07:00",
-		"2006-01-02 15:04:05Z07:00",
-		"2006-01-02T15:04:05-0700",
-		"2006-01-02 15:04:05-0700",
-	}
 )
 
 // ValidateWorklogID trims whitespace and validates that raw is a numeric Jira worklog ID.
@@ -250,7 +232,8 @@ func FormatDurationWithConfig(seconds int64, cfg *TimeTrackingConfig) string {
 	return strings.Join(parts, " ")
 }
 
-// ParseWorklogStarted parses a worklog started timestamp, requiring both date and time.
+// ParseWorklogStarted parses a worklog started timestamp, accepting the same date-time
+// layouts as ParseTimeBound while requiring both date and time.
 // Wall-clock timestamps are interpreted in loc (defaulting to time.Local).
 func ParseWorklogStarted(raw string, loc *time.Location) (time.Time, error) {
 	s := strings.TrimSpace(raw)
@@ -258,46 +241,18 @@ func ParseWorklogStarted(raw string, loc *time.Location) (time.Time, error) {
 		return time.Time{}, output.NewError(output.ExitUsage, "invalid_started",
 			"started timestamp cannot be empty", worklogStartedHnt)
 	}
-	if _, err := time.Parse("2006-01-02", s); err == nil {
+	b, err := ParseTimeBound(s)
+	if err != nil {
+		return time.Time{}, output.WrapError(output.ExitUsage, "invalid_started", err.Error(), worklogStartedHnt, err)
+	}
+	if b.unit == unitDay {
 		return time.Time{}, output.NewError(output.ExitUsage, "invalid_started",
 			fmt.Sprintf("date-only timestamp %q is not allowed; time is required", s), worklogStartedHnt)
 	}
 	if loc == nil {
 		loc = time.Local
 	}
-
-	hasFrac := fracSecondRe.MatchString(s)
-
-	for _, layout := range wallStartedLayouts {
-		t, err := time.ParseInLocation(layout, s, loc)
-		if err != nil {
-			continue
-		}
-		if hasFrac {
-			return time.Time{}, output.NewError(output.ExitUsage, "invalid_started",
-				fmt.Sprintf("fractional seconds in %q require an explicit timezone offset", s), worklogStartedHnt)
-		}
-		return t, nil
-	}
-
-	for _, layout := range absStartedLayouts {
-		t, err := time.Parse(layout, s)
-		if err != nil {
-			continue
-		}
-		if m := numOffsetRe.FindStringSubmatch(s); m != nil {
-			hh, err1 := strconv.Atoi(m[1])
-			mm, err2 := strconv.Atoi(m[2])
-			if err1 != nil || err2 != nil || hh > 23 || mm > 59 {
-				return time.Time{}, output.NewError(output.ExitUsage, "invalid_started",
-					fmt.Sprintf("invalid UTC offset in %q", s), worklogStartedHnt)
-			}
-		}
-		return t, nil
-	}
-
-	return time.Time{}, output.NewError(output.ExitUsage, "invalid_started",
-		fmt.Sprintf("unrecognized started timestamp %q", s), worklogStartedHnt)
+	return b.start(loc), nil
 }
 
 // FormatJiraStarted formats t in Jira DC's strict worklog wire layout (2006-01-02T15:04:05.000-0700).
