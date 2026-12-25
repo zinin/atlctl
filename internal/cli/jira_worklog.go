@@ -294,10 +294,6 @@ func newJiraWorklogAddCmd(a *app) *cobra.Command {
 				return output.NewError(output.ExitUsage, "invalid_file_path",
 					"--comment-file cannot be empty", "")
 			}
-			comment, hasComment, err := readTextInput(commentFlag, cmd.Flags().Changed("comment"), commentFileFlag, false, "comment", a.rt.In)
-			if err != nil {
-				return err
-			}
 
 			var vis *jira.Visibility
 			if cmd.Flags().Changed("visibility") {
@@ -324,6 +320,11 @@ func newJiraWorklogAddCmd(a *app) *cobra.Command {
 			}
 
 			if _, err := profile.ParseJiraTarget(args[0]); err != nil {
+				return err
+			}
+
+			comment, hasComment, err := readTextInput(commentFlag, cmd.Flags().Changed("comment"), commentFileFlag, false, "comment", a.rt.In)
+			if err != nil {
 				return err
 			}
 
@@ -544,11 +545,12 @@ func newJiraWorklogAddCmd(a *app) *cobra.Command {
 					render := func() string {
 						cleanID, _ := output.OneLine(created.ID, 0)
 						cleanSpent, _ := output.OneLine(resTimeSpent, 0)
+						cleanStarted, _ := output.OneLine(output.FormatTime(resStarted), 0)
 						var b strings.Builder
 						b.WriteString(output.FormatHeader(res.ProfileName, config.DisplayHost(res.InstanceURL)))
 						b.WriteByte('\n')
 						fmt.Fprintf(&b, "Added worklog %s to %s (%s, started %s)\n",
-							cleanID, target.Key, cleanSpent, output.FormatTime(resStarted))
+							cleanID, target.Key, cleanSpent, cleanStarted)
 						fmt.Fprintf(&b, "URL: %s\n", issueURL)
 						return b.String()
 					}

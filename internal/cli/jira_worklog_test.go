@@ -871,6 +871,32 @@ func fixedWorklogAddNow() time.Time {
 	return time.Date(2026, 12, 25, 11, 45, 37, 456_000_000, loc)
 }
 
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+type failOnReadReader struct {
+	reads atomic.Int32
+}
+
+func (r *failOnReadReader) Read(_ []byte) (int, error) {
+	r.reads.Add(1)
+	return 0, io.EOF
+}
+
 func TestJiraWorklogAddValidationZeroHTTP(t *testing.T) {
 	ws := newWorklogWriteTestServer(t)
 	cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
@@ -908,6 +934,9 @@ func TestJiraWorklogAddValidationZeroHTTP(t *testing.T) {
 		{"zero reduce-by", []string{"PROJ-123", "--time", "30m", "--adjust-estimate", "manual", "--reduce-by", "0m"}, "invalid_duration", ""},
 		{"invalid adjust mode", []string{"PROJ-123", "--time", "30m", "--adjust-estimate", "bogus"}, "invalid_adjust_estimate", ""},
 		{"invalid target", []string{"not-a-key", "--time", "30m"}, "invalid_jira_target", ""},
+		{"invalid target before missing comment-file", []string{"not-a-key", "--time", "30m", "--comment-file", filepath.Join(tmp, "missing-comment.txt")}, "invalid_jira_target", ""},
+		{"invalid visibility before missing comment-file", []string{"PROJ-123", "--time", "30m", "--visibility", "bad", "--comment-file", filepath.Join(tmp, "missing-comment.txt")}, "invalid_visibility", ""},
+		{"unpaired new-estimate before missing comment-file", []string{"PROJ-123", "--time", "30m", "--new-estimate", "2h", "--comment-file", filepath.Join(tmp, "missing-comment.txt")}, "invalid_flag_combination", "--adjust-estimate new"},
 	}
 
 	for _, tc := range cases {
@@ -941,6 +970,35 @@ func TestJiraWorklogAddValidationZeroHTTP(t *testing.T) {
 			}
 		})
 	}
+
+	// Stdin (--comment-file -) must not be read when a pure flag or target check fails.
+	t.Run("invalid_target_does_not_read_stdin", func(t *testing.T) {
+		stdinReader := &failOnReadReader{}
+		var outBuf, errBuf bytes.Buffer
+		rt := &Runtime{
+			In:    stdinReader,
+			Out:   &outBuf,
+			Err:   &errBuf,
+			Getwd: func() (string, error) { return tmp, nil },
+			Now:   fixedWorklogAddNow,
+			LookupEnv: func(k string) (string, bool) {
+				if k == "ATLCTL_CONFIG" {
+					return cfgPath, true
+				}
+				return "", false
+			},
+		}
+		code := ExecuteWithRuntime(rt, []string{
+			"jira", "worklog", "add", "not-a-key",
+			"--time", "30m", "--comment-file", "-", "--json",
+		})
+		if code != output.ExitUsage || outBuf.String() != "" || !strings.Contains(errBuf.String(), `"invalid_jira_target"`) {
+			t.Fatalf("stdin invalid target: code=%d out=%q err=%q", code, outBuf.String(), errBuf.String())
+		}
+		if n := stdinReader.reads.Load(); n != 0 {
+			t.Fatalf("stdin was read %d times on invalid target, want 0", n)
+		}
+	})
 
 	reqs, _ := ws.snapshot()
 	if len(reqs) != 0 {
@@ -1095,11 +1153,15 @@ func TestJiraWorklogAddPreviewAndYes(t *testing.T) {
 	ws.reset()
 	stateDir := filepath.Join(tmp, "state1")
 	env := map[string]string{"XDG_STATE_HOME": stateDir}
+	var beforePostMu sync.Mutex
 	var errOutBeforePost string
-	var liveErrBuf bytes.Buffer
+	var liveErrBuf syncBuffer
 	ws.mu.Lock()
 	ws.onPost = func(_ *http.Request, _ []byte) {
-		errOutBeforePost = liveErrBuf.String()
+		snap := liveErrBuf.String()
+		beforePostMu.Lock()
+		errOutBeforePost = snap
+		beforePostMu.Unlock()
 	}
 	ws.mu.Unlock()
 
@@ -1135,11 +1197,14 @@ func TestJiraWorklogAddPreviewAndYes(t *testing.T) {
 	ws.mu.Unlock()
 	yesOut := liveOutBuf.String()
 	yesErr := liveErrBuf.String()
+	beforePostMu.Lock()
+	gotErrBeforePost := errOutBeforePost
+	beforePostMu.Unlock()
 	if code != 0 {
 		t.Fatalf("--yes json failed: code=%d out=%s err=%s", code, yesOut, yesErr)
 	}
-	if !strings.Contains(errOutBeforePost, "warning:") || !strings.Contains(errOutBeforePost, "10420") {
-		t.Fatalf("expected duplicate warning on stderr BEFORE POST, got beforePost=%q fullErr=%q", errOutBeforePost, yesErr)
+	if !strings.Contains(gotErrBeforePost, "warning:") || !strings.Contains(gotErrBeforePost, "10420") {
+		t.Fatalf("expected duplicate warning on stderr BEFORE POST, got beforePost=%q fullErr=%q", gotErrBeforePost, yesErr)
 	}
 	_, muts = ws.snapshot()
 	if len(muts) != 1 {
@@ -1350,6 +1415,23 @@ func TestJiraWorklogAddPreviewAndYes(t *testing.T) {
 	_ = json.Unmarshal([]byte(strings.TrimSpace(string(rawJ4))), &jEntry4)
 	if jEntry4.Details["adjust_estimate"] != "leave" {
 		t.Fatalf("unexpected journal details for leave: %+v", jEntry4.Details)
+	}
+
+	// 8. Hostile unparseable started value returned on 201 is sanitized in --yes text output.
+	hostileWS := newWorklogWriteTestServer(t)
+	hostileWS.postBody = `{"id":"10501","started":"bad\u001b[31m\n\u0007started","timeSpent":"30m","timeSpentSeconds":1800}`
+	hostileCfg := writeTestConfig(t, hostileWS.srv.URL, false, "tok")
+	code, hostileOut, hostileErr := runCLIWithNow(t, hostileCfg, tmp, "", nil, fixedWorklogAddNow,
+		"jira", "worklog", "add", "PROJ-123", "--time", "30m", "--started", "2026-12-24 10:00", "--yes",
+	)
+	if code != 0 || hostileErr != "" {
+		t.Fatalf("hostile started --yes failed: code=%d err=%q\n%s", code, hostileErr, hostileOut)
+	}
+	if strings.Contains(hostileOut, "\x1b") || strings.Contains(hostileOut, "\x07") {
+		t.Fatalf("hostile started leaked raw ANSI/control bytes to stdout:\n%q", hostileOut)
+	}
+	if !strings.Contains(hostileOut, "Added worklog 10501 to PROJ-123 (30m, started bad\uFFFD[31m \uFFFDstarted)\n") {
+		t.Fatalf("expected sanitized started in --yes text output:\n%q", hostileOut)
 	}
 }
 
