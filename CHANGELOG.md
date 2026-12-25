@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Jira worklogs:** `jira worklog list|add|edit|delete` commands for inspecting and managing logged time on Jira Data Center issues (`/rest/api/2/issue/{key}/worklog`): `list` with `--author`, `--since`/`--until`, `--reverse`, issue time-tracking summary, `--json` (`schema_version: 1`), and `-o FILE`; `add`, `edit`, and `delete` with strict integer duration validation, required time on `--started`, `--adjust-estimate` modes (`auto`/`leave`/`new`/`manual`; no `manual` on `edit`) calibrated against `/rest/api/2/configuration`, remaining-estimate impact previews, same-day duplicate-entry warnings, own-object ownership enforcement on edits and deletions (exit `5`), Jira wiki markup warnings, `--yes` gate, and `journal.jsonl` logging without comment text.
+
 ## [0.3.0] - 2026-12-20
 
 ### Added

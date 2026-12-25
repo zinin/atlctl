@@ -62,6 +62,46 @@ Limits (read the warnings on stderr):
 - Jira Data Center stores field names, not IDs: older entries of a renamed custom field use its old name. When `--field` targets a custom field, atlctl prints a `hint:` with custom field names from the history that are not current fields; add the old name to `--field`. If that old name is also the name of a current field, `--field` with the name returns the entries of both and warns; pass the field ID to get only the current field.
 - When several fields share a name, history cannot tell them apart: with `--field`, atlctl warns about such names and keeps all their entries. `field_id` in `--json` is resolved by atlctl and is empty when it cannot be determined (shared names, old or deleted fields, pseudo-fields).
 
+## Worklogs (`jira worklog`)
+
+Use `jira worklog` for inspecting and logging spent time on a Jira issue. Never open a browser for worklogs.
+
+```bash
+# List worklogs (oldest first; --reverse puts newest first)
+atlctl jira worklog list PROJ-123
+atlctl jira worklog list PROJ-123 --author ipetrov --since 2026-12-01 --until 2026-12-31
+atlctl jira worklog list PROJ-123 --reverse --json
+atlctl jira worklog list PROJ-123 -o /tmp/worklogs.txt
+
+# Add a worklog (preview first -> exit 10, then re-run with --yes after user confirmation)
+atlctl jira worklog add PROJ-123 --time 30m --comment 'Investigated upload timeout.'
+atlctl jira worklog add PROJ-123 --time '1h 30m' --started '2026-12-24 10:00' --adjust-estimate leave --yes
+atlctl jira worklog add PROJ-123 --time 2h --adjust-estimate new --new-estimate 0m --yes
+atlctl jira worklog add PROJ-123 --time 1h --adjust-estimate manual --reduce-by 30m --visibility role:Developers --yes
+
+# Edit your own worklog (at least one of --time, --started, --comment/--comment-file, --visibility)
+atlctl jira worklog edit PROJ-123 10421 --time '1h 30m' --comment 'Updated root-cause note.'
+atlctl jira worklog edit PROJ-123 10421 --comment '' --yes   # clears comment; leaves remaining estimate untouched
+atlctl jira worklog edit PROJ-123 10421 --time 2h --adjust-estimate new --new-estimate 1h --yes
+
+# Delete your own worklog
+atlctl jira worklog delete PROJ-123 10421
+atlctl jira worklog delete PROJ-123 10421 --adjust-estimate manual --increase-by 30m --yes
+```
+
+Rules and caveats:
+- **Duration syntax (strict integer tokens):** `--time`, `--new-estimate`, `--reduce-by`, and `--increase-by` accept only whitespace-separated integer tokens with unique units `w`, `d`, `h`, `m` (for example `30m`, `'1h 30m'`, `1d`). Decimal durations (`1.5h`) and unitless bare numbers (`30`, `0`) are rejected with exit code `2` (avoids Jira Data Center locale-dependent decimal-separator bugs and default-unit surprises — write `'1h 30m'` instead of `1.5h`). `--time`, `--reduce-by`, and `--increase-by` require at least `1m`; `--new-estimate` allows zero with an explicit unit (`0m`, `0h`, `0d`, `0w`). `atlctl` sends your validated duration string directly to Jira and calibrates preview remaining-estimate math against `/rest/api/2/configuration`.
+- **Remaining estimate (`--adjust-estimate`):**
+  - `auto` (default): Jira reduces remaining estimate on `add`, adjusts by delta on `edit` when `--time` changes, or increases it on `delete` (on unestimated issues, `auto` sets remaining estimate from `—` to `0m` on `add` and to the deleted duration on `delete`). On `edit` when `--time` is unchanged and `--adjust-estimate` is omitted, `atlctl` sends `adjustEstimate=leave` so remaining estimate stays untouched.
+  - `leave`: keeps remaining estimate unchanged.
+  - `new`: requires explicit `--adjust-estimate new --new-estimate DURATION` (allows `0m`).
+  - `manual`: requires explicit `--adjust-estimate manual --reduce-by DURATION` on `add`, or `--adjust-estimate manual --increase-by DURATION` on `delete`. **`manual` is not supported on `edit`** (rejected with exit code `2`). Passing `--new-estimate`, `--reduce-by`, or `--increase-by` without the matching `--adjust-estimate` mode exits `2`.
+- **`--started` rules:** Optional on `add` (defaults to "now" in the local timezone; preview shows the timestamp with offset and notes that `--yes` re-evaluates "now" — pin it with `--started "<timestamp>"` when confirmation is delayed so the logged timestamp matches the approved preview). Whenever `--started` is passed on `add` or `edit`, **both date and time are required** (for example `'2026-12-24 10:00'` or `'2026-12-24T10:00:00+03:00'`); date-only `YYYY-MM-DD` is rejected with exit code `2`.
+- **Timezones:** Wall-clock `--started` values (without an explicit offset) and same-day duplicate checks on `add` use the **local timezone**. In contrast, `jira worklog list --since`/`--until` values without an explicit offset use each worklog record's **server offset** (same as `jira issue history`).
+- **Ownership, visibility, and comments:** `edit` and `delete` enforce `author == authenticated user` (exit `5` otherwise; use the web UI for other users' entries). `--visibility role:NAME|group:NAME` restricts visibility; omitting `--visibility` on `edit` preserves existing visibility, and passing `--visibility ""` is rejected with exit `2`. Worklog comments use Jira wiki markup (`--comment` or `--comment-file`, `-` for stdin) and are checked for wiki markup traps in preview.
+- **Duplicate protection & retry safety:** `add` warns (non-blocking, in preview `Warnings` and on `stderr` before `POST` on `--yes`) if you already logged the same duration on the same issue and calendar day. Never blindly retry `add` after a network/timeout or response-parse error — check `atlctl jira worklog list KEY` first to avoid double-logging.
+- **Hidden *Log Work* field caveat:** If the *Log Work* field is hidden for a project in Jira, `GET /rest/api/2/issue/{key}/worklog` returns HTTP `200` with an empty list (`worklogs: []`), so an empty `list` output does not prove no time was logged.
+
 ## Searching with JQL
 
 `atlctl jira search` calls Data Center `POST /rest/api/2/search` with `validateQuery: true`.
