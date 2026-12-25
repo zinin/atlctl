@@ -311,3 +311,64 @@ type SharedName struct {
 	Name     string
 	FieldIDs []string // sorted
 }
+
+// TimeTracking holds Jira issue time-tracking fields.
+type TimeTracking struct {
+	OriginalEstimate         string `json:"original_estimate"`
+	RemainingEstimate        string `json:"remaining_estimate"`
+	TimeSpent                string `json:"time_spent"`
+	OriginalEstimateSeconds  *int64 `json:"original_estimate_seconds"`
+	RemainingEstimateSeconds *int64 `json:"remaining_estimate_seconds"`
+	TimeSpentSeconds         *int64 `json:"time_spent_seconds"`
+}
+
+// TimeTrackingConfig holds Jira DC time-tracking configuration from /rest/api/2/configuration.
+type TimeTrackingConfig struct {
+	Enabled            bool
+	WorkingHoursPerDay float64
+	WorkingDaysPerWeek float64
+}
+
+// Worklog represents a Jira issue worklog entry.
+type Worklog struct {
+	ID               string      `json:"id"`
+	IssueID          string      `json:"issue_id"`
+	Author           *User       `json:"author"`
+	UpdateAuthor     *User       `json:"update_author"`
+	Started          string      `json:"started"`
+	Created          string      `json:"created"`
+	Updated          string      `json:"updated"`
+	TimeSpent        string      `json:"time_spent"`
+	TimeSpentSeconds int64       `json:"time_spent_seconds"`
+	Comment          string      `json:"comment"`
+	Visibility       *Visibility `json:"visibility"`
+	startedAt        time.Time
+	startedOK        bool
+}
+
+// StartedTime returns the parsed started timestamp and whether it parsed cleanly.
+func (w Worklog) StartedTime() (time.Time, bool) {
+	return w.startedAt, w.startedOK
+}
+
+// WorklogsResult holds the normalized worklogs and summary for a Jira issue.
+type WorklogsResult struct {
+	Key            string             `json:"key"`
+	Summary        string             `json:"summary"`
+	Total          int                `json:"total"`
+	Shown          int                `json:"shown"`
+	Truncated      bool               `json:"truncated,omitempty"`
+	ShownSeconds   int64              `json:"shown_seconds"`
+	ShownFormatted string             `json:"shown_formatted"`
+	TimeTracking   TimeTracking       `json:"time_tracking"`
+	Worklogs       []Worklog          `json:"worklogs"`
+	Diagnostics    WorklogDiagnostics `json:"-"`
+}
+
+// WorklogDiagnostics carries structured warnings from worklog listing and filtering.
+type WorklogDiagnostics struct {
+	Fetched          int
+	ReportedTotal    int
+	UnmatchedAuthors []string
+	UnparsedDates    int
+}
