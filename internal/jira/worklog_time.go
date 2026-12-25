@@ -41,18 +41,19 @@ type AdjustEstimate struct {
 
 // EstimatePreview describes the before/after remaining estimate effect of a worklog mutation.
 type EstimatePreview struct {
-	BeforeDisplay    string
-	AfterDisplay     string
-	BeforeSeconds    *int64
-	AfterSeconds     *int64
-	Unchanged        bool
-	ServerCalculated bool
+	BeforeDisplay string
+	AfterDisplay  string
+	BeforeSeconds *int64
+	AfterSeconds  *int64
+	Unchanged     bool
 }
 
 const (
 	jiraStartedLayout = "2006-01-02T15:04:05.000-0700"
 	worklogStartedHnt = "include both date and time, e.g. 2026-12-24 10:00 or 2026-12-24T10:00:00+03:00"
-	floatInt64Limit   = float64(uint64(1) << 63)
+	// serverCalculated is shown instead of a remaining estimate that only Jira can compute.
+	serverCalculated = "server-calculated"
+	floatInt64Limit  = float64(uint64(1) << 63)
 )
 
 var (
@@ -314,8 +315,7 @@ func ComputeRemainingEstimate(
 				disp = adjust.NewEstimateParsed.Raw
 			}
 			if disp == "" {
-				res.AfterDisplay = "server-calculated"
-				res.ServerCalculated = true
+				res.AfterDisplay = serverCalculated
 			} else {
 				res.AfterDisplay = disp
 			}
@@ -329,8 +329,7 @@ func ComputeRemainingEstimate(
 				res.AfterSeconds = int64Ptr(after)
 				res.AfterDisplay = formatDur(after)
 			} else {
-				res.AfterDisplay = "server-calculated"
-				res.ServerCalculated = true
+				res.AfterDisplay = serverCalculated
 			}
 		case WorklogOpDelete:
 			if adjust.IncreaseByParsed != nil && adjust.IncreaseByParsed.KnownSeconds {
@@ -338,12 +337,10 @@ func ComputeRemainingEstimate(
 				res.AfterSeconds = int64Ptr(after)
 				res.AfterDisplay = formatDur(after)
 			} else {
-				res.AfterDisplay = "server-calculated"
-				res.ServerCalculated = true
+				res.AfterDisplay = serverCalculated
 			}
 		default:
-			res.AfterDisplay = "server-calculated"
-			res.ServerCalculated = true
+			res.AfterDisplay = serverCalculated
 		}
 
 	default: // "auto"
@@ -354,8 +351,7 @@ func ComputeRemainingEstimate(
 				res.AfterSeconds = int64Ptr(after)
 				res.AfterDisplay = formatDur(after)
 			} else {
-				res.AfterDisplay = "server-calculated"
-				res.ServerCalculated = true
+				res.AfterDisplay = serverCalculated
 			}
 		case WorklogOpEdit:
 			if newSpent == nil {
@@ -377,8 +373,7 @@ func ComputeRemainingEstimate(
 				res.AfterSeconds = int64Ptr(after)
 				res.AfterDisplay = formatDur(after)
 			} else {
-				res.AfterDisplay = "server-calculated"
-				res.ServerCalculated = true
+				res.AfterDisplay = serverCalculated
 			}
 		case WorklogOpDelete:
 			spent := oldSpentSec

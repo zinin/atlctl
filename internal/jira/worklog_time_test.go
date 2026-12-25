@@ -437,11 +437,10 @@ func TestComputeRemainingEstimate(t *testing.T) {
 			adjust:   AdjustEstimate{Mode: "auto"},
 			newSpent: dur("1d", nil, false),
 			want: EstimatePreview{
-				BeforeDisplay:    "4h",
-				AfterDisplay:     "server-calculated",
-				BeforeSeconds:    int64PtrForTest(14400),
-				AfterSeconds:     nil,
-				ServerCalculated: true,
+				BeforeDisplay: "4h",
+				AfterDisplay:  "server-calculated",
+				BeforeSeconds: int64PtrForTest(14400),
+				AfterSeconds:  nil,
 			},
 		},
 		{
@@ -648,11 +647,10 @@ func TestComputeRemainingEstimate(t *testing.T) {
 			current: TimeTracking{RemainingEstimate: "4h", RemainingEstimateSeconds: int64PtrForTest(14400)},
 			adjust:  AdjustEstimate{Mode: "manual", ReduceBy: "1d", ReduceByParsed: dur("1d", nil, false)},
 			want: EstimatePreview{
-				BeforeDisplay:    "4h",
-				AfterDisplay:     "server-calculated",
-				BeforeSeconds:    int64PtrForTest(14400),
-				AfterSeconds:     nil,
-				ServerCalculated: true,
+				BeforeDisplay: "4h",
+				AfterDisplay:  "server-calculated",
+				BeforeSeconds: int64PtrForTest(14400),
+				AfterSeconds:  nil,
 			},
 		},
 		{
@@ -663,11 +661,10 @@ func TestComputeRemainingEstimate(t *testing.T) {
 			oldSpentSec: 1800,
 			newSpent:    dur("1d", nil, false),
 			want: EstimatePreview{
-				BeforeDisplay:    "4h",
-				AfterDisplay:     "server-calculated",
-				BeforeSeconds:    int64PtrForTest(14400),
-				AfterSeconds:     nil,
-				ServerCalculated: true,
+				BeforeDisplay: "4h",
+				AfterDisplay:  "server-calculated",
+				BeforeSeconds: int64PtrForTest(14400),
+				AfterSeconds:  nil,
 			},
 		},
 		{
@@ -676,11 +673,10 @@ func TestComputeRemainingEstimate(t *testing.T) {
 			current: TimeTracking{RemainingEstimate: "4h", RemainingEstimateSeconds: int64PtrForTest(14400)},
 			adjust:  AdjustEstimate{Mode: "manual", IncreaseBy: "1d", IncreaseByParsed: dur("1d", nil, false)},
 			want: EstimatePreview{
-				BeforeDisplay:    "4h",
-				AfterDisplay:     "server-calculated",
-				BeforeSeconds:    int64PtrForTest(14400),
-				AfterSeconds:     nil,
-				ServerCalculated: true,
+				BeforeDisplay: "4h",
+				AfterDisplay:  "server-calculated",
+				BeforeSeconds: int64PtrForTest(14400),
+				AfterSeconds:  nil,
 			},
 		},
 		{
@@ -712,9 +708,6 @@ func TestComputeRemainingEstimate(t *testing.T) {
 			checkSec(t, "AfterSeconds", got.AfterSeconds, tc.want.AfterSeconds)
 			if got.Unchanged != tc.want.Unchanged {
 				t.Fatalf("Unchanged = %v, want %v", got.Unchanged, tc.want.Unchanged)
-			}
-			if got.ServerCalculated != tc.want.ServerCalculated {
-				t.Fatalf("ServerCalculated = %v, want %v", got.ServerCalculated, tc.want.ServerCalculated)
 			}
 		})
 	}
