@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -11,6 +14,7 @@ import (
 	"github.com/zinin/atlctl/internal/jira"
 	"github.com/zinin/atlctl/internal/output"
 	"github.com/zinin/atlctl/internal/profile"
+	"github.com/zinin/atlctl/internal/safety"
 )
 
 const maxWorklogCommentRunes = 80
@@ -23,6 +27,7 @@ func newJiraWorklogCmd(a *app) *cobra.Command {
 	}
 	cmd.AddCommand(
 		newJiraWorklogListCmd(a),
+		newJiraWorklogAddCmd(a),
 	)
 	return cmd
 }
@@ -226,4 +231,528 @@ func formatTimeTrackingPart(display string, sec *int64) string {
 		return jira.FormatDurationHM(*sec)
 	}
 	return "—"
+}
+
+type adjustFlagInput struct {
+	Mode           string
+	ModeSet        bool
+	NewEstimate    string
+	NewEstimateSet bool
+	ReduceBy       string
+	ReduceBySet    bool
+	IncreaseBy     string
+	IncreaseBySet  bool
+}
+
+func newJiraWorklogAddCmd(a *app) *cobra.Command {
+	var (
+		timeFlag        string
+		startedFlag     string
+		commentFlag     string
+		commentFileFlag string
+		visFlag         string
+		adjustFlag      string
+		newEstFlag      string
+		reduceByFlag    string
+	)
+
+	cmd := &cobra.Command{
+		Use:     "add TARGET",
+		Short:   "Log time (add a worklog) to a Jira issue (preview unless --yes)",
+		Long:    "Log time on TARGET via POST /rest/api/2/issue/{key}/worklog. Uses strict integer duration units (w, d, h, m; e.g. 30m, 1h 30m, 1d). Without --started, defaults to now in the local timezone (re-evaluated on --yes unless pinned with --started). Without --yes, prints a preview with remaining-estimate impact, Jira wiki warnings, and duplicate-entry warnings, and exits with code 10.",
+		Example: "  atlctl jira worklog add PROJ-123 --time 30m --comment 'Investigated upload timeout.'\n  atlctl jira worklog add PROJ-123 --time '1h 30m' --started '2026-12-24 10:00' --adjust-estimate leave --yes\n  atlctl jira worklog add PROJ-123 --time 2h --adjust-estimate new --new-estimate 0m --yes",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			// 1. Local validation (strictly 0 HTTP calls).
+			if !cmd.Flags().Changed("time") || strings.TrimSpace(timeFlag) == "" {
+				return output.NewError(output.ExitUsage, "missing_required_flags",
+					"--time is required", "specify duration with units, e.g. --time 30m or --time '1h 30m'")
+			}
+			if _, err := jira.ParseWorklogDuration(timeFlag, nil, false); err != nil {
+				return wrapFlagError("--time", err)
+			}
+
+			var err error
+			now := a.now()
+			var started time.Time
+			var startedDefaulted bool
+			if cmd.Flags().Changed("started") {
+				started, err = jira.ParseWorklogStarted(startedFlag, now.Location())
+				if err != nil {
+					return wrapFlagError("--started", err)
+				}
+			} else {
+				started = now.Truncate(time.Second)
+				startedDefaulted = true
+			}
+
+			if cmd.Flags().Changed("comment") && cmd.Flags().Changed("comment-file") {
+				return output.NewError(output.ExitUsage, "conflicting_flags",
+					"--comment and --comment-file are mutually exclusive", "")
+			}
+			if cmd.Flags().Changed("comment-file") && strings.TrimSpace(commentFileFlag) == "" {
+				return output.NewError(output.ExitUsage, "invalid_file_path",
+					"--comment-file cannot be empty", "")
+			}
+			comment, hasComment, err := readTextInput(commentFlag, cmd.Flags().Changed("comment"), commentFileFlag, false, "comment", a.rt.In)
+			if err != nil {
+				return err
+			}
+
+			var vis *jira.Visibility
+			if cmd.Flags().Changed("visibility") {
+				if strings.TrimSpace(visFlag) == "" {
+					return output.NewError(output.ExitUsage, "invalid_visibility",
+						"--visibility cannot be empty (expected role:NAME or group:NAME)", "")
+				}
+				vis, err = jira.ParseVisibility(visFlag)
+				if err != nil {
+					return err
+				}
+			}
+
+			adjustIn := adjustFlagInput{
+				Mode:           adjustFlag,
+				ModeSet:        cmd.Flags().Changed("adjust-estimate"),
+				NewEstimate:    newEstFlag,
+				NewEstimateSet: cmd.Flags().Changed("new-estimate"),
+				ReduceBy:       reduceByFlag,
+				ReduceBySet:    cmd.Flags().Changed("reduce-by"),
+			}
+			if _, err := validateAdjustFlags(jira.WorklogOpAdd, adjustIn, nil); err != nil {
+				return err
+			}
+
+			if _, err := profile.ParseJiraTarget(args[0]); err != nil {
+				return err
+			}
+
+			// 2. Profile resolution & read_only check (0 HTTP on read_only).
+			res, jc, target, err := a.resolveJira(cmd.Context(), args[0], "")
+			if err != nil {
+				return err
+			}
+			if err := safety.CheckReadOnly(res.Instance, res.InstanceURL); err != nil {
+				return err
+			}
+
+			// 3. Time-tracking config & config-aware duration re-evaluation.
+			cfg, err := loadWorklogConfig(cmd.Context(), jc)
+			if err != nil {
+				return withAuthHint(err, res.InstanceURL)
+			}
+			parsedTime, err := jira.ParseWorklogDuration(timeFlag, cfg, false)
+			if err != nil {
+				return wrapFlagError("--time", err)
+			}
+			adjust, err := validateAdjustFlags(jira.WorklogOpAdd, adjustIn, cfg)
+			if err != nil {
+				return err
+			}
+
+			// 4. Fetch worklogs (reusing Summary & TimeTracking) + Myself for duplicate warnings.
+			var (
+				summary     string
+				tt          jira.TimeTracking
+				dupWarnings []string
+			)
+			wlRes, wlErr := jc.GetWorklogs(cmd.Context(), target.Key, jira.WorklogListOptions{})
+			if wlErr != nil {
+				if !isDegradableNonAuthError(cmd.Context(), wlErr) {
+					return withAuthHint(wlErr, res.InstanceURL)
+				}
+				var ttErr error
+				summary, tt, ttErr = jc.GetIssueTimeTracking(cmd.Context(), target.Key)
+				if ttErr != nil {
+					return withAuthHint(ttErr, res.InstanceURL)
+				}
+				reason, _ := output.OneLine(wlErr.Error(), 200)
+				dupWarnings = append(dupWarnings, fmt.Sprintf("duplicate check skipped: %s", reason))
+			} else {
+				summary = wlRes.Summary
+				tt = wlRes.TimeTracking
+				me, meErr := jc.Myself(cmd.Context())
+				if meErr != nil {
+					meErr = withAuthHint(meErr, res.InstanceURL)
+					if !isDegradableNonAuthError(cmd.Context(), meErr) {
+						return meErr
+					}
+					reason, _ := output.OneLine(meErr.Error(), 200)
+					dupWarnings = append(dupWarnings, fmt.Sprintf("duplicate check skipped: %s", reason))
+				} else {
+					for _, dup := range jira.FindDuplicateWorklogs(wlRes.Worklogs, me, started, parsedTime) {
+						dupWarnings = append(dupWarnings, formatDuplicateWorklogWarning(target.Key, dup))
+					}
+					if wlRes.Truncated {
+						dupWarnings = append(dupWarnings, fmt.Sprintf(
+							"duplicate check incomplete: Jira returned %d of %d worklogs",
+							wlRes.Diagnostics.Fetched, wlRes.Diagnostics.ReportedTotal,
+						))
+					}
+				}
+			}
+
+			// 5. Build preview & execute guarded write.
+			est := jira.ComputeRemainingEstimate(jira.WorklogOpAdd, tt, adjust, 0, &parsedTime, cfg)
+
+			var wikiWarnings []string
+			if hasComment {
+				wikiWarnings = safety.CheckJiraWikiWarnings(comment)
+			}
+			previewWarnings := make([]string, 0, len(wikiWarnings)+len(dupWarnings))
+			previewWarnings = append(previewWarnings, wikiWarnings...)
+			previewWarnings = append(previewWarnings, dupWarnings...)
+
+			cleanSummary, _ := output.OneLine(summary, 0)
+			op := fmt.Sprintf("add worklog to %s (%s)", target.Key, cleanSummary)
+			if cleanSummary == "" {
+				op = fmt.Sprintf("add worklog to %s", target.Key)
+			}
+
+			startedRFC3339 := started.Format(time.RFC3339)
+			startedDisp := output.FormatTime(startedRFC3339)
+
+			var previewBody strings.Builder
+			fmt.Fprintf(&previewBody, "Time spent: %s\n", parsedTime.Raw)
+			if startedDefaulted {
+				fmt.Fprintf(&previewBody, "Started: %s (now; re-evaluated on --yes — pin with --started %q)\n", startedDisp, startedDisp)
+			} else {
+				fmt.Fprintf(&previewBody, "Started: %s\n", startedDisp)
+			}
+			if vis != nil {
+				fmt.Fprintf(&previewBody, "Visibility: %s:%s\n", vis.Type, vis.Value)
+			}
+			previewBody.WriteString(formatRemainingLine(est, adjust))
+			previewBody.WriteByte('\n')
+			if adjust.Mode == "manual" && adjust.ReduceBy != "" {
+				fmt.Fprintf(&previewBody, "Reduce by: %s\n", adjust.ReduceBy)
+			}
+			if hasComment {
+				previewBody.WriteString(formatQuotedBody("Comment (Jira wiki markup)", comment))
+			}
+
+			var timeSpentSec *int64
+			if parsedTime.KnownSeconds {
+				v := parsedTime.Seconds
+				timeSpentSec = &v
+			}
+			changes := map[string]any{
+				"time_spent":               parsedTime.Raw,
+				"time_spent_seconds":       timeSpentSec,
+				"started":                  startedRFC3339,
+				"started_defaulted":        startedDefaulted,
+				"adjust_estimate":          adjust.Mode,
+				"remaining_before":         est.BeforeDisplay,
+				"remaining_before_seconds": est.BeforeSeconds,
+				"remaining_after":          est.AfterDisplay,
+				"remaining_after_seconds":  est.AfterSeconds,
+			}
+			if adjust.NewEstimate != "" {
+				changes["new_estimate"] = adjust.NewEstimate
+			}
+			if adjust.ReduceBy != "" {
+				changes["reduce_by"] = adjust.ReduceBy
+			}
+			if vis != nil {
+				changes["visibility"] = fmt.Sprintf("%s:%s", vis.Type, vis.Value)
+			}
+			if hasComment {
+				changes["comment"] = comment
+				changes["comment_lines"] = commentLineCount(comment)
+			}
+
+			return safety.ExecuteWrite(safety.WriteRequest{
+				Profile:     res.ProfileName,
+				InstanceURL: res.InstanceURL,
+				Command:     "jira worklog add",
+				Target:      target.Key,
+				Instance:    res.Instance,
+				Yes:         a.flags.Yes,
+				Preview: output.PreviewData{
+					Operation: op,
+					Target:    map[string]any{"issue": target.Key, "summary": summary},
+					Changes:   changes,
+					Warnings:  previewWarnings,
+				},
+				RenderPreview: func() string {
+					return output.RenderPreviewText(res.ProfileName, config.DisplayHost(res.InstanceURL), op, previewBody.String(), previewWarnings)
+				},
+				Execute: func() (any, map[string]any, func() string, error) {
+					if a.rt != nil && a.rt.Err != nil {
+						for _, w := range dupWarnings {
+							_, _ = fmt.Fprintf(a.rt.Err, "warning: %s\n", w)
+						}
+					}
+					var commentPtr *string
+					if hasComment {
+						c := comment
+						commentPtr = &c
+					}
+					created, err := jc.AddWorklog(cmd.Context(), target.Key, jira.AddWorklogInput{
+						TimeSpent:  parsedTime.Raw,
+						Started:    started,
+						Comment:    commentPtr,
+						Visibility: vis,
+						Adjust:     adjust,
+					})
+					if err != nil {
+						if isAmbiguousWorklogPostError(err) {
+							err = appendErrorHint(err, fmt.Sprintf("check 'atlctl jira worklog list %s' before retrying to avoid duplicate worklogs", target.Key))
+						}
+						return nil, nil, nil, err
+					}
+
+					resStarted := created.Started
+					if resStarted == "" {
+						resStarted = startedRFC3339
+					}
+					resTimeSpent := created.TimeSpent
+					if resTimeSpent == "" {
+						resTimeSpent = parsedTime.Raw
+					}
+					resTimeSpentSec := created.TimeSpentSeconds
+					if resTimeSpentSec == 0 && parsedTime.KnownSeconds {
+						resTimeSpentSec = parsedTime.Seconds
+					}
+
+					issueURL := fmt.Sprintf("%s/browse/%s", res.InstanceURL, target.Key)
+					result := map[string]any{
+						"id":                 created.ID,
+						"issue":              target.Key,
+						"url":                issueURL,
+						"started":            resStarted,
+						"time_spent":         resTimeSpent,
+						"time_spent_seconds": resTimeSpentSec,
+						"adjust_estimate":    adjust.Mode,
+					}
+					details := map[string]any{
+						"worklog_id":         created.ID,
+						"time_spent":         resTimeSpent,
+						"time_spent_seconds": resTimeSpentSec,
+						"started":            resStarted,
+						"adjust_estimate":    adjust.Mode,
+					}
+					if adjust.NewEstimate != "" {
+						details["new_estimate"] = adjust.NewEstimate
+					}
+					if adjust.ReduceBy != "" {
+						details["reduce_by"] = adjust.ReduceBy
+					}
+					if vis != nil {
+						details["visibility"] = fmt.Sprintf("%s:%s", vis.Type, vis.Value)
+					}
+					render := func() string {
+						cleanID, _ := output.OneLine(created.ID, 0)
+						cleanSpent, _ := output.OneLine(resTimeSpent, 0)
+						var b strings.Builder
+						b.WriteString(output.FormatHeader(res.ProfileName, config.DisplayHost(res.InstanceURL)))
+						b.WriteByte('\n')
+						fmt.Fprintf(&b, "Added worklog %s to %s (%s, started %s)\n",
+							cleanID, target.Key, cleanSpent, output.FormatTime(resStarted))
+						fmt.Fprintf(&b, "URL: %s\n", issueURL)
+						return b.String()
+					}
+					return result, details, render, nil
+				},
+				CWD:     a.cwd(),
+				Writer:  a.writer(),
+				Journal: a.journal(),
+			})
+		},
+	}
+
+	cmd.Flags().StringVar(&timeFlag, "time", "", "Time spent duration using integer units, e.g. 30m, '1h 30m', 1d (required)")
+	cmd.Flags().StringVar(&startedFlag, "started", "", "Worklog start date and time (e.g. '2026-12-24 10:00' or RFC 3339; defaults to now)")
+	cmd.Flags().StringVar(&commentFlag, "comment", "", "Worklog comment text (Jira wiki markup)")
+	cmd.Flags().StringVar(&commentFileFlag, "comment-file", "", "Read worklog comment text from FILE ('-' for stdin)")
+	cmd.Flags().StringVar(&visFlag, "visibility", "", "Restrict worklog visibility (role:NAME or group:NAME)")
+	cmd.Flags().StringVar(&adjustFlag, "adjust-estimate", "auto", "How to adjust remaining estimate: auto, leave, new, or manual")
+	cmd.Flags().StringVar(&newEstFlag, "new-estimate", "", "New remaining estimate duration (requires --adjust-estimate new; allows 0m)")
+	cmd.Flags().StringVar(&reduceByFlag, "reduce-by", "", "Duration to reduce remaining estimate by (requires --adjust-estimate manual)")
+	return cmd
+}
+
+func loadWorklogConfig(ctx context.Context, jc *jira.Client) (*jira.TimeTrackingConfig, error) {
+	cfg, err := jc.GetTimeTrackingConfig(ctx)
+	if err != nil {
+		if isDegradableNonAuthError(ctx, err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if cfg != nil && !cfg.Enabled {
+		return nil, output.NewError(output.ExitError, "time_tracking_disabled",
+			"time tracking is disabled on this Jira instance", "")
+	}
+	return cfg, nil
+}
+
+func isDegradableNonAuthError(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	var ce *output.CLIError
+	if !errors.As(err, &ce) {
+		return false
+	}
+	switch ce.Code {
+	case "forbidden", "not_found", "server_error", "rate_limited", "http_error", "bad_request", "invalid_json", "invalid_response":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateAdjustFlags(op jira.WorklogOp, in adjustFlagInput, cfg *jira.TimeTrackingConfig) (jira.AdjustEstimate, error) {
+	mode := strings.ToLower(strings.TrimSpace(in.Mode))
+	if !in.ModeSet {
+		mode = "auto"
+	}
+
+	switch mode {
+	case "auto", "leave", "new":
+		// Allowed for all worklog write operations.
+	case "manual":
+		if op == jira.WorklogOpEdit {
+			return jira.AdjustEstimate{}, output.NewError(output.ExitUsage, "invalid_adjust_estimate",
+				`--adjust-estimate "manual" is not supported when editing a worklog`,
+				"use auto, leave, or new")
+		}
+	default:
+		allowed := "auto, leave, new, or manual"
+		if op == jira.WorklogOpEdit {
+			allowed = "auto, leave, or new"
+		}
+		return jira.AdjustEstimate{}, output.NewError(output.ExitUsage, "invalid_adjust_estimate",
+			fmt.Sprintf("invalid --adjust-estimate %q", in.Mode),
+			fmt.Sprintf("use %s", allowed))
+	}
+
+	if in.NewEstimateSet && (!in.ModeSet || mode != "new") {
+		return jira.AdjustEstimate{}, output.NewError(output.ExitUsage, "invalid_flag_combination",
+			"--new-estimate requires --adjust-estimate new",
+			"pass --adjust-estimate new alongside --new-estimate")
+	}
+	if mode == "new" && !in.NewEstimateSet {
+		return jira.AdjustEstimate{}, output.NewError(output.ExitUsage, "invalid_flag_combination",
+			"--adjust-estimate new requires --new-estimate",
+			"pass --new-estimate DURATION (e.g. --new-estimate 2h or --new-estimate 0m)")
+	}
+
+	if in.ReduceBySet && (op != jira.WorklogOpAdd || !in.ModeSet || mode != "manual") {
+		return jira.AdjustEstimate{}, output.NewError(output.ExitUsage, "invalid_flag_combination",
+			"--reduce-by requires --adjust-estimate manual",
+			"pass --adjust-estimate manual alongside --reduce-by")
+	}
+	if op == jira.WorklogOpAdd && mode == "manual" && !in.ReduceBySet {
+		return jira.AdjustEstimate{}, output.NewError(output.ExitUsage, "invalid_flag_combination",
+			"--adjust-estimate manual requires --reduce-by",
+			"pass --reduce-by DURATION (e.g. --reduce-by 30m)")
+	}
+
+	if in.IncreaseBySet && (op != jira.WorklogOpDelete || !in.ModeSet || mode != "manual") {
+		return jira.AdjustEstimate{}, output.NewError(output.ExitUsage, "invalid_flag_combination",
+			"--increase-by requires --adjust-estimate manual",
+			"pass --adjust-estimate manual alongside --increase-by")
+	}
+	if op == jira.WorklogOpDelete && mode == "manual" && !in.IncreaseBySet {
+		return jira.AdjustEstimate{}, output.NewError(output.ExitUsage, "invalid_flag_combination",
+			"--adjust-estimate manual requires --increase-by",
+			"pass --increase-by DURATION (e.g. --increase-by 30m)")
+	}
+
+	res := jira.AdjustEstimate{Mode: mode}
+	if mode == "new" {
+		parsed, err := jira.ParseWorklogDuration(in.NewEstimate, cfg, true)
+		if err != nil {
+			return jira.AdjustEstimate{}, wrapFlagError("--new-estimate", err)
+		}
+		res.NewEstimate = parsed.Raw
+		res.NewEstimateParsed = &parsed
+	}
+	if mode == "manual" && op == jira.WorklogOpAdd {
+		parsed, err := jira.ParseWorklogDuration(in.ReduceBy, cfg, false)
+		if err != nil {
+			return jira.AdjustEstimate{}, wrapFlagError("--reduce-by", err)
+		}
+		res.ReduceBy = parsed.Raw
+		res.ReduceByParsed = &parsed
+	}
+	if mode == "manual" && op == jira.WorklogOpDelete {
+		parsed, err := jira.ParseWorklogDuration(in.IncreaseBy, cfg, false)
+		if err != nil {
+			return jira.AdjustEstimate{}, wrapFlagError("--increase-by", err)
+		}
+		res.IncreaseBy = parsed.Raw
+		res.IncreaseByParsed = &parsed
+	}
+	return res, nil
+}
+
+func formatRemainingLine(est jira.EstimatePreview, adjust jira.AdjustEstimate) string {
+	mode := adjust.Mode
+	if mode == "" {
+		mode = "auto"
+	}
+	if est.Unchanged {
+		return fmt.Sprintf("Remaining estimate: %s (unchanged, adjust: %s)", est.BeforeDisplay, mode)
+	}
+	return fmt.Sprintf("Remaining estimate: %s -> %s (adjust: %s)", est.BeforeDisplay, est.AfterDisplay, mode)
+}
+
+func appendErrorHint(err error, extra string) error {
+	extra = strings.TrimSpace(extra)
+	if err == nil || extra == "" {
+		return err
+	}
+	var ce *output.CLIError
+	if !errors.As(err, &ce) {
+		return output.WrapError(output.ExitError, "error", err.Error(), extra, err)
+	}
+	clone := *ce
+	if strings.TrimSpace(clone.Hint) == "" {
+		clone.Hint = extra
+	} else if !strings.Contains(clone.Hint, extra) {
+		clone.Hint = strings.TrimRight(clone.Hint, "; ") + "; " + extra
+	}
+	return &clone
+}
+
+func isAmbiguousWorklogPostError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ce *output.CLIError
+	if !errors.As(err, &ce) {
+		return false
+	}
+	return ce.ExitCode == output.ExitNetwork || ce.Code == "invalid_json" || ce.Code == "invalid_response"
+}
+
+func wrapFlagError(flagName string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var ce *output.CLIError
+	if !errors.As(err, &ce) {
+		return err
+	}
+	clone := *ce
+	clone.Message = fmt.Sprintf("%s: %s", flagName, clone.Message)
+	return &clone
+}
+
+func formatDuplicateWorklogWarning(issueKey string, dup jira.Worklog) string {
+	spent, _ := output.OneLine(dup.TimeSpent, 0)
+	if spent == "" {
+		spent = jira.FormatDurationHM(dup.TimeSpentSeconds)
+	}
+	id, _ := output.OneLine(dup.ID, 0)
+	return fmt.Sprintf("possible duplicate: you already logged %s on %s at %s (worklog %s)",
+		spent, issueKey, output.FormatTime(dup.Started), id)
+}
+
+func commentLineCount(comment string) int {
+	norm := strings.ReplaceAll(comment, "\r\n", "\n")
+	return len(strings.Split(strings.TrimSuffix(norm, "\n"), "\n"))
 }
