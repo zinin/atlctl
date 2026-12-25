@@ -2365,6 +2365,66 @@ func TestJiraWorklogEditValidationOwnershipNoOpAndApply(t *testing.T) {
 			t.Fatalf("edit time_tracking_disabled: code=%d out=%q err=%q", code, out, errOut)
 		}
 
+		// Visibility change from existing role:Developers -> group:jira-developers,
+		// plus --time and --started preview assertions (text and JSON).
+		wsVis := newWorklogWriteTestServer(t)
+		cfgVis := writeTestConfig(t, wsVis.srv.URL, false, "tok")
+		code, roleToGroupOut, errOut := runCLIWithNow(t, cfgVis, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "edit", "PROJ-123", "10421",
+			"--time", "2h",
+			"--started", "2026-12-24 12:00",
+			"--visibility", "group:jira-developers",
+		)
+		if code != output.ExitPreview || errOut != "" {
+			t.Fatalf("edit time/started/vis text preview: code=%d err=%q\n%s", code, errOut, roleToGroupOut)
+		}
+		for _, want := range []string{
+			"Time spent: 1h -> 2h",
+			"Started: 2026-12-24 10:00+03:00 -> 2026-12-24 12:00+03:00",
+			"Visibility: role:Developers -> group:jira-developers",
+			"Remaining estimate: 4h -> 3h (adjust: auto)",
+		} {
+			if !strings.Contains(roleToGroupOut, want) {
+				t.Fatalf("edit preview text missing %q:\n%s", want, roleToGroupOut)
+			}
+		}
+
+		code, roleToGroupJSON, errOut := runCLIWithNow(t, cfgVis, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "edit", "PROJ-123", "10421",
+			"--time", "2h",
+			"--started", "2026-12-24 12:00",
+			"--visibility", "group:jira-developers",
+			"--json",
+		)
+		if code != output.ExitPreview || errOut != "" {
+			t.Fatalf("edit time/started/vis json preview: code=%d err=%q\n%s", code, errOut, roleToGroupJSON)
+		}
+		var editPrevEnv struct {
+			Data struct {
+				Preview bool           `json:"preview"`
+				Changes map[string]any `json:"changes"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(roleToGroupJSON), &editPrevEnv); err != nil {
+			t.Fatalf("unmarshal edit preview json: %v\n%s", err, roleToGroupJSON)
+		}
+		ec := editPrevEnv.Data.Changes
+		if !editPrevEnv.Data.Preview ||
+			ec["time_spent_before"] != "1h" ||
+			ec["time_spent_after"] != "2h" ||
+			ec["started_before"] != "2026-12-24T10:00:00+03:00" ||
+			ec["started_after"] != "2026-12-24T12:00:00+03:00" ||
+			ec["visibility_before"] != "role:Developers" ||
+			ec["visibility_after"] != "group:jira-developers" ||
+			ec["adjust_estimate"] != "auto" ||
+			ec["remaining_before"] != "4h" ||
+			ec["remaining_after"] != "3h" {
+			t.Fatalf("unexpected edit preview changes: %+v", ec)
+		}
+		if _, muts := wsVis.snapshot(); len(muts) != 0 {
+			t.Fatalf("edit preview sent mutations: %+v", muts)
+		}
+
 		// Visibility change from nil -> role:Developers.
 		ws2 := newWorklogWriteTestServer(t)
 		ws2.worklogGetBody = `{
@@ -2608,6 +2668,51 @@ func TestJiraWorklogDeleteValidationOwnershipPreviewAndApply(t *testing.T) {
 			prevEnv.Data.Changes["comment"] != "Initial work" ||
 			prevEnv.Data.Warnings == nil || len(prevEnv.Data.Warnings) != 0 {
 			t.Fatalf("unexpected delete preview data: %+v", prevEnv.Data)
+		}
+
+		// Manual mode preview (--adjust-estimate manual --increase-by 1h): text and JSON.
+		code, manOut, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "delete", "PROJ-123", "10421",
+			"--adjust-estimate", "manual", "--increase-by", "1h",
+		)
+		if code != output.ExitPreview || errOut != "" {
+			t.Fatalf("delete manual preview text: code=%d err=%q\n%s", code, errOut, manOut)
+		}
+		for _, want := range []string{
+			"Remaining estimate: 4h -> 5h (adjust: manual)",
+			"Increase by: 1h",
+		} {
+			if !strings.Contains(manOut, want) {
+				t.Fatalf("delete manual preview text missing %q:\n%s", want, manOut)
+			}
+		}
+
+		code, manJSON, errOut := runCLIWithNow(t, cfgPath, tmp, "", nil, fixedWorklogAddNow,
+			"jira", "worklog", "delete", "PROJ-123", "10421",
+			"--adjust-estimate", "manual", "--increase-by", "1h",
+			"--json",
+		)
+		if code != output.ExitPreview || errOut != "" {
+			t.Fatalf("delete manual preview json: code=%d err=%q\n%s", code, errOut, manJSON)
+		}
+		var manPrevEnv struct {
+			Data struct {
+				Preview bool           `json:"preview"`
+				Changes map[string]any `json:"changes"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(manJSON), &manPrevEnv); err != nil {
+			t.Fatalf("unmarshal delete manual preview json: %v\n%s", err, manJSON)
+		}
+		mc := manPrevEnv.Data.Changes
+		if !manPrevEnv.Data.Preview ||
+			mc["adjust_estimate"] != "manual" ||
+			mc["increase_by"] != "1h" ||
+			mc["remaining_before"] != "4h" ||
+			mc["remaining_before_seconds"] != float64(14400) ||
+			mc["remaining_after"] != "5h" ||
+			mc["remaining_after_seconds"] != float64(18000) {
+			t.Fatalf("unexpected delete manual preview changes: %+v", mc)
 		}
 
 		_, muts := ws.snapshot()

@@ -342,7 +342,7 @@ func TestJiraWriteReadOnlyAndOwnershipEnforcement(t *testing.T) {
 		t.Fatalf("read_only exit=%d out=%q, want code 5 and empty stdout", code, out)
 	}
 
-	// 2. Non-owner cannot delete comment, attachment, or issue -> code 5.
+	// 2. Non-owner cannot delete comment, attachment, or issue, or edit/delete worklog -> code 5.
 	cfgPath := writeTestConfig(t, ws.srv.URL, false, "tok")
 	ws.myselfUser = "otheruser"
 	ws.myselfKey = "JIRAUSER999"
